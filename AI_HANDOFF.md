@@ -624,20 +624,24 @@ delete from public.community_livestream_sessions where name like 'Utest_%';
 
 ### 社群連線訂單：扭蛋訂單「扭蛋照片」（現況，2026-11-05）
 
-新 migration（已套用到 Staging，Production 還沒套）：`supabase/migrations/202611050001_community_livestream_orders_gacha_result_image.sql` 只新增兩個欄位 `gacha_result_image_url`／`gacha_result_image_public_id`，沒改任何既有欄位。
+Migration（已套用到 Staging，Production 還沒套）：`supabase/migrations/202611050001_community_livestream_orders_gacha_result_image.sql` 只新增兩個欄位 `gacha_result_image_url`／`gacha_result_image_public_id`，沒改任何既有欄位。這輪只改客人端顯示方式，沒有新增 migration。
 
-- **後台**（`.backend-product-publish/lily-backend.html`）：`product_category='gacha'` 的訂單，商品圖左下角多一顆相機鈕（約 36px 觸控區），點了選檔案上傳（`/api/upload`，folder 固定 `live/gacha-results`，已加進 `ALLOWED_SITE_FOLDERS`——刪除白名單 `isAllowedPublicId` 是直接從同一個 Set 推導，不用另外改）。上傳成功後相機鈕換成小縮圖＋標題多一個「已扭好」綠色標籤，點縮圖可放大預覽，預覽裡「更換照片」「移除照片」都會把舊圖從 Cloudinary 刪除（`deleteCloudinaryImages`，避免孤兒圖）。改回「一般商品」只是不顯示相機鈕/縮圖，兩個欄位的資料**保留不清除**——改回扭蛋時照片直接恢復，不用重新上傳。
-- **後端 API**：`GET/PATCH .../community/livestream-orders`（`route.ts`／`[id]/route.ts`）新增這兩個欄位；PATCH 驗證：網址必須是 `res.cloudinary.com` 網域、public_id 必須在 `live/gacha-results/` 之下，兩個欄位要一起給（null+null＝移除），格式不對直接 400、不寫入資料庫；只有 `product_category` 最終結果是 `gacha` 的訂單才允許寫入（分類可能跟這次照片一起送，也可能是訂單原本的分類），一般商品寫入回 400。
-- **客人端縮圖切換**：新增共用函式 `resolveLivestreamThumbnailUrl`（`src/lib/line/livestream-photos.ts`）——`product_category==='gacha'` 且有 `gacha_result_image_url` 時優先用這張，否則照舊用 `photo_storage_path` 的 signed URL；LINE 查詢訂單 Flex 卡片（`livestream-orders.ts` 的 `buildQueryItemRow`）跟 `/live/orders` 網頁（`page.tsx`）共用這一支，沒有各寫一份。匯款清單（`buildRemitItemBlock`/`buildRemitListMessages`）、匯款完成清單、確認訂單頁、`/live/confirm` 這輪都沒有改，仍然用原本的商品縮圖。
+- **後台**（`.backend-product-publish/lily-backend.html`，上一輪完成，這輪沒有再改）：`product_category='gacha'` 的訂單，商品圖左下角相機鈕上傳一張照片（`/api/upload`，folder 固定 `live/gacha-results`）；上傳後換成小縮圖＋「已扭好」標籤，可放大/更換/移除。改回「一般商品」只是不顯示相機鈕，兩個欄位資料保留不清除。
+- **後端 API**（上一輪完成，這輪沒有再改）：`GET/PATCH .../community/livestream-orders` 的兩個欄位、Cloudinary 網域/資料夾驗證、分類限制（只有 `gacha` 能寫入）全部維持原樣。
+- **客人端：縮圖永遠是商品原圖，不被扭蛋照片覆蓋**（**這輪改的地方**——取代上一輪「縮圖換成扭蛋照片」的做法，使用者看過之後要求改規格）。改成「縮圖不變＋多一顆『看扭到什麼』按鈕」：
+  - 共用判斷函式從 `resolveLivestreamThumbnailUrl`（回傳要用哪張圖當縮圖）改成 `shouldShowGachaResultButton`（`src/lib/line/livestream-photos.ts`，純函式：`product_category==='gacha' && gacha_result_image_url` 有值），LINE 查詢訂單 Flex 卡片（`livestream-orders.ts` 的 `buildQueryItemRow`）跟 `/live/orders` 網頁（`page.tsx`）共用同一支判斷，縮圖計算都各自恢復成原本只看 `photo_storage_path` 的邏輯。
+  - **LINE 查詢訂單 Flex 卡片**：符合條件的那一筆商品列下方多一顆小按鈕「看扭到什麼」（新函式 `buildGachaResultButtonBox`，比 `flex-buttons.ts` 的大按鈕更小一號，因為要塞進每一筆商品列），`action: postback`、`data: "action=gacha_result&id=<訂單id>"`，**沒有** `displayText`（不會在聊天室多一句客人發言）。容量保護（`QUERY_*` 常數、`buildQueryBubbles` 的切分邏輯）完全沒改——訊息分組本來就是用 `flexJsonByteSize` 量實際位元組，不是用固定筆數估算，按鈕多佔的位元組會自然被這套機制吸收，不需要調整任何常數（見下方驗證）。
+  - **新 postback `action=gacha_result&id=<訂單id>`**（新函式 `handleGachaResultRequest`，刻意不讀寫任何 `community_line_bot_states`）：單一查詢同時檢查「訂單屬於這位客人、`order_status='submitted'`、`product_category==='gacha'`、`gacha_result_image_url` 有值」四個條件，任一不符統一回「這筆目前沒有扭蛋照片。」，不區分是哪一種不符（避免被拿 id 探測別人的訂單）。符合時用同一個 `replyToken` 回一則 LINE **圖片訊息**（`client.ts` 新增 `LineImageMessage` 型別），`originalContentUrl`/`previewImageUrl` 用新函式 `cloudinaryTransformedUrl` 把既有 Cloudinary 網址插入轉換參數（`f_jpg,q_auto,w_1600` / `f_jpg,q_auto,w_400`），不用另外上傳一張圖；`sendLineReply` 回傳 `id` 為 `null`（送出失敗）時用同一個 `replyToken` 再回一句「照片暫時無法顯示，請稍後再試。」（跟既有匯款流程失敗重試同一套寫法）。
+  - **`/live/orders` 網頁**：`page.tsx` 新增 `gachaResultImageUrl`（只傳網址，不傳 public_id）；`live-orders-view.tsx` 在價格那一行下面加同樣的「看扭到什麼」粉色膠囊按鈕（約 30px 高），點了用一個 `useState` 開全螢幕黑底預覽（圖片置中縮放進螢幕、右上角 ✕、點遮罩背景也能關閉），**只有關閉**，沒有更換/移除（那是後台專屬操作）。
+  - **沒有改**：匯款清單／匯款完成清單（`buildRemitItemBlock`/`buildRemitListMessages`）、確認訂單頁、`/live/confirm`——這幾處完全不出現這顆按鈕，縮圖邏輯原本就沒套用過扭蛋照片。
 
-**已驗證**（`npm run build` 通過，eslint 乾淨；本機 dev server 打真實 Staging Supabase + 真實 Cloudinary，`live/gacha-results` 資料夾實際上傳/刪除）：
-- 一筆扭蛋訂單（真實上傳兩張測試圖）＋一筆一般商品訂單（有原圖）同時存在：`GET` 後台列表正確回傳新欄位；LINE 查詢卡片與 `/live/orders` 都只有扭蛋那筆縮圖換成扭蛋照片，一般商品那筆全程維持原圖不受影響（用臨時 debug log 讀 `buildQueryItemRow` 內部實際選中的 `imageUrl`，驗證後已移除）。
-- 更換照片（PATCH 新 url/public_id）成功、GET 回傳新值；移除（PATCH null/null）成功、GET 回傳 null，客人端縮圖正確恢復成「沒有扭蛋照片」的狀態（這筆測試訂單本身沒有原圖，所以恢復成無圖，不是誤用扭蛋照片）。
-- 分類來回切換（gacha→general→gacha）：切到 general 時兩個欄位資料還在、但客人端縮圖立刻改用原本規則（不顯示扭蛋照片）；切回 gacha 不用重新上傳，扭蛋照片立刻恢復顯示。
-- PATCH 驗證：一般商品寫入扭蛋欄位（400）、網域不對的網址（400）、public_id 資料夾不對（400）、只給一個欄位缺另一個（400），四種都正確擋下且沒有寫入資料庫。
-- 測試資料（2 筆測試訂單、1 個測試場次、1 個測試 Storage 檔案、2 張 Cloudinary 測試圖）全部清除；這次測試沒有留下 `community_line_bot_states` 測試列。
+**已驗證**（`npm run build` 通過，eslint 乾淨；本機 dev server 打真實 Staging Supabase，HMAC 模擬 webhook）：
+- 一筆扭蛋＋有照片、一筆扭蛋＋還沒上傳、一筆一般商品＋有原圖：查詢訂單 Flex 卡片只有第一筆有「看扭到什麼」按鈕（`data` 正確帶該筆 id），縮圖三筆都維持原本規則（第一、二筆沒有縮圖，第三筆是商品原圖，都不是扭蛋照片）；`/live/orders` 頁面同樣只有第一筆出現按鈕一次，頁面原始碼裡扭蛋 Cloudinary 網址只出現一次（按鈕資料本身），縮圖/img 標籤完全沒有換成扭蛋照片。
+- postback `action=gacha_result`：本人點自己有照片的那筆 → 正確組出 `f_jpg,q_auto,w_1600`／`f_jpg,q_auto,w_400` 兩個 https 網址（讀內部 debug log 驗證，已移除）；另一位客人拿第一筆的 id 偽造 postback → 被擋，回通用提示；本人點還沒上傳的那筆、點一般商品那筆 → 都被擋。移除扭蛋照片後，查詢卡片按鈕立刻消失，舊 postback 再點一次也被擋。
+- 容量：50 筆全部扭蛋+有按鈕（最壞情況）→ 3 則訊息，每則都在 35KB 門檻內（最大 34,686 bytes），沒有筆數被犧牲；250 筆全部扭蛋+有按鈕 → 5 則訊息（上限）、162 筆併入「還有 N 樣」，每則仍在門檻內，沒有觸發最終退回純文字的防線——容量保護機制在有按鈕的情況下運作正常，不需要調整 `QUERY_*` 常數。
+- 測試資料（303 筆測試訂單、1 個測試場次、1 個測試 Storage 檔案）全部清除，沒有留下 `community_line_bot_states` 測試列。
 
-**還沒驗證到的部分**：這個環境沒有可用的瀏覽器工具，相機鈕/預覽彈窗/手機寬度不溢出這幾點只做了程式碼層面確認（CSS 版面、既有 modal class 沿用），沒有真的在瀏覽器裡點過按鈕、也沒有實際測試手機觸控上傳；`/api/upload` 這個路由本身（POST/DELETE）的後台登入驗證（`guardBackendMutation`）跟其他後台 API 不同，一定要求「`shouldRequireBackendAuth()` 為真且已登入」才會放行，不像其他後台路由在 Staging 開放模式下可以略過登入——本機 `.env.local` 沒有設定 `BACKEND_SESSION_SECRET`，沒辦法在不碰觸 Staging 真實 `backend_admin_credentials` 的情況下安全測這一層，所以這輪是直接用 Cloudinary SDK 做真實上傳/刪除、繞過這個路由本身測邏輯，`/api/upload` 路由這次只改了一個 folder 字串（`ALLOWED_SITE_FOLDERS` 這個 Set），沒有碰這層驗證邏輯。建議使用者實際登入 Staging 後台走一次相機鈕上傳，確認畫面跟觸控沒問題。
+**還沒驗證到的部分**：這個環境沒有瀏覽器工具，`/live/orders` 按鈕的實際點擊/放大預覽/手機寬度、LINE 圖片訊息在真實聊天室裡的呈現，都只做了程式碼層面確認，沒有真的在瀏覽器或真實 LINE App 裡看過；本機也沒有設定真實 `LINE_CHANNEL_ACCESS_TOKEN`，所以每次 `sendLineReply`（包含圖片訊息）在本機一定會走到 `disabled` 分支，沒辦法驗證「送出失敗才回退文字」這條路徑在正常送出成功時完全不會觸發的那一半（成功分支本身的 URL 組裝已經用 debug log 確認過，只是沒有真的送到 LINE）。
 
 ### ⚠️ Rich Menu — 不要對全部好友發布
 
