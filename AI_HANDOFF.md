@@ -601,6 +601,26 @@ delete from public.community_livestream_sessions where name like 'Utest_%';
 
 **還沒驗證到的部分**：沒有在真實 LINE App 裡實際跑過這個流程（本機沒有可操作的 LINE 官方帳號測試環境），上面的驗證看到的是 webhook handler 實際組出來、原本要送給 LINE 的 Flex JSON 內容，不是手機上實際渲染的畫面；建議使用者在 Staging LINE 官方帳號走一次完整匯款流程，確認完成清單手機上顯示正常。
 
+### 連線代購 LINE 匯款訂單很多時完全沒反應（容量保護修正）（2026-11-05）
+
+只改 `src/lib/line/livestream-orders.ts`，不動 migration、不動後台子模組，只部署 Staging。
+
+- **問題**：正式環境客人「愛咪」待匯款 40 筆（都有照片），按「我要匯款」完全沒反應。原因是 `handleRemitStartLive` 不管筆數多寡永遠把全部商品塞進單一一則 Flex 訊息（單一 `buildOrderListBubble`），40 筆帶縮圖的 JSON 超過 LINE 單則 Flex 的 50KB 上限，LINE 回 400（`messages[0] is invalid`）。查詢訂單那張卡片（`handleOrderManageTrigger`）早就有「依位元組大小切成多則訊息＋超過 `QUERY_PHOTO_CUTOFF` 筆拿掉縮圖」的保護，匯款清單這輪之前完全沒有。而且 `setBotState(select_bank)` 在送出訊息**之前**就先寫入，所以客人畫面完全沒東西、狀態卻已經卡在選銀行——下次再輸入「我要匯款」會被當成已經在跑流程中。
+- **修正——新增共用函式 `buildRemitListMessages`**（沿用查詢訂單同一套 `QUERY_PHOTO_CUTOFF`(60)/`QUERY_MAX_BYTES_PER_MESSAGE`(35,000)/`QUERY_HARD_FALLBACK_BYTES`(45,000) 常數）：依實測位元組大小把商品清單切成最多 `REMIT_LIST_MAX_MESSAGES`（= `QUERY_MAX_MESSAGES` 5 減 1，幫呼叫端保留一則「一定要送出」的訊息）則**直向清單**訊息（每則固定是一張 `buildOrderListBubble`，不是橫向 carousel）；超過 60 筆之後的項目改用 `buildRemitItemBlock` 新增的 `compact` 參數（不查/不放縮圖）；4 則還是放不下的話，最後一則整個換成「還有 N 樣商品，已包含在應匯金額內」的一行摘要（N 把那一則原本裝的項目也算進去，不會讓那幾樣商品憑空消失）；任何一則組好後實測仍超過 `QUERY_HARD_FALLBACK_BYTES`（容量保護本身出狀況，理論上不該發生）就整個清單退回一行純文字摘要。`remit_expected_amount`／`remit_order_ids` 一律用「全部」eligible 訂單計算／存入，不受清單顯示被截斷影響（這兩者是從 `eligible` 陣列算的，跟清單怎麼切顯示是分開的）。`handleRemitStartLive`（匯款前清單，最後保留一則給選銀行按鈕）跟 `handleRemitLast5Submission`（完成清單，最後保留一則給完成文字）共用這一支函式，沒有複製兩份。
+- **狀態順序修正（只套用在 `handleRemitStartLive` 這一步，愛咪 bug 發生的地方）**：`setBotState(select_bank)` 改成等 `sendLineReply` 確認送出成功（回傳的 `id !== null`）才寫入；送出失敗（含 LINE 回 400）時不寫入任何 `remit_*` 狀態，並用同一個 `replyToken` 再嘗試送一則最精簡的純文字（「系統忙碌，請再按一次「我要匯款」。」）。**結論（文件沒有明確答案）**：LINE 官方文件只明確說「已經用過的 replyToken」才是 `Invalid reply token`，沒有說「訊息內容本身不合法」造成的 400 是否也會讓 token 失效——保守起見選擇「不管能不能用都再試一次」：`sendLineReply` 本身永遠不丟例外，失敗只會記 log、回傳 `disabled`，重試一次不會比現狀更糟。`handleRemitBankSelect`/`handleRemitTransferConfirm`/`handleRemitAmountCorrect` 這幾步維持原本「先寫狀態再送訊息」不動——這幾步訊息大小固定、不會有同一種 bug，不在這輪範圍內。
+
+**已驗證**：
+- 純邏輯單元測試（複製 `buildRemitListMessages` 同一套演算法，餵假資料）：5/40/120/300 筆都在 `QUERY_MAX_BYTES_PER_MESSAGE` 以內，300 筆時正確觸發「還有 18 樣」摘要（282 筆分 3 則清單 + 1 則摘要，`shownCount+overflowCount` 永遠等於總筆數）；額外餵一個單一超大商品名稱（6 萬字）確認 `hardFallback` 正確回 `true`。
+- Staging 真實端到端（本機 dev server 設 session-only `LINE_CHANNEL_SECRET`，HMAC 簽名模擬 webhook，打真實 Staging Supabase 資料；沒設 `LINE_CHANNEL_ACCESS_TOKEN`，送出一律 `disabled`，改讀 stderr 的臨時 debug log 確認實際組出來的訊息數/位元組數，驗證後已移除）：
+  - 45 筆真實訂單（混「還沒採買」與「買到」，共用 1 張真實上傳的測試圖）：`handleRemitStartLive` 正確切成 2 則清單訊息（34,243 / 6,352 bytes）+ 1 則選銀行按鈕，`expectedAmount` 正確等於 45 筆全部總額（NT$9,000）。
+  - 加到 295 筆（新增 250 筆、1 張共用照片）：正確切成 4 則清單（全部 ≤35,000 bytes）+ 1 則選銀行按鈕，剛好打滿 5 則上限，`expectedAmount` 正確等於新增 250 筆總額（NT$12,500，已結清的舊 45 筆正確被排除在外）；這個筆數還沒大到需要觸發「還有 N 樣」摘要（超過 60 筆之後全部改精簡列，密度夠高），這條路徑由上面的純邏輯單元測試覆蓋。
+  - 直接把 `community_line_bot_states` 設成 `await_last5` 跳過中間幾步，驗證 `handleRemitLast5Submission` 的完成清單：45 筆正確切成 2 則清單（34,243 / 6,352 bytes）+ 1 則完成文字；送出後資料庫確認全部 45 筆都正確連上新的 `remittance_id`、`community_livestream_remittances` 一筆、`order_ids` 長度 45、`amount` 正確等於 9,000。
+  - **狀態順序修正的直接證據**：在「沒有 access token、送出一律失敗」的本機環境下，完整跑一次「我要匯款」→ 選銀行 → 完成轉帳 → 金額正確 → 末五碼，查資料庫確認 `community_line_bot_states` 整個沒有這個使用者的狀態列（沒有被誤寫入 `select_bank`）、45 筆訂單全部 `remittance_id` 仍是 `null`、沒有任何匯款紀錄——後面幾步的 postback/文字事件因為 `remit_step` guard 條件不符全部被正確擋下，不會卡在半途卻誤留痕跡。
+  - 過程中發現一個從上一輪（10/30）測試遺留、跑了快 6 天沒關閉的孤兒 `next dev` process（佔用 port 3000），這輪已關閉清理，往後每輪測完要記得確認 dev server 真的關掉（`npm.cmd` 包裝層的 `Stop-Process` 不會自動連帶殺掉底下真正的 `node ... start-server.js` 子行程，要兩個都殺）。
+  - `npm run build` 通過。測試資料（295 筆訂單、1 筆匯款紀錄、1 張測試圖片、1 筆臨時銀行帳號設定）全部清除，`schedule_settings` 還原成測試前的空狀態；`community_line_bot_states` 這筆測試列因為沒有 DELETE 權限（已知限制）改用 UPDATE 清空欄位，不是完全刪除整列。
+
+**還沒驗證到的部分**：沒有在真實 LINE App 裡用真的 access token 跑過「送出成功才寫入狀態」這條路徑（本機沒有可用的 LINE 官方帳號測試環境，access token 一律沒設、送出一律 `disabled`），上面驗證到的「失敗時不寫入狀態」是用這個環境天然會發生的失敗路徑直接證明的；但「成功時真的會寫入 `select_bank`」這半邊、以及 400 之後用同一個 `replyToken` 重試是否真的送得出去，都只能靠程式碼邏輯推斷，建議使用者在 Staging LINE 官方帳號對一個有 40 筆以上待匯款訂單的測試帳號走一次完整流程確認手機上真的收到清單＋按鈕。
+
 ### ⚠️ Rich Menu — 不要對全部好友發布
 
 這是一個**真實**的 LINE 官方帳號，目前有 **1,546 位好友**。任何會觸發下單流程的 Rich Menu（「我要下單」按鈕）設定完成後，**絕對不要**直接設成帳號的預設/全體選單——否則這 1,546 位好友會立刻看到並能觸發新流程。
