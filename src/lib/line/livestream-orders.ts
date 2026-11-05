@@ -41,6 +41,7 @@ import { buildLiveLiffUrl } from "./liff-url";
 import { getLineUserBindingLabel } from "./live-bindings";
 import { buildCuteButtonFooter, type CuteButtonSpec } from "./flex-buttons";
 import { getOrderRequiresBindSetting } from "./livestream-order-gate-settings";
+import { resolveLivestreamThumbnailUrl } from "./livestream-photos";
 
 // 功能一 (下單觸發) + 功能二 (LINE 圖片下單對話流程). 社群暱稱綁定/審核機制
 // 已移除——真正區分客人身份的是 line_user_id 本身，nickname 欄位直接拿
@@ -723,6 +724,8 @@ type OrderManageRow = {
   paid_amount: number;
   refunded_at: string | null;
   refunded_amount: number | null;
+  product_category: string | null;
+  gacha_result_image_url: string | null;
 };
 
 // 兩個標籤的底色——tone 名稱跟 livestream-pricing.ts 的
@@ -757,10 +760,17 @@ function buildQueryChipBox(label: string, tone: string): object {
 // hasPhoto=false，整個跳過圖片元件組出精簡列（商品名稱/單價×數量/兩個
 // 狀態標籤仍然齊全，只是少了縮圖），讓同一次回覆能塞進更多筆。
 async function buildQueryItemRow(row: OrderManageRow, hasPhoto: boolean): Promise<object> {
-  const imageUrl =
-    hasPhoto && row.photo_storage_path
-      ? await createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, CAROUSEL_IMAGE_SIGNED_URL_TTL_SECONDS)
-      : null;
+  const imageUrl = hasPhoto
+    ? await resolveLivestreamThumbnailUrl({
+        productCategory: row.product_category,
+        gachaResultImageUrl: row.gacha_result_image_url,
+        photoStoragePath: row.photo_storage_path,
+        resolvePhotoUrl: () =>
+          row.photo_storage_path
+            ? createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, CAROUSEL_IMAGE_SIGNED_URL_TTL_SECONDS)
+            : Promise.resolve(null),
+      })
+    : null;
   const effectiveUnitPrice = effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price);
   const isPartial = row.purchased_quantity !== null && row.purchased_quantity > 0 && row.purchased_quantity < row.quantity;
   const quantityText = isPartial ? `買到 ${row.purchased_quantity}` : String(row.quantity);
@@ -930,7 +940,7 @@ async function handleOrderManageTrigger(
   let query = supabase
     .from("community_livestream_orders")
     .select(
-      "id, product_name, photo_storage_path, quantity, customer_unit_price, seller_unit_price, unit_price, purchased_quantity, paid_amount, refunded_at, refunded_amount",
+      "id, product_name, photo_storage_path, quantity, customer_unit_price, seller_unit_price, unit_price, purchased_quantity, paid_amount, refunded_at, refunded_amount, product_category, gacha_result_image_url",
     )
     .eq("line_user_id", userId)
     .eq("order_status", "submitted")

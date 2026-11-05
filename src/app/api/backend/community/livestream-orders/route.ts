@@ -85,7 +85,7 @@ export async function GET(request: NextRequest) {
     let query = supabase
       .from("community_livestream_orders")
       .select(
-        "id, line_user_id, line_display_name, nickname, product_name, unit_price, customer_unit_price, seller_unit_price, purchased_quantity, remittance_id, total_price, quantity, recognized_confidence, purchase_status, payment_status, notes, photo_storage_path, price_disputed_at, price_dispute_suggested_price, paid_amount, refunded_at, refunded_amount, product_category, created_at, updated_at",
+        "id, line_user_id, line_display_name, nickname, product_name, unit_price, customer_unit_price, seller_unit_price, purchased_quantity, remittance_id, total_price, quantity, recognized_confidence, purchase_status, payment_status, notes, photo_storage_path, price_disputed_at, price_dispute_suggested_price, paid_amount, refunded_at, refunded_amount, product_category, gacha_result_image_url, gacha_result_image_public_id, created_at, updated_at",
       )
       // staged（客人還沒送出的暫存照片）跟 cancelled 永遠不出現在任何
       // 後台列表——這次改版新增的中間狀態，既有的訂單管理畫面本來就不
@@ -236,6 +236,8 @@ export async function GET(request: NextRequest) {
               ? null
               : Number(row.price_dispute_suggested_price),
           category: PRODUCT_CATEGORIES.has(String(row.product_category)) ? String(row.product_category) : "general",
+          gachaResultImageUrl: row.gacha_result_image_url ? String(row.gacha_result_image_url) : null,
+          gachaResultImagePublicId: row.gacha_result_image_public_id ? String(row.gacha_result_image_public_id) : null,
           paidAmount: Number(row.paid_amount || 0),
           owed: settlement.owed,
           refundDue: settlement.refundDue,

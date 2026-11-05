@@ -10,6 +10,7 @@ import {
 } from "@/lib/line/livestream-pricing";
 import { getLivestreamKeywordSettings } from "@/lib/line/livestream-keywords";
 import { getLiveCustomerIdentity } from "@/lib/line/live-customer-identity";
+import { resolveLivestreamThumbnailUrl } from "@/lib/line/livestream-photos";
 import { LiveOrdersView, type LiveOrderItem } from "@/components/live-orders-view";
 import { LiveErrorScreen } from "@/components/live-error-screen";
 
@@ -33,6 +34,7 @@ type OrderRow = {
   refunded_at: string | null;
   refunded_amount: number | null;
   product_category: "general" | "gacha";
+  gacha_result_image_url: string | null;
 };
 
 export default async function LiveOrdersPage({
@@ -58,7 +60,7 @@ export default async function LiveOrdersPage({
   let query = supabase
     .from("community_livestream_orders")
     .select(
-      "id, product_name, photo_storage_path, quantity, customer_unit_price, seller_unit_price, unit_price, purchased_quantity, paid_amount, refunded_at, refunded_amount, product_category",
+      "id, product_name, photo_storage_path, quantity, customer_unit_price, seller_unit_price, unit_price, purchased_quantity, paid_amount, refunded_at, refunded_amount, product_category, gacha_result_image_url",
     )
     .eq("line_user_id", payload.lineUserId)
     .eq("order_status", "submitted")
@@ -91,9 +93,15 @@ export default async function LiveOrdersPage({
       return {
         id: row.id,
         productName: row.product_name,
-        photoUrl: row.photo_storage_path
-          ? await createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, SIGNED_URL_TTL_SECONDS)
-          : null,
+        photoUrl: await resolveLivestreamThumbnailUrl({
+          productCategory: row.product_category,
+          gachaResultImageUrl: row.gacha_result_image_url,
+          photoStoragePath: row.photo_storage_path,
+          resolvePhotoUrl: () =>
+            row.photo_storage_path
+              ? createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, SIGNED_URL_TTL_SECONDS)
+              : Promise.resolve(null),
+        }),
         quantity: row.quantity,
         unitPrice: effectiveUnitPrice,
         purchasedQuantity: row.purchased_quantity,

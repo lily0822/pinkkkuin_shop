@@ -16,6 +16,11 @@ export const runtime = "nodejs";
 const PURCHASE_STATUSES = new Set(["not_bought", "bought"]);
 const PAYMENT_STATUSES = new Set(["unpaid", "confirming", "paid"]);
 const PRODUCT_CATEGORIES = new Set(["general", "gacha"]);
+// 扭蛋照片：網址必須是我們自己的 Cloudinary 網域、public_id 必須在
+// live/gacha-results/ 之下（跟 /api/upload 的 ALLOWED_SITE_FOLDERS 同一個
+// folder），避免把任意網址寫進資料庫、顯示在客人查詢訂單畫面上。
+const CLOUDINARY_IMAGE_URL_RE = /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//;
+const GACHA_RESULT_IMAGE_FOLDER_PREFIX = "live/gacha-results/";
 
 async function guardBackendRequest(request: NextRequest) {
   if (getBackendRuntime() === "unknown") {
@@ -39,6 +44,8 @@ type LivestreamOrderPatch = {
   paymentStatus?: unknown;
   notes?: unknown;
   category?: unknown;
+  gachaResultImageUrl?: unknown;
+  gachaResultImagePublicId?: unknown;
 };
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -110,6 +117,32 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   // 整次 PATCH 失敗（跟其他欄位的驗證方式一致）。
   if (typeof body.category === "string" && PRODUCT_CATEGORIES.has(body.category)) patch.product_category = body.category;
 
+  // 扭蛋照片：只有圖片網址/public_id，沒有文字欄位。null+null 代表移除；
+  // 兩個欄位要一起給、且格式都要對才接受，格式不對直接 400，不要把
+  // 不完整/不信任的內容寫進資料庫（跟上面單價/數量驗證失敗時「忽略這個
+  // 欄位」的寬鬆做法不同——這裡是賣家操作一顆專用按鈕產生的請求，格式
+  // 不對代表前端或上傳流程本身有問題，要讓賣家看到錯誤，不能默默忽略）。
+  // 是否只有扭蛋訂單才能寫入，等下面查到目前分類後再判斷。
+  let gachaImagePatchRequested = false;
+  if ("gachaResultImageUrl" in body || "gachaResultImagePublicId" in body) {
+    if (body.gachaResultImageUrl === null && body.gachaResultImagePublicId === null) {
+      gachaImagePatchRequested = true;
+      patch.gacha_result_image_url = null;
+      patch.gacha_result_image_public_id = null;
+    } else if (
+      typeof body.gachaResultImageUrl === "string" &&
+      typeof body.gachaResultImagePublicId === "string" &&
+      CLOUDINARY_IMAGE_URL_RE.test(body.gachaResultImageUrl.trim()) &&
+      body.gachaResultImagePublicId.trim().startsWith(GACHA_RESULT_IMAGE_FOLDER_PREFIX)
+    ) {
+      gachaImagePatchRequested = true;
+      patch.gacha_result_image_url = body.gachaResultImageUrl.trim();
+      patch.gacha_result_image_public_id = body.gachaResultImagePublicId.trim();
+    } else {
+      return NextResponse.json({ ok: false, error: "扭蛋照片資料不正確。" }, { status: 400 });
+    }
+  }
+
   if (!Object.keys(patch).length) {
     return NextResponse.json({ ok: false, error: "沒有可更新的欄位。" }, { status: 400 });
   }
@@ -131,6 +164,26 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         .maybeSingle();
       if (currentRow?.refunded_at) {
         return NextResponse.json({ ok: false, error: "此項目已標記退款，請先取消退款標記再修改。" }, { status: 409 });
+      }
+    }
+
+    // 扭蛋照片只允許寫在 product_category='gacha' 的訂單上——分類可能
+    // 跟這次照片一起送（patch.product_category），也可能是這筆訂單
+    // 原本已有的分類，兩種都要認。一般商品寫入時回 400，不寫入資料庫。
+    if (gachaImagePatchRequested) {
+      const targetCategory =
+        typeof patch.product_category === "string" ? patch.product_category : null;
+      let effectiveCategory = targetCategory;
+      if (!effectiveCategory) {
+        const { data: currentRow } = await supabase
+          .from("community_livestream_orders")
+          .select("product_category")
+          .eq("id", orderId)
+          .maybeSingle();
+        effectiveCategory = currentRow?.product_category || "general";
+      }
+      if (effectiveCategory !== "gacha") {
+        return NextResponse.json({ ok: false, error: "只有扭蛋訂單可以上傳扭蛋照片。" }, { status: 400 });
       }
     }
 

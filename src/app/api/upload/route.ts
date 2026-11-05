@@ -21,6 +21,7 @@ const ALLOWED_SITE_FOLDERS = new Set([
   "site/brand-text",
   "site/favicon",
   "site/og",
+  "live/gacha-results",
 ]);
 
 function corsHeaders() {
