@@ -601,25 +601,26 @@ delete from public.community_livestream_sessions where name like 'Utest_%';
 
 **還沒驗證到的部分**：沒有在真實 LINE App 裡實際跑過這個流程（本機沒有可操作的 LINE 官方帳號測試環境），上面的驗證看到的是 webhook handler 實際組出來、原本要送給 LINE 的 Flex JSON 內容，不是手機上實際渲染的畫面；建議使用者在 Staging LINE 官方帳號走一次完整匯款流程，確認完成清單手機上顯示正常。
 
-### 連線代購 LINE 匯款訂單很多時完全沒反應（容量保護修正）（2026-11-05）
+### 連線代購 LINE 匯款——容量保護 + 只限本次連線（現況，2026-11-05）
 
-只改 `src/lib/line/livestream-orders.ts`，不動 migration、不動後台子模組，只部署 Staging。
+只改 `src/lib/line/livestream-orders.ts`／`livestream-reply-templates.ts`／`.backend-product-publish/lily-backend.html`（新增一個後台可編輯範本 key），不動 migration，只部署 Staging。
 
-- **問題**：正式環境客人「愛咪」待匯款 40 筆（都有照片），按「我要匯款」完全沒反應。原因是 `handleRemitStartLive` 不管筆數多寡永遠把全部商品塞進單一一則 Flex 訊息（單一 `buildOrderListBubble`），40 筆帶縮圖的 JSON 超過 LINE 單則 Flex 的 50KB 上限，LINE 回 400（`messages[0] is invalid`）。查詢訂單那張卡片（`handleOrderManageTrigger`）早就有「依位元組大小切成多則訊息＋超過 `QUERY_PHOTO_CUTOFF` 筆拿掉縮圖」的保護，匯款清單這輪之前完全沒有。而且 `setBotState(select_bank)` 在送出訊息**之前**就先寫入，所以客人畫面完全沒東西、狀態卻已經卡在選銀行——下次再輸入「我要匯款」會被當成已經在跑流程中。
-- **修正——新增共用函式 `buildRemitListMessages`**（沿用查詢訂單同一套 `QUERY_PHOTO_CUTOFF`(60)/`QUERY_MAX_BYTES_PER_MESSAGE`(35,000)/`QUERY_HARD_FALLBACK_BYTES`(45,000) 常數）：依實測位元組大小把商品清單切成最多 `REMIT_LIST_MAX_MESSAGES`（= `QUERY_MAX_MESSAGES` 5 減 1，幫呼叫端保留一則「一定要送出」的訊息）則**直向清單**訊息（每則固定是一張 `buildOrderListBubble`，不是橫向 carousel）；超過 60 筆之後的項目改用 `buildRemitItemBlock` 新增的 `compact` 參數（不查/不放縮圖）；4 則還是放不下的話，最後一則整個換成「還有 N 樣商品，已包含在應匯金額內」的一行摘要（N 把那一則原本裝的項目也算進去，不會讓那幾樣商品憑空消失）；任何一則組好後實測仍超過 `QUERY_HARD_FALLBACK_BYTES`（容量保護本身出狀況，理論上不該發生）就整個清單退回一行純文字摘要。`remit_expected_amount`／`remit_order_ids` 一律用「全部」eligible 訂單計算／存入，不受清單顯示被截斷影響（這兩者是從 `eligible` 陣列算的，跟清單怎麼切顯示是分開的）。`handleRemitStartLive`（匯款前清單，最後保留一則給選銀行按鈕）跟 `handleRemitLast5Submission`（完成清單，最後保留一則給完成文字）共用這一支函式，沒有複製兩份。
-- **狀態順序修正（只套用在 `handleRemitStartLive` 這一步，愛咪 bug 發生的地方）**：`setBotState(select_bank)` 改成等 `sendLineReply` 確認送出成功（回傳的 `id !== null`）才寫入；送出失敗（含 LINE 回 400）時不寫入任何 `remit_*` 狀態，並用同一個 `replyToken` 再嘗試送一則最精簡的純文字（「系統忙碌，請再按一次「我要匯款」。」）。**結論（文件沒有明確答案）**：LINE 官方文件只明確說「已經用過的 replyToken」才是 `Invalid reply token`，沒有說「訊息內容本身不合法」造成的 400 是否也會讓 token 失效——保守起見選擇「不管能不能用都再試一次」：`sendLineReply` 本身永遠不丟例外，失敗只會記 log、回傳 `disabled`，重試一次不會比現狀更糟。`handleRemitBankSelect`/`handleRemitTransferConfirm`/`handleRemitAmountCorrect` 這幾步維持原本「先寫狀態再送訊息」不動——這幾步訊息大小固定、不會有同一種 bug，不在這輪範圍內。
+- **`handleRemitStartLive` 現在的查詢範圍＝只限本次連線**：改成跟查詢訂單（`handleOrderManageTrigger`）同一個定義——`getCurrentOrMostRecentSession()` 查目前場次，有場次時 `.eq("session_id", session.id)`，沒有任何場次（後台還沒建過）時不篩選。`eligible`／`shortageCount`／`remit_expected_amount`／`remit_order_ids` 全部只算這個範圍內的訂單，不會混到其他場次還沒處理的舊訂單。本次連線沒有可匯款的、但其他場次還有 `owed>0` 的訂單時，不回誤導性的「目前沒有要匯款的訂單」，改回新範本 `remittance_empty_other_session`（預設文案：「本次連線目前沒有要匯款的訂單。其他場次如果還有未付清的，請直接聯繫賣家協助處理，謝謝。」，後台「社群連線訂單→匯款」分組可編輯）；這個檢查用新函式 `hasOtherSessionRemittanceDue`，只抓這個客人、其他場次、`order_status='submitted'` 的最小欄位組，JS 端用 `.some()` 找到第一筆 `owed>0` 就停（`owed>0` 是多欄位算出來的，Supabase 過濾條件沒辦法直接表達，所以沒辦法用純 `count`／單一 `limit(1)` 查詢，但有限定在這個客人＋狀態條件，不是全表掃描）。這個檢查的優先序高於「全部缺貨」訊息——本次連線全部缺貨、但其他場次有欠款時，一樣回「其他場次」提示，不回「全部缺貨」。
+- **匯款送出（`handleRemitLast5Submission`、`submit_livestream_remittance` RPC）、補差額邏輯、`computeLivestreamSettlement`、查詢訂單卡片本身都沒有改**——送出用的是客人這次流程走到當下的 `remit_order_ids` 快照，不受這次範圍調整影響。
+- **容量保護（上一輪已完成，這輪沒有再改）**：共用函式 `buildRemitListMessages` 依位元組大小把商品清單切成最多 4 則直向清單訊息（超過 `QUERY_PHOTO_CUTOFF` 60 筆拿掉縮圖、放不下的部分併入最後一則「還有 N 樣」摘要、任何一則仍超標就整個退回純文字摘要），`handleRemitStartLive`／`handleRemitLast5Submission` 共用。`setBotState(select_bank)` 等 `sendLineReply` 確認送出成功才寫入，失敗時不寫狀態、改用同一個 `replyToken` 再送一則最精簡文字。
 
 **已驗證**：
-- 純邏輯單元測試（複製 `buildRemitListMessages` 同一套演算法，餵假資料）：5/40/120/300 筆都在 `QUERY_MAX_BYTES_PER_MESSAGE` 以內，300 筆時正確觸發「還有 18 樣」摘要（282 筆分 3 則清單 + 1 則摘要，`shownCount+overflowCount` 永遠等於總筆數）；額外餵一個單一超大商品名稱（6 萬字）確認 `hardFallback` 正確回 `true`。
-- Staging 真實端到端（本機 dev server 設 session-only `LINE_CHANNEL_SECRET`，HMAC 簽名模擬 webhook，打真實 Staging Supabase 資料；沒設 `LINE_CHANNEL_ACCESS_TOKEN`，送出一律 `disabled`，改讀 stderr 的臨時 debug log 確認實際組出來的訊息數/位元組數，驗證後已移除）：
-  - 45 筆真實訂單（混「還沒採買」與「買到」，共用 1 張真實上傳的測試圖）：`handleRemitStartLive` 正確切成 2 則清單訊息（34,243 / 6,352 bytes）+ 1 則選銀行按鈕，`expectedAmount` 正確等於 45 筆全部總額（NT$9,000）。
-  - 加到 295 筆（新增 250 筆、1 張共用照片）：正確切成 4 則清單（全部 ≤35,000 bytes）+ 1 則選銀行按鈕，剛好打滿 5 則上限，`expectedAmount` 正確等於新增 250 筆總額（NT$12,500，已結清的舊 45 筆正確被排除在外）；這個筆數還沒大到需要觸發「還有 N 樣」摘要（超過 60 筆之後全部改精簡列，密度夠高），這條路徑由上面的純邏輯單元測試覆蓋。
-  - 直接把 `community_line_bot_states` 設成 `await_last5` 跳過中間幾步，驗證 `handleRemitLast5Submission` 的完成清單：45 筆正確切成 2 則清單（34,243 / 6,352 bytes）+ 1 則完成文字；送出後資料庫確認全部 45 筆都正確連上新的 `remittance_id`、`community_livestream_remittances` 一筆、`order_ids` 長度 45、`amount` 正確等於 9,000。
-  - **狀態順序修正的直接證據**：在「沒有 access token、送出一律失敗」的本機環境下，完整跑一次「我要匯款」→ 選銀行 → 完成轉帳 → 金額正確 → 末五碼，查資料庫確認 `community_line_bot_states` 整個沒有這個使用者的狀態列（沒有被誤寫入 `select_bank`）、45 筆訂單全部 `remittance_id` 仍是 `null`、沒有任何匯款紀錄——後面幾步的 postback/文字事件因為 `remit_step` guard 條件不符全部被正確擋下，不會卡在半途卻誤留痕跡。
-  - 過程中發現一個從上一輪（10/30）測試遺留、跑了快 6 天沒關閉的孤兒 `next dev` process（佔用 port 3000），這輪已關閉清理，往後每輪測完要記得確認 dev server 真的關掉（`npm.cmd` 包裝層的 `Stop-Process` 不會自動連帶殺掉底下真正的 `node ... start-server.js` 子行程，要兩個都殺）。
-  - `npm run build` 通過。測試資料（295 筆訂單、1 筆匯款紀錄、1 張測試圖片、1 筆臨時銀行帳號設定）全部清除，`schedule_settings` 還原成測試前的空狀態；`community_line_bot_states` 這筆測試列因為沒有 DELETE 權限（已知限制）改用 UPDATE 清空欄位，不是完全刪除整列。
+- `npm run build` 通過。
+- Staging 真實端到端（本機 dev server 設 session-only `LINE_CHANNEL_SECRET`，HMAC 簽名模擬 webhook，打真實 Staging Supabase；建一個已結束的舊場次＋一個涵蓋現在時間的目前場次）：
+  - 目前場次沒有可匯款、舊場次有欠款 → 正確回 `remittance_empty_other_session`（`hasOtherSessionRemittanceDue` 回 `true`）。
+  - 目前場次有 1 筆可匯款（NT$90）、舊場次另有 1 筆欠款（NT$100，不該出現）、目前場次還有 1 筆缺貨（不需匯款）→ `eligible`／`expectedAmount` 正確只算目前場次那 1 筆（NT$90），舊場次跟缺貨那筆都沒被算進去（用臨時 debug log 讀到 `handleRemitStartLive` 內部實際算出的 `eligibleIds`/`expectedAmount`，驗證後已移除）。
+  - 兩場都沒有欠款（無訂單）→ 正確回原本的 `remittance_empty`。
+  - 目前場次全部缺貨、舊場次有欠款 → 正確回 `remittance_empty_other_session`（不是「全部缺貨」）。
+  - 直接把 `community_line_bot_states` 設成 `await_last5` 跳過選銀行/確認金額（這幾步這輪沒有改，不在範圍內），送出末五碼後資料庫確認：只有目前場次那 1 筆訂單的 `remittance_id`/`paid_amount` 被更新，舊場次那筆訂單的 `remittance_id`/`paid_amount` 完全沒變；新的 `community_livestream_remittances` 紀錄 `order_ids` 只有目前場次那 1 筆。
+  - 過程中順手清掉第一階段（10 月底）測試遺留、一直沒刪乾淨的孤兒測試場次 `Utest_regression_session`（連帶一筆懸空參照它的 `community_line_bot_states` 測試列也一起清掉）。
+  - 測試資料（2 個測試場次、6 筆測試訂單、1 筆匯款紀錄、1 筆臨時銀行帳號設定）全部清除；`community_line_bot_states` 測試列因為沒有 DELETE 權限（已知限制）改用 UPDATE 清空欄位，不是整列刪除。
 
-**還沒驗證到的部分**：沒有在真實 LINE App 裡用真的 access token 跑過「送出成功才寫入狀態」這條路徑（本機沒有可用的 LINE 官方帳號測試環境，access token 一律沒設、送出一律 `disabled`），上面驗證到的「失敗時不寫入狀態」是用這個環境天然會發生的失敗路徑直接證明的；但「成功時真的會寫入 `select_bank`」這半邊、以及 400 之後用同一個 `replyToken` 重試是否真的送得出去，都只能靠程式碼邏輯推斷，建議使用者在 Staging LINE 官方帳號對一個有 40 筆以上待匯款訂單的測試帳號走一次完整流程確認手機上真的收到清單＋按鈕。
+**還沒驗證到的部分**：沒有在真實 LINE App 裡用真的 access token 走過這條路徑（本機沒有可用的 LINE 官方帳號測試環境），`remittance_empty_other_session` 等新文案實際顯示在手機上的樣子也還沒看過；建議使用者在 Staging LINE 官方帳號對一個同時在新、舊場次都有未付清訂單的測試帳號走一次「我要匯款」確認畫面正確。
 
 ### ⚠️ Rich Menu — 不要對全部好友發布
 
