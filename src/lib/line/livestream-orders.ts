@@ -1341,10 +1341,54 @@ async function handleRemitStartPreorder(replyToken: string | undefined, template
   await replyTemplate(replyToken, templates, "remittance_preorder_unavailable");
 }
 
+// 「owed>0」是用有效單價/有效數量/已付金額算出來的，沒辦法直接寫成一個
+// Supabase 欄位過濾條件（不是單一欄位比較），所以這裡只能先撈出候選列再
+// 在 JS 端算——為了不要把這個客人全部歷史訂單都撈回來，欄位限制在算
+// owed 需要的最小集合（不含圖片/商品名稱），且用 .some() 找到第一筆
+// owed>0 就停，不會把其他場次全部算完才回傳。這裡只回答「有沒有」，不
+// 回傳清單，也不影響本次連線清單/金額的計算。
+async function hasOtherSessionRemittanceDue(
+  supabase: SupabaseService,
+  userId: string,
+  currentSessionId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("community_livestream_orders")
+    .select("quantity, purchased_quantity, customer_unit_price, seller_unit_price, unit_price, paid_amount, refunded_at, refunded_amount")
+    .eq("line_user_id", userId)
+    .eq("order_status", "submitted")
+    .or(`session_id.is.null,session_id.neq.${currentSessionId}`);
+  if (error || !data) return false;
+
+  type OtherSessionRow = {
+    quantity: number;
+    purchased_quantity: number | null;
+    customer_unit_price: number | null;
+    seller_unit_price: number | null;
+    unit_price: number | null;
+    paid_amount: number;
+    refunded_at: string | null;
+    refunded_amount: number | null;
+  };
+  return (data as OtherSessionRow[]).some((row) => {
+    const effectiveUnitPrice = effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price);
+    const settlement = computeLivestreamSettlement({
+      effectiveUnitPrice,
+      quantity: row.quantity,
+      purchasedQuantity: row.purchased_quantity,
+      paidAmount: row.paid_amount,
+      refundedAt: row.refunded_at,
+      refundedAmount: row.refunded_amount,
+    });
+    return settlement.owed > 0;
+  });
+}
+
 // postback action=remit_start&kind=live（或聊天室「查詢訂單」卡片上的
 // 【我要匯款】按鈕，action=remit_quickstart，等同直接呼叫這支）— 查這個
-// 客人「隨時可匯款」的連線訂單：order_status='submitted'，不限場次、不
-// 管這次連線有沒有結束。階段二（結算模型）起改用「owed>0」判斷資格，
+// 客人「本次連線」（getCurrentOrMostRecentSession，跟查詢訂單
+// handleOrderManageTrigger 同一個定義，不是不限場次）的可匯款訂單：
+// order_status='submitted'。階段二（結算模型）起改用「owed>0」判斷資格，
 // 取代原本的「remittance_id is null」——同一筆訂單可能已經匯過一次，
 // 賣家事後調高單價又產生新的欠款，這種「補差額」的訂單這次也要能再被
 // 列進來（買到一部分或全部都算欠款，缺貨（買到 0 個，且從未付款）不
@@ -1359,13 +1403,18 @@ async function handleRemitStartLive(
   replyToken: string | undefined,
   templates: LivestreamReplyTemplates,
 ) {
-  const { data, error } = await supabase
+  const session = await getCurrentOrMostRecentSession(supabase);
+
+  let query = supabase
     .from("community_livestream_orders")
     .select(
       "id, product_name, photo_storage_path, quantity, purchased_quantity, customer_unit_price, seller_unit_price, unit_price, paid_amount, refunded_at, refunded_amount",
     )
     .eq("line_user_id", userId)
     .eq("order_status", "submitted");
+  query = session ? query.eq("session_id", session.id) : query;
+
+  const { data, error } = await query;
 
   if (error) {
     await reply(replyToken, "查詢訂單失敗，請稍後再試一次。");
@@ -1389,6 +1438,15 @@ async function handleRemitStartLive(
   const eligible = enriched.filter((e) => e.settlement.owed > 0);
 
   if (!eligible.length) {
+    // 本次連線沒有可匯款的——但客人可能在「其他場次」還有未付清的訂單
+    // （場次篩選上線前的舊資料，或單純忘了之前某場還沒匯款），這種情況
+    // 不能回「目前沒有要匯款的訂單」，會讓客人以為全部都結清了。這裡只
+    // 查其他場次是否「存在」owed>0 的訂單（不撈全部欄位、找到第一筆就
+    // 停），不影響本次清單/金額的計算。
+    if (session && (await hasOtherSessionRemittanceDue(supabase, userId, session.id))) {
+      await replyTemplate(replyToken, templates, "remittance_empty_other_session");
+      return;
+    }
     if (shortageCount) {
       await replyTemplate(replyToken, templates, "remittance_all_shortage", { 數量: String(shortageCount) });
     } else {

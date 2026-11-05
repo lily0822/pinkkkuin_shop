@@ -21,6 +21,7 @@ export type LivestreamReplyTemplateKey =
   | "remittance_choose_kind"
   | "remittance_preorder_unavailable"
   | "remittance_empty"
+  | "remittance_empty_other_session"
   | "remittance_all_shortage"
   | "remittance_items_intro"
   | "remittance_shortage_note"
@@ -55,6 +56,7 @@ export const LIVESTREAM_REPLY_TEMPLATE_KEYS: LivestreamReplyTemplateKey[] = [
   "remittance_choose_kind",
   "remittance_preorder_unavailable",
   "remittance_empty",
+  "remittance_empty_other_session",
   "remittance_all_shortage",
   "remittance_items_intro",
   "remittance_shortage_note",
@@ -95,6 +97,7 @@ export const DEFAULT_LIVESTREAM_REPLY_TEMPLATES: LivestreamReplyTemplates = {
   remittance_choose_kind: "請選擇要匯款的類型：",
   remittance_preorder_unavailable: "預購匯款功能尚未開放，請直接聯繫賣家協助處理，謝謝。",
   remittance_empty: "目前沒有待匯款的訂單喔。",
+  remittance_empty_other_session: "本次連線目前沒有要匯款的訂單。其他場次如果還有未付清的，請直接聯繫賣家協助處理，謝謝。",
   remittance_all_shortage: "您目前的 {{數量}} 項商品都缺貨，不用匯款喔。",
   remittance_items_intro: "以上是這次要匯款的商品，總金額 NT${{金額}}。請選擇要用哪家銀行匯款：",
   remittance_shortage_note: "\n另外有 {{數量}} 樣缺貨，不用匯款。",
