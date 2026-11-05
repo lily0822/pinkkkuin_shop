@@ -622,6 +622,23 @@ delete from public.community_livestream_sessions where name like 'Utest_%';
 
 **還沒驗證到的部分**：沒有在真實 LINE App 裡用真的 access token 走過這條路徑（本機沒有可用的 LINE 官方帳號測試環境），`remittance_empty_other_session` 等新文案實際顯示在手機上的樣子也還沒看過；建議使用者在 Staging LINE 官方帳號對一個同時在新、舊場次都有未付清訂單的測試帳號走一次「我要匯款」確認畫面正確。
 
+### 社群連線訂單：扭蛋訂單「扭蛋照片」（現況，2026-11-05）
+
+新 migration（已套用到 Staging，Production 還沒套）：`supabase/migrations/202611050001_community_livestream_orders_gacha_result_image.sql` 只新增兩個欄位 `gacha_result_image_url`／`gacha_result_image_public_id`，沒改任何既有欄位。
+
+- **後台**（`.backend-product-publish/lily-backend.html`）：`product_category='gacha'` 的訂單，商品圖左下角多一顆相機鈕（約 36px 觸控區），點了選檔案上傳（`/api/upload`，folder 固定 `live/gacha-results`，已加進 `ALLOWED_SITE_FOLDERS`——刪除白名單 `isAllowedPublicId` 是直接從同一個 Set 推導，不用另外改）。上傳成功後相機鈕換成小縮圖＋標題多一個「已扭好」綠色標籤，點縮圖可放大預覽，預覽裡「更換照片」「移除照片」都會把舊圖從 Cloudinary 刪除（`deleteCloudinaryImages`，避免孤兒圖）。改回「一般商品」只是不顯示相機鈕/縮圖，兩個欄位的資料**保留不清除**——改回扭蛋時照片直接恢復，不用重新上傳。
+- **後端 API**：`GET/PATCH .../community/livestream-orders`（`route.ts`／`[id]/route.ts`）新增這兩個欄位；PATCH 驗證：網址必須是 `res.cloudinary.com` 網域、public_id 必須在 `live/gacha-results/` 之下，兩個欄位要一起給（null+null＝移除），格式不對直接 400、不寫入資料庫；只有 `product_category` 最終結果是 `gacha` 的訂單才允許寫入（分類可能跟這次照片一起送，也可能是訂單原本的分類），一般商品寫入回 400。
+- **客人端縮圖切換**：新增共用函式 `resolveLivestreamThumbnailUrl`（`src/lib/line/livestream-photos.ts`）——`product_category==='gacha'` 且有 `gacha_result_image_url` 時優先用這張，否則照舊用 `photo_storage_path` 的 signed URL；LINE 查詢訂單 Flex 卡片（`livestream-orders.ts` 的 `buildQueryItemRow`）跟 `/live/orders` 網頁（`page.tsx`）共用這一支，沒有各寫一份。匯款清單（`buildRemitItemBlock`/`buildRemitListMessages`）、匯款完成清單、確認訂單頁、`/live/confirm` 這輪都沒有改，仍然用原本的商品縮圖。
+
+**已驗證**（`npm run build` 通過，eslint 乾淨；本機 dev server 打真實 Staging Supabase + 真實 Cloudinary，`live/gacha-results` 資料夾實際上傳/刪除）：
+- 一筆扭蛋訂單（真實上傳兩張測試圖）＋一筆一般商品訂單（有原圖）同時存在：`GET` 後台列表正確回傳新欄位；LINE 查詢卡片與 `/live/orders` 都只有扭蛋那筆縮圖換成扭蛋照片，一般商品那筆全程維持原圖不受影響（用臨時 debug log 讀 `buildQueryItemRow` 內部實際選中的 `imageUrl`，驗證後已移除）。
+- 更換照片（PATCH 新 url/public_id）成功、GET 回傳新值；移除（PATCH null/null）成功、GET 回傳 null，客人端縮圖正確恢復成「沒有扭蛋照片」的狀態（這筆測試訂單本身沒有原圖，所以恢復成無圖，不是誤用扭蛋照片）。
+- 分類來回切換（gacha→general→gacha）：切到 general 時兩個欄位資料還在、但客人端縮圖立刻改用原本規則（不顯示扭蛋照片）；切回 gacha 不用重新上傳，扭蛋照片立刻恢復顯示。
+- PATCH 驗證：一般商品寫入扭蛋欄位（400）、網域不對的網址（400）、public_id 資料夾不對（400）、只給一個欄位缺另一個（400），四種都正確擋下且沒有寫入資料庫。
+- 測試資料（2 筆測試訂單、1 個測試場次、1 個測試 Storage 檔案、2 張 Cloudinary 測試圖）全部清除；這次測試沒有留下 `community_line_bot_states` 測試列。
+
+**還沒驗證到的部分**：這個環境沒有可用的瀏覽器工具，相機鈕/預覽彈窗/手機寬度不溢出這幾點只做了程式碼層面確認（CSS 版面、既有 modal class 沿用），沒有真的在瀏覽器裡點過按鈕、也沒有實際測試手機觸控上傳；`/api/upload` 這個路由本身（POST/DELETE）的後台登入驗證（`guardBackendMutation`）跟其他後台 API 不同，一定要求「`shouldRequireBackendAuth()` 為真且已登入」才會放行，不像其他後台路由在 Staging 開放模式下可以略過登入——本機 `.env.local` 沒有設定 `BACKEND_SESSION_SECRET`，沒辦法在不碰觸 Staging 真實 `backend_admin_credentials` 的情況下安全測這一層，所以這輪是直接用 Cloudinary SDK 做真實上傳/刪除、繞過這個路由本身測邏輯，`/api/upload` 路由這次只改了一個 folder 字串（`ALLOWED_SITE_FOLDERS` 這個 Set），沒有碰這層驗證邏輯。建議使用者實際登入 Staging 後台走一次相機鈕上傳，確認畫面跟觸控沒問題。
+
 ### ⚠️ Rich Menu — 不要對全部好友發布
 
 這是一個**真實**的 LINE 官方帳號，目前有 **1,546 位好友**。任何會觸發下單流程的 Rich Menu（「我要下單」按鈕）設定完成後，**絕對不要**直接設成帳號的預設/全體選單——否則這 1,546 位好友會立刻看到並能觸發新流程。
