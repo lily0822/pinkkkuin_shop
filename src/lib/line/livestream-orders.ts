@@ -41,7 +41,7 @@ import { buildLiveLiffUrl } from "./liff-url";
 import { getLineUserBindingLabel } from "./live-bindings";
 import { buildCuteButtonFooter, type CuteButtonSpec } from "./flex-buttons";
 import { getOrderRequiresBindSetting } from "./livestream-order-gate-settings";
-import { resolveLivestreamThumbnailUrl } from "./livestream-photos";
+import { shouldShowGachaResultButton } from "./livestream-photos";
 
 // 功能一 (下單觸發) + 功能二 (LINE 圖片下單對話流程). 社群暱稱綁定/審核機制
 // 已移除——真正區分客人身份的是 line_user_id 本身，nickname 欄位直接拿
@@ -741,6 +741,30 @@ const QUERY_CHIP_TONE_BG: Record<string, string> = {
   attention: "#fff4e6",
 };
 
+// 「看扭到什麼」小按鈕——比 flex-buttons.ts 的 buildCuteButton 更小一號
+// （那支是整張卡片 footer 用的大按鈕），刻意不共用：這顆要塞進每一筆
+// 商品列裡面，筆數多時大按鈕的 padding 會明顯拖累位元組大小。
+// displayText 故意不給，避免客人聊天室多一句自己的發言（跟使用者這輪
+// 的要求一致）。
+function buildGachaResultButtonBox(orderId: string): object {
+  return {
+    type: "box",
+    layout: "vertical",
+    backgroundColor: "#ffebf1",
+    borderColor: "#ff8fb3",
+    borderWidth: "1px",
+    cornerRadius: "xxl",
+    paddingTop: "4px",
+    paddingBottom: "4px",
+    paddingStart: "10px",
+    paddingEnd: "10px",
+    flex: 0,
+    margin: "xs",
+    action: { type: "postback", label: "看扭到什麼", data: `action=gacha_result&id=${orderId}` },
+    contents: [{ type: "text", text: "看扭到什麼", size: "xxs", color: "#111111", weight: "bold", align: "center", wrap: false }],
+  };
+}
+
 function buildQueryChipBox(label: string, tone: string): object {
   return {
     type: "box",
@@ -758,19 +782,16 @@ function buildQueryChipBox(label: string, tone: string): object {
 
 // 每一項商品一列：有縮圖時跟原本排版一樣；超過 QUERY_PHOTO_CUTOFF 筆之後
 // hasPhoto=false，整個跳過圖片元件組出精簡列（商品名稱/單價×數量/兩個
-// 狀態標籤仍然齊全，只是少了縮圖），讓同一次回覆能塞進更多筆。
+// 狀態標籤仍然齊全，只是少了縮圖），讓同一次回覆能塞進更多筆。縮圖永遠
+// 是商品原圖（photo_storage_path），不會被扭蛋照片覆蓋——扭蛋照片改成
+// 用 shouldShowGachaResultButton 判斷要不要多顯示一顆「看扭到什麼」
+// postback 按鈕，點了才用另一個 postback（action=gacha_result）回傳
+// 圖片訊息，不在這裡處理。
 async function buildQueryItemRow(row: OrderManageRow, hasPhoto: boolean): Promise<object> {
-  const imageUrl = hasPhoto
-    ? await resolveLivestreamThumbnailUrl({
-        productCategory: row.product_category,
-        gachaResultImageUrl: row.gacha_result_image_url,
-        photoStoragePath: row.photo_storage_path,
-        resolvePhotoUrl: () =>
-          row.photo_storage_path
-            ? createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, CAROUSEL_IMAGE_SIGNED_URL_TTL_SECONDS)
-            : Promise.resolve(null),
-      })
-    : null;
+  const imageUrl =
+    hasPhoto && row.photo_storage_path
+      ? await createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, CAROUSEL_IMAGE_SIGNED_URL_TTL_SECONDS)
+      : null;
   const effectiveUnitPrice = effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price);
   const isPartial = row.purchased_quantity !== null && row.purchased_quantity > 0 && row.purchased_quantity < row.quantity;
   const quantityText = isPartial ? `買到 ${row.purchased_quantity}` : String(row.quantity);
@@ -790,33 +811,37 @@ async function buildQueryItemRow(row: OrderManageRow, hasPhoto: boolean): Promis
   if (imageUrl) {
     rowContents.push({ type: "image", url: imageUrl, size: "52px", aspectMode: "cover", aspectRatio: "1:1", flex: 0 });
   }
+  const detailContents: object[] = [
+    { type: "text", text: row.product_name || "商品", weight: "bold", size: "sm", wrap: true },
+    {
+      type: "box",
+      layout: "horizontal",
+      margin: "xs",
+      alignItems: "center",
+      contents: [
+        { type: "text", text: priceText, size: "xs", color: "#6b7280", wrap: true, flex: 1 },
+        {
+          type: "box",
+          layout: "horizontal",
+          spacing: "xs",
+          flex: 0,
+          contents: [
+            buildQueryChipBox(purchaseChip.label, purchaseChip.tone),
+            buildQueryChipBox(settlement.paymentChip.label, settlement.paymentChip.tone),
+          ],
+        },
+      ],
+    },
+  ];
+  if (shouldShowGachaResultButton({ productCategory: row.product_category, gachaResultImageUrl: row.gacha_result_image_url })) {
+    detailContents.push({ type: "box", layout: "horizontal", contents: [buildGachaResultButtonBox(row.id)] });
+  }
   rowContents.push({
     type: "box",
     layout: "vertical",
     flex: 1,
     justifyContent: "center",
-    contents: [
-      { type: "text", text: row.product_name || "商品", weight: "bold", size: "sm", wrap: true },
-      {
-        type: "box",
-        layout: "horizontal",
-        margin: "xs",
-        alignItems: "center",
-        contents: [
-          { type: "text", text: priceText, size: "xs", color: "#6b7280", wrap: true, flex: 1 },
-          {
-            type: "box",
-            layout: "horizontal",
-            spacing: "xs",
-            flex: 0,
-            contents: [
-              buildQueryChipBox(purchaseChip.label, purchaseChip.tone),
-              buildQueryChipBox(settlement.paymentChip.label, settlement.paymentChip.tone),
-            ],
-          },
-        ],
-      },
-    ],
+    contents: detailContents,
   });
 
   return { type: "box", layout: "horizontal", spacing: "sm", alignItems: "center", contents: rowContents };
@@ -1966,6 +1991,62 @@ async function handleTextMessage(
   // chatter for normal conversation the customer wasn't directing at us.
 }
 
+// Cloudinary 網址轉換：f_jpg 統一輸出 JPG（LINE 的 originalContentUrl/
+// previewImageUrl 規定要是 jpg/png，不管扭蛋照片原本上傳時是什麼格式都
+// 轉成 jpg）、q_auto 自動壓縮、w_ 限制寬度。轉換參數插在 "/image/upload/"
+// 後面，不用另外上傳一張新圖到 Cloudinary；PATCH 路由已經驗證過這個
+// 網址一定是 res.cloudinary.com 的 /image/upload/ 網址，這裡不用再檢查
+// 一次。
+function cloudinaryTransformedUrl(url: string, transform: string): string {
+  return url.replace("/image/upload/", `/image/upload/${transform}/`);
+}
+
+// postback action=gacha_result&id=<訂單id>——查詢訂單卡片／/live/orders
+// 上「看扭到什麼」按鈕。刻意不依賴、也不寫入任何 bot state（跟下單
+// 模式/匯款流程完全無關，單純一次性查詢 + 回覆）。驗證條件全部收在
+// 同一次查詢的 WHERE 裡（客人本人、order_status='submitted'、分類扭蛋、
+// 真的有照片）——任一不符都回同一句「這筆目前沒有扭蛋照片」，不透露
+// 是訂單不存在/不是本人/還沒上傳的哪一種，避免被拿來猜 id 探測別人的
+// 訂單。
+async function handleGachaResultRequest(
+  supabase: SupabaseService,
+  userId: string,
+  replyToken: string | undefined,
+  orderId: string,
+) {
+  if (!orderId) {
+    await reply(replyToken, "這筆目前沒有扭蛋照片。");
+    return;
+  }
+
+  const { data } = await supabase
+    .from("community_livestream_orders")
+    .select("gacha_result_image_url")
+    .eq("id", orderId)
+    .eq("line_user_id", userId)
+    .eq("order_status", "submitted")
+    .eq("product_category", "gacha")
+    .not("gacha_result_image_url", "is", null)
+    .maybeSingle();
+
+  const imageUrl = data?.gacha_result_image_url ? String(data.gacha_result_image_url) : "";
+  if (!imageUrl) {
+    await reply(replyToken, "這筆目前沒有扭蛋照片。");
+    return;
+  }
+
+  const message: LineReplyMessage = {
+    type: "image",
+    originalContentUrl: cloudinaryTransformedUrl(imageUrl, "f_jpg,q_auto,w_1600"),
+    previewImageUrl: cloudinaryTransformedUrl(imageUrl, "f_jpg,q_auto,w_400"),
+  };
+
+  const sendResult = replyToken ? await sendLineReply(replyToken, [message]) : null;
+  if (!sendResult || sendResult.id === null) {
+    await reply(replyToken, "照片暫時無法顯示，請稍後再試。");
+  }
+}
+
 // 第三階段起匯款流程改用按鈕 + postback 引導（取消訂單那組 postback 在
 // 第二階段已經整個移除，這裡是這輪重新引入的唯一一組 postback action）。
 // 不經過 resolveOrderingGate——postback 是客人點擊機器人稍早送出的按鈕，
@@ -1976,9 +2057,15 @@ async function handlePostback(
   replyToken: string | undefined,
   data: string,
 ) {
-  const templates = await getLivestreamReplyTemplates();
   const params = new URLSearchParams(data);
   const action = params.get("action") || "";
+
+  if (action === "gacha_result") {
+    await handleGachaResultRequest(supabase, userId, replyToken, params.get("id") || "");
+    return;
+  }
+
+  const templates = await getLivestreamReplyTemplates();
 
   if (action === "remit_start") {
     const kind = params.get("kind");

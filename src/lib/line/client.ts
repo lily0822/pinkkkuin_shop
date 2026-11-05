@@ -38,8 +38,16 @@ type LineFlexMessage = {
   quickReply?: LineQuickReply;
 };
 
+// 扭蛋照片「看扭到什麼」——目前只有 reply 流程會用到（sendLineReply），
+// 不是 push，所以沒有特別做 admin push 版本的對應 helper。
+type LineImageMessage = {
+  type: "image";
+  originalContentUrl: string;
+  previewImageUrl: string;
+};
+
 type LineAdminMessage = LineTextMessage | LineFlexMessage;
-type LinePushMessage = LineAdminMessage;
+type LinePushMessage = LineAdminMessage | LineImageMessage;
 
 function env(name: string): string {
   return process.env[name]?.trim() ?? "";

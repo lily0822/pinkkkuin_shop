@@ -10,7 +10,7 @@ import {
 } from "@/lib/line/livestream-pricing";
 import { getLivestreamKeywordSettings } from "@/lib/line/livestream-keywords";
 import { getLiveCustomerIdentity } from "@/lib/line/live-customer-identity";
-import { resolveLivestreamThumbnailUrl } from "@/lib/line/livestream-photos";
+import { shouldShowGachaResultButton } from "@/lib/line/livestream-photos";
 import { LiveOrdersView, type LiveOrderItem } from "@/components/live-orders-view";
 import { LiveErrorScreen } from "@/components/live-error-screen";
 
@@ -93,15 +93,18 @@ export default async function LiveOrdersPage({
       return {
         id: row.id,
         productName: row.product_name,
-        photoUrl: await resolveLivestreamThumbnailUrl({
+        photoUrl: row.photo_storage_path
+          ? await createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, SIGNED_URL_TTL_SECONDS)
+          : null,
+        // 縮圖永遠是商品原圖，不被覆蓋——這個欄位只在符合條件時才帶網址，
+        // 給畫面上的「看扭到什麼」按鈕用（只傳網址，不傳 public_id，客人
+        // 端沒有任何編輯/刪除能力）。
+        gachaResultImageUrl: shouldShowGachaResultButton({
           productCategory: row.product_category,
           gachaResultImageUrl: row.gacha_result_image_url,
-          photoStoragePath: row.photo_storage_path,
-          resolvePhotoUrl: () =>
-            row.photo_storage_path
-              ? createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, SIGNED_URL_TTL_SECONDS)
-              : Promise.resolve(null),
-        }),
+        })
+          ? row.gacha_result_image_url
+          : null,
         quantity: row.quantity,
         unitPrice: effectiveUnitPrice,
         purchasedQuantity: row.purchased_quantity,

@@ -24,6 +24,9 @@ export type LiveOrderItem = {
   refundDue: number;
   paidAmount: number;
   category: "general" | "gacha";
+  // 只有 category==='gacha' 且賣家真的上傳過才有值——縮圖本身不受這個
+  // 欄位影響，這裡只用來決定要不要顯示「看扭到什麼」按鈕。
+  gachaResultImageUrl: string | null;
 };
 
 type DraftItem = LiveOrderItem & {
@@ -98,6 +101,9 @@ export function LiveOrdersView({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
+  // 扭蛋照片放大預覽——只存要看的網址，不是整個 item，關閉時清空；只有
+  // 關閉，沒有更換/移除（那是後台專屬操作）。
+  const [gachaPreviewUrl, setGachaPreviewUrl] = useState<string | null>(null);
   const { trySendMessageAndClose } = useLiff();
 
   const visibleItems = useMemo(() => items.filter((item) => !item.cancelled), [items]);
@@ -221,6 +227,16 @@ export function LiveOrdersView({
               <span className="text-xs text-penguin-gray">單價 NT${item.unitPrice.toLocaleString("zh-TW")}</span>
             ) : null}
           </div>
+
+          {item.gachaResultImageUrl ? (
+            <button
+              type="button"
+              onClick={() => setGachaPreviewUrl(item.gachaResultImageUrl)}
+              className="mt-1.5 inline-flex h-[30px] items-center rounded-full border-[1.5px] border-penguin-pink-dark bg-penguin-pink-light px-3 text-xs font-bold text-penguin-gray"
+            >
+              看扭到什麼
+            </button>
+          ) : null}
 
           {item.lockReason ? (
             <p className="mt-1 text-xs font-bold text-gray-400">訂購數量 {item.quantity}</p>
@@ -349,6 +365,29 @@ export function LiveOrdersView({
           </button>
         </div>
       </div>
+
+      {gachaPreviewUrl ? (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setGachaPreviewUrl(null)}
+        >
+          <button
+            type="button"
+            aria-label="關閉"
+            onClick={() => setGachaPreviewUrl(null)}
+            className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-full bg-white/90 text-lg font-black text-penguin-gray"
+          >
+            ✕
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={gachaPreviewUrl}
+            alt="扭蛋照片"
+            onClick={(event) => event.stopPropagation()}
+            className="max-h-full max-w-full rounded-xl object-contain"
+          />
+        </div>
+      ) : null}
     </main>
   );
 }
