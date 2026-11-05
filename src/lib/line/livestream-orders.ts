@@ -1217,10 +1217,18 @@ type RemitEligibleRow = {
 // （補差額：之前已經匯過一部分，這次只是補差額）再多補一句「補差額
 // NT$owed」。這三種清單項目長得很像但內容不同，不跟 buildPhotoNameItemBlock
 // 合併，避免把「傳好了」確認清單跟匯款清單的排版耦合在一起。
-async function buildRemitItemBlock(row: RemitEligibleRow, effectiveUnitPrice: number | null, owed: number): Promise<object> {
-  const imageUrl = row.photo_storage_path
-    ? await createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, CAROUSEL_IMAGE_SIGNED_URL_TTL_SECONDS)
-    : null;
+// compact=true 時完全不查/不放縮圖——給 buildRemitListMessages 用，筆數
+// 多時超過 REMIT_PHOTO_CUTOFF 的項目改用精簡列，讓同一次回覆能塞進更多筆。
+async function buildRemitItemBlock(
+  row: RemitEligibleRow,
+  effectiveUnitPrice: number | null,
+  owed: number,
+  compact: boolean = false,
+): Promise<object> {
+  const imageUrl =
+    !compact && row.photo_storage_path
+      ? await createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, CAROUSEL_IMAGE_SIGNED_URL_TTL_SECONDS)
+      : null;
   const quantity = effectiveLivestreamQuantity(row.purchased_quantity, row.quantity);
   const isTopup = row.paid_amount > 0 && owed > 0;
 
@@ -1246,6 +1254,76 @@ async function buildRemitItemBlock(row: RemitEligibleRow, effectiveUnitPrice: nu
   rowContents.push({ type: "box", layout: "vertical", flex: 1, justifyContent: "center", contents: textContents });
 
   return { type: "box", layout: "horizontal", spacing: "md", contents: rowContents };
+}
+
+type RemitListEntry = { row: RemitEligibleRow; effectiveUnitPrice: number | null; owed: number };
+
+// 匯款商品清單的容量保護——修正「愛咪 40 筆訂單按『我要匯款』完全沒反應」
+// 這個 bug：原本不管筆數多寡，整份清單永遠塞進單一一則 Flex 訊息（單一
+// buildOrderListBubble），超過 LINE 單則 Flex 50KB 上限時 LINE 直接回
+// 400，客人什麼都收不到。這裡沿用查詢訂單（buildQueryBubbles/
+// handleOrderManageTrigger）同一套「依位元組大小切成多則訊息＋超過
+// QUERY_PHOTO_CUTOFF 筆之後拿掉縮圖」的保護邏輯，但輸出的每一則訊息固定
+// 是「一張 buildOrderListBubble 的直向清單」，不像查詢訂單那樣把多張
+// bubble 包進 carousel——因為呼叫端（選銀行按鈕那則/完成文字那則）要求
+// 清單一律是直向排列，不要變成橫向卡片。
+//
+// 呼叫端自己還有一則「一定要送出」的訊息（選銀行按鈕、或完成提示文字），
+// 所以這裡的訊息數上限是 REMIT_LIST_MAX_MESSAGES（= QUERY_MAX_MESSAGES
+// 扣掉保留給那則訊息的 1 則），不是 QUERY_MAX_MESSAGES 本身。
+const REMIT_LIST_MAX_MESSAGES = QUERY_MAX_MESSAGES - 1;
+
+async function buildRemitListMessages(
+  entries: RemitListEntry[],
+  altText: string,
+  overflowText: (notShownCount: number) => string,
+): Promise<{ messages: LineReplyMessage[]; hardFallback: boolean }> {
+  const chunks: object[][] = [];
+  let currentChunk: object[] = [];
+  let shownCount = 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    if (chunks.length >= REMIT_LIST_MAX_MESSAGES) break;
+    const hasPhoto = i < QUERY_PHOTO_CUTOFF;
+    const block = await buildRemitItemBlock(entries[i].row, entries[i].effectiveUnitPrice, entries[i].owed, !hasPhoto);
+    const candidate = [...currentChunk, block];
+    const size = flexJsonByteSize(buildOrderListBubble(candidate));
+    if (size > QUERY_MAX_BYTES_PER_MESSAGE && currentChunk.length > 0) {
+      chunks.push(currentChunk);
+      currentChunk = [];
+      if (chunks.length >= REMIT_LIST_MAX_MESSAGES) break;
+    }
+    currentChunk = [...currentChunk, block];
+    shownCount = i + 1;
+  }
+  if (chunks.length < REMIT_LIST_MAX_MESSAGES && currentChunk.length) {
+    chunks.push(currentChunk);
+    currentChunk = [];
+  }
+
+  // 4 則還是放不下：不硬塞——把排到的最後一則整個換成一行摘要，「還有
+  // N 樣」要把那一則原本裝的項目也算進去，不是只算 4 則都排滿之後才溢出
+  // 的部分（否則客人會覺得那幾樣商品憑空消失）。
+  const overflowCount = entries.length - shownCount;
+  if (overflowCount > 0) {
+    const lastChunk = chunks[REMIT_LIST_MAX_MESSAGES - 1] || [];
+    const notShown = overflowCount + lastChunk.length;
+    chunks[REMIT_LIST_MAX_MESSAGES - 1] = [
+      { type: "box", layout: "vertical", contents: [{ type: "text", text: overflowText(notShown), wrap: true, size: "sm" }] },
+    ];
+  }
+
+  const messages: LineReplyMessage[] = chunks
+    .filter((items) => items.length > 0)
+    .map((items) => ({ type: "flex", altText, contents: buildOrderListBubble(items) }));
+
+  // 最終防線：容量保護機制本身出狀況（理論上不該發生）才會有任何一則
+  // 仍超過 QUERY_HARD_FALLBACK_BYTES，呼叫端據此決定要不要整個退回純
+  // 文字摘要。
+  const hardFallback = messages.some(
+    (message) => "contents" in message && flexJsonByteSize((message as { contents: unknown }).contents) > QUERY_HARD_FALLBACK_BYTES,
+  );
+  return { messages, hardFallback };
 }
 
 // 功能五：「我要匯款」觸發——【一般商品／扭蛋 分類 v2】這輪起，兩種都
@@ -1329,20 +1407,11 @@ async function handleRemitStartLive(
   }
 
   let expectedAmount = 0;
-  const itemBlocks = await Promise.all(
-    eligible.map(async (e) => {
-      expectedAmount += e.settlement.owed;
-      return buildRemitItemBlock(e.row, e.effectiveUnitPrice, e.settlement.owed);
-    }),
-  );
-
-  await setBotState(supabase, userId, {
-    remit_step: "select_bank",
-    remit_kind: "live",
-    remit_bank: null,
-    remit_expected_amount: Math.round(expectedAmount),
-    remit_order_ids: eligible.map((e) => e.row.id),
+  const listEntries: RemitListEntry[] = eligible.map((e) => {
+    expectedAmount += e.settlement.owed;
+    return { row: e.row, effectiveUnitPrice: e.effectiveUnitPrice, owed: e.settlement.owed };
   });
+  expectedAmount = Math.round(expectedAmount);
 
   const bankButtons: CuteButtonSpec[] = availableBankKeys.map((key) => ({
     key: "select_bank",
@@ -1360,21 +1429,63 @@ async function handleRemitStartLive(
     (shortageCount ? renderLivestreamReplyTemplate(templates.remittance_shortage_note, { 數量: String(shortageCount) }) : "");
 
   // 選銀行這輪改成跟其他卡片一樣的一般 Flex 按鈕（原本是 Quick Reply），
-  // 放在獨立的一則訊息裡（說明文字在上、按鈕在下），跟商品清單那則
-  // bubble 完全分開——這樣商品清單再長也不會擠掉選銀行的按鈕。
-  const messages: LineReplyMessage[] = [
-    { type: "flex", altText: "本次要匯款的商品", contents: buildOrderListBubble(itemBlocks) },
-    {
-      type: "flex",
-      altText: introText,
-      contents: {
-        type: "bubble",
-        body: { type: "box", layout: "vertical", spacing: "md", contents: [{ type: "text", text: introText, wrap: true, size: "sm" }] },
-        footer: buildCuteButtonFooter(bankButtons, 3),
-      },
+  // 放在獨立的一則訊息裡（說明文字在上、按鈕在下），跟商品清單完全分開
+  // ——這則一定排在整次回覆的最後一則，且不管商品清單筆數多寡/有沒有
+  // 退回純文字摘要都一定要送出（見下方 bug 修正說明）。
+  const bankSelectMessage: LineReplyMessage = {
+    type: "flex",
+    altText: introText,
+    contents: {
+      type: "bubble",
+      body: { type: "box", layout: "vertical", spacing: "md", contents: [{ type: "text", text: introText, wrap: true, size: "sm" }] },
+      footer: buildCuteButtonFooter(bankButtons, 3),
     },
-  ];
-  if (replyToken) await sendLineReply(replyToken, messages);
+  };
+
+  // bug 修正：原本不分筆數永遠把全部商品塞進單一一則 Flex 訊息，筆數多
+  // （例如 40 筆）時整份 JSON 超過 LINE 單則 Flex 的 50KB 上限，LINE 回
+  // 400，客人完全沒反應。改用 buildRemitListMessages 依位元組大小切成
+  // 最多 REMIT_LIST_MAX_MESSAGES 則直向清單訊息（超過 QUERY_PHOTO_CUTOFF
+  // 筆之後拿掉縮圖、放不下的部分併入最後一則「還有 N 樣」摘要）；
+  // remit_expected_amount/remit_order_ids 永遠用「全部」eligible 訂單計算
+  // ／存入，不受清單顯示被截斷影響。任何一則清單訊息組好後實測仍超過
+  // QUERY_HARD_FALLBACK_BYTES（容量保護機制本身出狀況，理論上不該發生）
+  // 就整個清單退回一行純文字摘要，但選銀行按鈕那則不受影響、一定送出。
+  const { messages: listMessages, hardFallback } = await buildRemitListMessages(
+    listEntries,
+    "本次要匯款的商品",
+    (notShown) => `還有 ${notShown} 樣商品，已包含在應匯金額內`,
+  );
+  const messages: LineReplyMessage[] = hardFallback
+    ? [{ type: "text", text: `共 ${listEntries.length} 樣商品，應匯 NT$${expectedAmount}` }, bankSelectMessage]
+    : [...listMessages, bankSelectMessage];
+
+  // 狀態順序修正：原本在送出訊息「之前」就把 remit_step 寫成
+  // select_bank，LINE 回 400 時客人畫面完全沒東西、但狀態已經卡在選銀行
+  // （下次輸入「我要匯款」會被當成已經在跑流程中）。改成先送出、確認
+  // sendLineReply 真的成功（回傳的 id 非 null）才寫入狀態；送出失敗時
+  // 不寫入任何 remit_* 狀態，讓客人重新輸入「我要匯款」可以直接重來。
+  const sendResult = replyToken ? await sendLineReply(replyToken, messages) : null;
+  if (sendResult && sendResult.id !== null) {
+    await setBotState(supabase, userId, {
+      remit_step: "select_bank",
+      remit_kind: "live",
+      remit_bank: null,
+      remit_expected_amount: expectedAmount,
+      remit_order_ids: eligible.map((e) => e.row.id),
+    });
+    return;
+  }
+
+  // 送出失敗（含 LINE 回 400）——官方文件沒有明確說「訊息內容不合法」
+  // 這類 400 是否也會讓 replyToken 失效（文件只明確說「已經用過的
+  // replyToken」才是 Invalid reply token），保守起見用同一個 replyToken
+  // 再試一次最精簡的純文字訊息：sendLineReply 本身永遠不丟例外，失敗只
+  // 會記 log、回傳 disabled，這次重試不管 token 還能不能用都不會比現狀
+  // 更糟。不寫入 remit_step，客人之後重新輸入「我要匯款」可以直接重來。
+  if (replyToken) {
+    await sendLineReply(replyToken, [{ type: "text", text: "系統忙碌，請再按一次「我要匯款」。" }]);
+  }
 }
 
 // postback action=remit_bank&bank=<key> — 只有 remit_step==='select_bank'
@@ -1597,18 +1708,27 @@ async function handleRemitLast5Submission(
   // 匯款後的新值，用它判斷「補差額」只會永遠誤判成補差額（isTopup 要求
   // owed>0），傳 0 讓 buildRemitItemBlock 單純顯示「單價 × 數量 = 小計」，
   // 不要再多顯示「補差額」那行（這筆款項已經匯完，不是還欠的金額）。
-  const doneItemBlocks = await Promise.all(
-    doneRowsTyped.map((row) => {
-      const effectiveUnitPrice = effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price);
-      return buildRemitItemBlock(row, effectiveUnitPrice, 0);
-    }),
-  );
+  const doneListEntries: RemitListEntry[] = doneRowsTyped.map((row) => ({
+    row,
+    effectiveUnitPrice: effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price),
+    owed: 0,
+  }));
 
   const doneTemplateKey = hasTopup ? "remittance_done_topup" : "remittance_done";
-  const messages: LineReplyMessage[] = [
-    { type: "flex", altText: "本次匯款涵蓋的商品", contents: buildOrderListBubble(doneItemBlocks) },
-    { type: "text", text: renderLivestreamReplyTemplate(templates[doneTemplateKey], { 金額: String(reportedAmount) }) },
-  ];
+  const doneText = renderLivestreamReplyTemplate(templates[doneTemplateKey], { 金額: String(reportedAmount) });
+
+  // 跟 handleRemitStartLive 同一個 bug、同一套修法：這份「本次匯款涵蓋
+  // 的商品」完成清單筆數一樣沒有上限（愛咪現在 40 筆，匯完款一樣會遇到
+  // 同一個 400），改用同一支 buildRemitListMessages 切分，完成文字那則
+  // 固定排在最後、一定要送出。
+  const { messages: doneListMessages, hardFallback: doneHardFallback } = await buildRemitListMessages(
+    doneListEntries,
+    "本次匯款涵蓋的商品",
+    (notShown) => `還有 ${notShown} 樣商品，已包含在這次匯款金額內`,
+  );
+  const messages: LineReplyMessage[] = doneHardFallback
+    ? [{ type: "text", text: `共 ${doneListEntries.length} 樣商品` }, { type: "text", text: doneText }]
+    : [...doneListMessages, { type: "text", text: doneText }];
   if (replyToken) await sendLineReply(replyToken, messages);
 }
 
