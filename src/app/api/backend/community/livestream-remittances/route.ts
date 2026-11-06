@@ -90,6 +90,11 @@ type OrderSummary = {
   quantity: number;
   unitPrice: number | null;
   lineTotal: number | null;
+  // 匯款紀錄頁改版：左右兩欄（有買到／沒買到）要用訂購數量跟買到數量
+  // 分別判斷，不能只靠「有效數量」（quantity 欄位，已經是
+  // purchased_quantity ?? quantity 的結果，分不出原始兩個數字）。
+  orderedQuantity: number;
+  purchasedQuantity: number | null;
 };
 
 export async function GET(request: NextRequest) {
@@ -181,6 +186,9 @@ export async function GET(request: NextRequest) {
         quantity,
         unitPrice,
         lineTotal: unitPrice === null ? null : unitPrice * quantity,
+        orderedQuantity: Number(order.quantity || 1),
+        purchasedQuantity:
+          order.purchased_quantity === null || order.purchased_quantity === undefined ? null : Number(order.purchased_quantity),
       };
     }
 
@@ -284,7 +292,45 @@ export async function GET(request: NextRequest) {
         ? { systemCalculatedTotal: sumOwed(unpaidOrders), orders: unpaidOrders.map(buildOrderSummary) }
         : null;
 
-      return { lineUserId: userId, lineDisplayName, binding, remittances: remittanceList, unpaid };
+      // 匯款紀錄頁改版：總覽卡片（待退款／待補款／未匯款／金額異常／
+      // 未核對）要用的人數＋金額一律在後端算好，前端只負責加總/顯示，
+      // 不重算結算邏輯（owed/refundDue 的公式只在這裡跟 livestream-pricing
+      // 維護一份）。待補款＝owed>0 且這筆訂單已經付過一部分
+      // （paid_amount>0）；未匯款＝owed>0 且完全沒付過——這個切分只影響
+      // 總覽卡片，上面的 `unpaid`（客人卡片裡「未匯款」那一行）維持原本
+      // 的行為，不受影響。
+      let refundDueAmount = 0;
+      let owedPaidAmount = 0;
+      let unpaidAmount = 0;
+      userOrders.forEach((order) => {
+        const settlement = orderSettlement(order);
+        if (settlement.refundDue > 0) refundDueAmount += settlement.refundDue;
+        if (settlement.owed > 0) {
+          if (Number(order.paid_amount || 0) > 0) owedPaidAmount += settlement.owed;
+          else unpaidAmount += settlement.owed;
+        }
+      });
+
+      const mismatchAmount = remittanceList.reduce((sum, remittance) => {
+        if (!remittance.mismatch) return sum;
+        return sum + Math.abs((remittance.amount ?? 0) - (remittance.expectedAmountAtSubmit ?? 0));
+      }, 0);
+      const hasAnomaly = remittanceList.some((remittance) => remittance.mismatch || remittance.isBankAnomaly);
+      const hasUnreviewed = remittanceList.some((remittance) => !remittance.reviewedAt);
+
+      const summary = {
+        refundDueAmount,
+        owedPaidAmount,
+        unpaidAmount,
+        mismatchAmount,
+        hasRefundDue: refundDueAmount > 0,
+        hasOwedPaid: owedPaidAmount > 0,
+        hasUnpaid: unpaidAmount > 0,
+        hasAnomaly,
+        hasUnreviewed,
+      };
+
+      return { lineUserId: userId, lineDisplayName, binding, remittances: remittanceList, unpaid, summary };
     });
 
     if (q) {
