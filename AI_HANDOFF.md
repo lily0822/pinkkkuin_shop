@@ -21,9 +21,10 @@
   - 匯款列移除已核對/未核對文字（只靠 ✓ 按鈕顏色），桌機單行／手機兩行（金額另起一行，✓/垃圾桶固定在第一行右側）。
   - 展開後商品明細改成左（有買到）右（沒買到）兩欄（手機疊成上下兩欄），沒買到的項目標「沒買到」或「訂 N・買 M」並用淺紅底；API 補 `orderedQuantity`/`purchasedQuantity` 支援這個分欄。
   - 後台目前整體沒有深色模式系統（無切換開關、無 `prefers-color-scheme` 覆寫），這次顏色變數只用 `@media (prefers-color-scheme: dark)` 局部覆寫新增的匯款紀錄元件，不影響其他頁面。
-  - commit：後台子模組 `ba66135`（已 push 到 `backend-staging`，疊在前一輪 `8e2ba77` 之上），主專案 `25918ae`（route.ts + 子模組指標）。`npm run build`、`npx eslint` 該檔、後台內嵌 JS `node --check` 皆通過。
-  - 已用 `git archive` 乾淨匯出部署到 Staging：`https://pinkkkuin-shop-6yetrapxz-lilys-projects-2a8e834c.vercel.app`（已設為 `pinkkkuin-staging.vercel.app`），`/`、`/backend` 皆 200，`/backend` 回應內容確認含新的總覽卡片/分欄程式碼。
-  - **還沒做**：沒有瀏覽器可以實際點——六張總覽卡片的人數/金額是否跟畫面列表一致、點卡片篩選/清除、商品明細左右分欄三種情境（全買到/部分買到/還沒採買）、桌機與手機版面、深色模式、以及上一輪「打勾不整頁刷新」本身（捲動位置/展開狀態保留），都要等使用者自己在 Staging 用 TEST 資料驗證後回報。確認沒問題前不會更版 Production。
+  - **總覽卡片依選中場次重算（這輪新增）**：選了特定場次時，summary（待退款/待補款/未匯款金額、金額異常/未核對判斷）只算該場次的訂單/匯款，不再混入其他場次；"unassigned" 比對 `session_id` 為 null。客人列表的場次篩選改成「該場次有匯款，或該場次有任何訂單」（原本只看匯款，會漏掉只有訂單還沒匯款的人）。客人卡「未匯款」行同樣只列該場次訂單。沒選場次時算法不變（跟改之前一樣算全部）。前端切換場次本來就會重打 API 並帶 `sessionId`，靜默重新載入沿用目前選的場次，卡片選取不受場次切換影響——這三點都是既有架構已經滿足，沒有額外改動；唯一的前端改動是篩選後 0 人時提示文字換成「OO目前沒有人」（不是籠統的「沒有符合條件」），且不會自動取消卡片選取。
+  - commit：後台子模組 `ba66135`→`c48fe10`（已 push 到 `backend-staging`，疊在前一輪 `8e2ba77` 之上），主專案 `25918ae`→`7a4c2e5`（route.ts + 子模組指標）。`npm run build`、`npx eslint` 該檔、後台內嵌 JS `node --check` 皆通過。
+  - 已用 `git archive` 乾淨匯出部署到 Staging：`https://pinkkkuin-shop-7ofcpedjm-lilys-projects-2a8e834c.vercel.app`（已設為 `pinkkkuin-staging.vercel.app`），`/`、`/backend` 皆 200，`/backend` 回應內容確認含新的場次篩選邏輯與「目前沒有人」文字。
+  - **還沒做**：沒有瀏覽器可以實際點——六張總覽卡片的人數/金額是否跟畫面列表一致、點卡片篩選/清除、商品明細左右分欄三種情境（全買到/部分買到/還沒採買）、桌機與手機版面、深色模式、選場次後卡片數字與客人列表是否一致（含「未匯款」卡片能不能看到只有訂單沒匯款的人）、切換場次後打勾/改欄位/刪除是否仍靜默且場次不跳掉、以及上一輪「打勾不整頁刷新」本身（捲動位置/展開狀態保留），都要等使用者自己在 Staging 用 TEST 資料驗證後回報。確認沒問題前不會更版 Production。
 - Backend source commit: `491306a`, pushed to `backend-staging` and referenced by `official-next`.
 - Community frontend feature commit: `df2f453` (single outer card for the whole order-content area; payment submission moved from an always-visible form into a "我要匯款" modal with a selected-items breakdown).
 - Community frontend: `https://pinkkkuin-community-orders.vercel.app` → `dpl_1iinyss7Uy4ndqjCmNmGfXDMfNVV`.
