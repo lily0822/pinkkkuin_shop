@@ -14,7 +14,16 @@
   - 備份表（正式 Supabase `public`，先留著，確認沒問題一陣子後再由使用者決定是否刪除）：`_bak_remit_split_v2_20261105_remittances`（16 筆＝9 筆被處理匯款＋7 筆舊訂單指向的舊匯款，後者只供比對）、`_bak_remit_split_v2_20261105_orders`（67 筆）。另有 v1 備份 `_bak_remit_split_20261105_remittances`（18）／`_orders`（67），是舊判斷（只認場次不同）備的，v1 在正式環境抓不到問題資料、沒用來修正，可直接刪。
   - 腳本在 `supabase/manual-fixes/`（目前仍是未追蹤檔案，沒有 commit）：`v2_01_backup.sql`、`v2_02_preview.sql`（【A】【A2】【B】三段要分開跑）、`v2_03_fix.sql`（`v_expected_remittances`／`v_expected_orders` 預設 -1，要填預覽筆數才會執行）、`v2_04_rollback.sql`（只適合剛修完、客人還沒有新動作時使用）、`v2_03_fix_run_prod.sql`（本次實際貼上的版本，已填 9／33）、`v2_00_staging_test_data*.sql`（選配 Staging 假資料）。`00_*`、`01_*`～`04_*`（沒有 v2 前綴）是 v1 舊版，已作廢，不要在正式環境執行。
   - 後續：使用者手動退款；之後若再出現類似混場次的匯款，改用 v2 腳本重跑 01→02→03（備份表已存在會跳過，要先改名或刪舊備份表才會重新備份）。
-- **後台匯款紀錄「打勾不整頁刷新」（已部署 Staging，待使用者手動驗證）**：後台子模組 `.backend-product-publish/lily-backend.html` 的 `loadCommunityLivestreamRemittances({ silent: true })`：打勾、改銀行、改末五碼、改金額、刪除後不顯示「讀取中」、保留捲動位置，展開中的商品明細與搜尋/篩選條件不受影響。後台子模組 commit `8e2ba77`（已 push 到 `backend-staging`），主專案 commit `607f33d`。已用 `git archive` 乾淨匯出部署到 Staging：`https://pinkkkuin-shop-c0xf6jald-lilys-projects-2a8e834c.vercel.app`（已設為 `pinkkkuin-staging.vercel.app`），`/`、`/backend` 皆 200，`/backend` 回應內容確認含新的 silent 邏輯。**還沒做**：沒有在真實瀏覽器裡用 TEST 資料實際點過打勾/改欄位/刪除，捲動位置與展開狀態是否真的如預期保留、手機版是否正常，都要等使用者自己在 Staging 用 TEST 資料驗證後回報。確認沒問題前不會更版 Production。
+- **後台匯款紀錄頁改版（總覽卡片＋客人卡＋商品明細分欄，已部署 Staging，待使用者手動驗證）**：在先前已部署的「打勾不整頁刷新」基礎上（`loadCommunityLivestreamRemittances({ silent: true })`，邏輯不變），這輪整頁改版：
+  - 篩選區改成場次＋銀行下拉並排（移除銀行膠囊列）。
+  - 新增總覽卡片：待退款／待補款／未匯款／金額異常（人數＋金額）＋未核對／全部（純文字），點擊在前端篩選客人列表（母體數字＝目前場次/銀行/搜尋篩選後的客人，不受卡片選取影響）；人數/金額全部由後端 `GET /api/backend/community/livestream-remittances` 新增的 `customer.summary` 算好，前端不重算結算邏輯。
+  - 客人卡標題改成「人名(IG：xxx)」或「人名(社群：xxx)」，移除綠色暱稱膠囊與「LINE：」前綴；場次／待退款／待補款／金額異常標籤移到標題列（不顯示「未匯款」標籤）。
+  - 匯款列移除已核對/未核對文字（只靠 ✓ 按鈕顏色），桌機單行／手機兩行（金額另起一行，✓/垃圾桶固定在第一行右側）。
+  - 展開後商品明細改成左（有買到）右（沒買到）兩欄（手機疊成上下兩欄），沒買到的項目標「沒買到」或「訂 N・買 M」並用淺紅底；API 補 `orderedQuantity`/`purchasedQuantity` 支援這個分欄。
+  - 後台目前整體沒有深色模式系統（無切換開關、無 `prefers-color-scheme` 覆寫），這次顏色變數只用 `@media (prefers-color-scheme: dark)` 局部覆寫新增的匯款紀錄元件，不影響其他頁面。
+  - commit：後台子模組 `ba66135`（已 push 到 `backend-staging`，疊在前一輪 `8e2ba77` 之上），主專案 `25918ae`（route.ts + 子模組指標）。`npm run build`、`npx eslint` 該檔、後台內嵌 JS `node --check` 皆通過。
+  - 已用 `git archive` 乾淨匯出部署到 Staging：`https://pinkkkuin-shop-6yetrapxz-lilys-projects-2a8e834c.vercel.app`（已設為 `pinkkkuin-staging.vercel.app`），`/`、`/backend` 皆 200，`/backend` 回應內容確認含新的總覽卡片/分欄程式碼。
+  - **還沒做**：沒有瀏覽器可以實際點——六張總覽卡片的人數/金額是否跟畫面列表一致、點卡片篩選/清除、商品明細左右分欄三種情境（全買到/部分買到/還沒採買）、桌機與手機版面、深色模式、以及上一輪「打勾不整頁刷新」本身（捲動位置/展開狀態保留），都要等使用者自己在 Staging 用 TEST 資料驗證後回報。確認沒問題前不會更版 Production。
 - Backend source commit: `491306a`, pushed to `backend-staging` and referenced by `official-next`.
 - Community frontend feature commit: `df2f453` (single outer card for the whole order-content area; payment submission moved from an always-visible form into a "我要匯款" modal with a selected-items breakdown).
 - Community frontend: `https://pinkkkuin-community-orders.vercel.app` → `dpl_1iinyss7Uy4ndqjCmNmGfXDMfNVV`.
