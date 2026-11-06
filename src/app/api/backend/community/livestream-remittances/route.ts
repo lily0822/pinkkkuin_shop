@@ -354,7 +354,11 @@ export async function GET(request: NextRequest) {
         hasUnreviewed,
       };
 
-      return { lineUserId: userId, lineDisplayName, binding, remittances: remittanceList, unpaid, summary };
+      // 選了場次時，回傳給前端的 remittances 也只留這個場次的——不然
+      // 客人卡底下仍會列出他所有場次的匯款列，跟「只看這個場次」的篩選
+      // 預期不符。scopedRemittances 跟 summary 用的是同一份，不用再算
+      // 一次（summary 的算法完全不受影響）。
+      return { lineUserId: userId, lineDisplayName, binding, remittances: scopedRemittances, unpaid, summary };
     });
 
     if (q) {
