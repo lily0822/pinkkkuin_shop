@@ -55,6 +55,9 @@ type OrderRow = {
   refunded_at: string | null;
   refunded_amount: number | null;
   created_at: string | null;
+  // 總覽卡片依場次篩選：訂單本身的場次（不是透過匯款間接查），見下面
+  // sessionIdMatchesFilter／orderMatchesSessionFilter。
+  session_id: string | null;
 };
 
 function orderSettlement(order: OrderRow) {
@@ -122,6 +125,19 @@ export async function GET(request: NextRequest) {
   // 對應沒有場次歸屬的舊資料（session_id is null）。
   const sessionIdFilter = (incoming.searchParams.get("sessionId") || "").trim();
 
+  // 總覽卡片依場次篩選：sessionIdFilter 空字串＝全部場次，不篩選（跟
+  // 這支路由原本的「沒帶 sessionId 就不篩」慣例一致）；"unassigned" 比對
+  // session_id 為 null 的資料。訂單跟匯款都用同一條規則判斷「是否屬於
+  // 目前選中的場次」。
+  function sessionIdMatchesFilter(sessionId: string | null): boolean {
+    if (!sessionIdFilter) return true;
+    if (sessionIdFilter === "unassigned") return !sessionId;
+    return sessionId === sessionIdFilter;
+  }
+  function orderMatchesSessionFilter(order: OrderRow): boolean {
+    return sessionIdMatchesFilter(order.session_id ? String(order.session_id) : null);
+  }
+
   try {
     const supabase = createSupabaseServiceClient();
 
@@ -129,7 +145,7 @@ export async function GET(request: NextRequest) {
       supabase
         .from("community_livestream_orders")
         .select(
-          "id, line_user_id, line_display_name, product_name, unit_price, customer_unit_price, seller_unit_price, quantity, purchased_quantity, payment_status, photo_storage_path, paid_amount, refunded_at, refunded_amount, created_at",
+          "id, line_user_id, line_display_name, product_name, unit_price, customer_unit_price, seller_unit_price, quantity, purchased_quantity, payment_status, photo_storage_path, paid_amount, refunded_at, refunded_amount, created_at, session_id",
         )
         // 連線代購下單改版 第三階段：排除 staged（客人還沒送出的暫存
         // 照片）跟 cancelled（客人自助取消的軟刪除訂單）——這條之前完全
@@ -283,11 +299,19 @@ export async function GET(request: NextRequest) {
         };
       });
 
+      // 選了特定場次時，「未匯款」行跟總覽卡片都只看這個場次的訂單/
+      // 匯款，不要混入其他場次——沒選場次（sessionIdFilter 空字串）時
+      // scopedOrders/scopedRemittances 就是全部，算法跟改之前一樣。
+      const scopedOrders = sessionIdFilter ? userOrders.filter(orderMatchesSessionFilter) : userOrders;
+      const scopedRemittances = sessionIdFilter
+        ? remittanceList.filter((remittance) => sessionIdMatchesFilter(remittance.sessionId))
+        : remittanceList;
+
       // 階段二（結算模型）：「未匯款」改用 owed>0 判斷，取代原本的
       // payment_status==='unpaid'——新模型下 payment_status==='confirming'
       // 的訂單（已經匯過一次）如果賣家事後調高單價，owed 可能又變成
       // 正數（需要補差額），這種訂單也該出現在這裡，手動補登才能選到它。
-      const unpaidOrders = userOrders.filter((order) => orderSettlement(order).owed > 0);
+      const unpaidOrders = scopedOrders.filter((order) => orderSettlement(order).owed > 0);
       const unpaid = unpaidOrders.length
         ? { systemCalculatedTotal: sumOwed(unpaidOrders), orders: unpaidOrders.map(buildOrderSummary) }
         : null;
@@ -302,7 +326,7 @@ export async function GET(request: NextRequest) {
       let refundDueAmount = 0;
       let owedPaidAmount = 0;
       let unpaidAmount = 0;
-      userOrders.forEach((order) => {
+      scopedOrders.forEach((order) => {
         const settlement = orderSettlement(order);
         if (settlement.refundDue > 0) refundDueAmount += settlement.refundDue;
         if (settlement.owed > 0) {
@@ -311,12 +335,12 @@ export async function GET(request: NextRequest) {
         }
       });
 
-      const mismatchAmount = remittanceList.reduce((sum, remittance) => {
+      const mismatchAmount = scopedRemittances.reduce((sum, remittance) => {
         if (!remittance.mismatch) return sum;
         return sum + Math.abs((remittance.amount ?? 0) - (remittance.expectedAmountAtSubmit ?? 0));
       }, 0);
-      const hasAnomaly = remittanceList.some((remittance) => remittance.mismatch || remittance.isBankAnomaly);
-      const hasUnreviewed = remittanceList.some((remittance) => !remittance.reviewedAt);
+      const hasAnomaly = scopedRemittances.some((remittance) => remittance.mismatch || remittance.isBankAnomaly);
+      const hasUnreviewed = scopedRemittances.some((remittance) => !remittance.reviewedAt);
 
       const summary = {
         refundDueAmount,
@@ -349,9 +373,14 @@ export async function GET(request: NextRequest) {
     }
 
     if (sessionIdFilter) {
+      // 選了場次後，列表要留住「這個場次有匯款」或「這個場次有任何訂單
+      // （不論是否已付清）」的人——只看匯款會漏掉「這個場次只有訂單、
+      // 還沒匯款」的客人，點進「未匯款」卡片反而看不到人。
       customers = customers.filter((customer) => {
-        if (sessionIdFilter === "unassigned") return customer.remittances.some((remittance) => !remittance.sessionId);
-        return customer.remittances.some((remittance) => remittance.sessionId === sessionIdFilter);
+        const hasMatchingRemittance = customer.remittances.some((remittance) => sessionIdMatchesFilter(remittance.sessionId));
+        if (hasMatchingRemittance) return true;
+        const userOrdersFull = ordersByUser.get(customer.lineUserId) || [];
+        return userOrdersFull.some(orderMatchesSessionFilter);
       });
     }
 
