@@ -2,7 +2,7 @@
 
 ## Current baseline
 
-- **後台統一新外觀（多輪重做，目前完成第 1＋2 輪，已部署 Staging，待使用者驗收）**：使用者提供兩份模板
+- **後台統一新外觀（多輪重做，目前完成第 1＋2＋3 輪，已部署 Staging，待使用者驗收）**：使用者提供兩份模板
   （`backend-style.html` 整體風格 + `remit-overview.html` 匯款紀錄頁細節）作為視覺的單一事實來源，要求整個後台
   換成統一的淺色系新外觀（粉白底 `#fdf5f8`／白卡片／淡邊線 `#eadde4`／主色 `#d9467e`／Noto Sans TC 字型），
   鐵則是「只改 CSS/class/HTML 包裝，不動任何 JS 函式、事件處理、id、onclick、data-*」，一次只做一層，
@@ -64,7 +64,55 @@
     - 承接第 1 輪的待確認項目（`.status-pill` 衝突是否要處理；`.btn-success`/`.btn-danger`/`.btn-line`/
       `.btn-action-edit`/`.btn-action-delete` 顏色要不要也照模板改；手機 390/360px 實機截圖）這輪沒有處理，
       維持原狀，使用者尚未回覆。
-    確認第 1＋2 輪都沒問題後才會開始第 3 輪（其餘頁面逐一換，順序待使用者指定）。
+  - **第 3 輪（社群連線訂單頁，沒有專屬模板，比照 `backend-style.html` 全站模板＋已換好的匯款紀錄頁，
+    已完成）**：只改 `community-livestream-orders`/`community-livestream-*` 這組 class，不動共用 class、
+    不影響其他頁（關鍵字設定／訊息文案設定／收款帳號設定等彈窗內容這輪沒有列在使用者的規格項目裡，刻意
+    沒有處理，留給之後需要時再做）。
+    - 頂部「待補款／應退款」統計列：從純文字改成白底卡片＋淺底深字數字（比照模板 `.stat`／匯款頁總覽卡），
+      數字與判斷條件完全不變，只是 `renderCommunityLivestreamOrders` 改用 `innerHTML` 組出卡片而不是一行
+      文字。顏色沿用既有的 `--status-topup-fg/bg`、`--status-refund-fg/bg`（跟匯款頁 `--cr-owed-fg/bg`、
+      `--cr-refund-fg/bg` 同一組數值），沒有新增變數。
+    - 快速篩選膠囊（未購買/已購買/一般商品/扭蛋/無法辨識價格）：預設白底＋邊框不變，選中這輪從「實心粉底」
+      改成模板風格的「淡粉底＋主色字/邊框」（用跟模板 `--accent-bg` 同數值的既有變數 `--sidebar-active`）。
+      **這個 class 同時是「社群綁定」頁籤分頁按鈕共用的同一顆 class**（既有共用，不是這輪新增的耦合），改了
+      之後那邊的分頁按鈕外觀會一起變成一致的淡粉底切換效果，這點有特別留意確認是合理的副作用。
+    - 訂單卡片／依客人統計卡片：邊框、圓角（14px）、字重大量從 800/900 改成 500/700，顏色改用共用變數，
+      卡片本身拿掉陰影（模板卡片本來就不用陰影）；縮圖預留框的虛線邊框改成跟其他地方一致的實線。
+    - 「尚未輸入單價」警示：從單純一行紅字改成淺紅底小標籤（沿用匯款頁的 `--cr-notbought-fg/bg/border`），
+      比照模板「異常用淺紅底」的風格。
+    - 清掉兩處完全沒有 HTML 在用的死選擇器 `.community-livestream-filter-grid`（跟第 2 輪清掉的
+      `.community-remittances-filter-grid` 同一類殘留，這頁實際的手機版 2 欄篩選 grid 是靠
+      `.backend-member-filter-row` 這顆已經在清單裡的共用 class 生效，`.community-livestream-filter-grid`
+      從頭到尾沒有任何元素帶過這個 class）。
+    - **刻意沒有統一的顏色**：買到(✓)/沒買到(✗) 按鈕的綠/紅色號、編輯區刪除按鈕 hover 的紅色，這輪都維持
+      原本的色號（`#16a34a`/`#dc2626`/`#fca5a5` 等），沒有強制換成跟匯款頁一樣的 `--cr-reviewed-fg`/
+      `--cr-notbought-fg`——理由跟使用者在規格第 6 項明講的「刪除、危險操作維持目前的紅色辨識度，不要為了
+      統一而改掉」一致，但這條規格字面上只講刪除/危險操作，買到/沒買到嚴格說不是危險操作，這輪保守沒有
+      自己決定要不要統一，列成問題請使用者裁示。扭蛋徽章（扭蛋／已扭好）跟匯款結算小標籤
+      （`communityLivestreamSettlementBadgeHtml` 的 pending/paid/attention 三色）的背景/文字色目前還是寫在
+      JS 字串裡的 inline style 寫死色碼，這輪沒有動（改動範圍要伸進更多 `<script>` 行，風險/效益比偏低，
+      先留著，需要的話下輪可以處理）。
+    - commit：後台子模組 `95c8457`→`7c0d9dc`（push 到 `backend-staging`），主專案 `8083633`（子模組指標）。
+      這輪除了 `<style>` 區塊外，diff 還有 2 處非樣式改動：① 統計列那顆 `<div>` 的 `class`/`style` 屬性置換
+      （拿掉舊的 `community-livestream-count-line`／`style="color:#9a5b1f"`，換成新的
+      `community-livestream-settlement-stats`，沒有新增/修改任何 `id`）；② `renderCommunityLivestreamOrders`
+      裡統計列從 `statsEl.textContent = 字串` 改成 `statsEl.innerHTML = 卡片HTML`，變數/判斷邏輯（`topup`/
+      `refundDue` 的算法）完全沒有變。已用 `git diff` 確認新增的行沒有任何一行碰到 `id`/`onclick`/`onchange`/
+      `data-*`/`fetch`/事件綁定；`node --check` 通過；三個 `<style>` 區塊花括號數量前後都平衡（1084/1084、
+      28/28、4/4）。
+    - 已部署 Staging：`https://pinkkkuin-shop-giiwmmbok-lilys-projects-2a8e834c.vercel.app`（已設為
+      `pinkkkuin-staging.vercel.app`），`/`、`/backend` 皆 200，`/backend` 回應內容確認含新 CSS
+      （`community-livestream-settlement-stat`、新的 filter-btn 邊框變數、`cr-notbought-fg` 都有出現）。
+    - 手機寬度檢查（390px/360px，沒有瀏覽器，純靠 CSS 邏輯推導，不是實機截圖）：這輪在
+      `.community-livestream-*` 範圍內的改動都是顏色/邊框/圓角/字重數值替換，沒有新增任何固定寬度；新的
+      統計列卡片用 `flex-wrap:wrap`，跟既有快速篩選膠囊/批次列一樣會自動換行，理論上不會在窄螢幕擠出
+      橫向溢出。這些推導沒有實機驗證，需要使用者貼 390px/360px 截圖才能真正確認。
+    - **還沒做/待確認**：買到/沒買到按鈕與刪除 hover 的紅/綠色號要不要跟著統一成共用變數（上面已說明理由
+      保留，請使用者裁示）；扭蛋徽章／匯款結算小標籤的 inline 寫死色碼這輪沒有處理；關鍵字設定／訊息文案
+      設定／收款帳號設定三個彈窗內容這輪沒有列入規格項目，沒有處理；承接第 1＋2 輪的待確認項目
+      （`.status-pill` 衝突、`.btn-success`/`.btn-danger`/`.btn-line` 等顏色、未核對/全部 opacity 0 判斷、
+      手機 390/360px 實機截圖）這輪同樣沒有處理，使用者尚未回覆。
+    確認第 1＋2＋3 輪都沒問題後才會開始第 4 輪（其餘頁面逐一換，順序待使用者指定）。
 - Branch: `official-next`.
 - Feature commit: `6e152c3`（連線代購 LINE 匯款完成清單補上數量與單價：`handleRemitLast5Submission` 的「本次匯款涵蓋的商品」完成清單改用既有 `buildRemitItemBlock` 畫成「單價 × 數量 = 小計」格式（原本只有圖片+商品名稱），owed 固定傳 0 避免誤判「補差額」 — see "連線代購 LINE 匯款完成清單補上數量與單價" below）。只改 `src/lib/line/livestream-orders.ts`，不動 migration、不動後台子模組。Builds on `6158a29`（連線代購 LINE 匯款流程按鈕微調：選銀行三顆按鈕改成同一行（`buildCuteButtonFooter` 新增選用 `perRow` 參數，選銀行傳 3，字級自動縮成 xs 避免截斷）、按鈕文字補銀行代號（例如「中信 822」）、複製帳號 `clipboardText` 改回只放帳號本身（不再加代號），`withBankCode` 已刪除 — see "連線代購 LINE 匯款流程按鈕微調" below）。只改 `src/lib/line/flex-buttons.ts`、`src/lib/line/livestream-orders.ts`，不動 migration、不動後台子模組。Builds on `fa0832e`（社群連線訂單卡片改版：標題獨佔一行、內容區只顯示社群暱稱、「買到幾個」改成 ✓／✗／自填三顆按鈕，只動 `.backend-product-publish/lily-backend.html` 的 `buildCommunityLivestreamOrderCardHtml` 與對應 CSS — see "社群連線訂單卡片改版" below）。不動 migration，不動主專案任何檔案。後台子模組 `bad64f4`（卡片改版本體，detached HEAD，尚未 push 到 `backend-staging`）。Builds on `5d13bb0`（確認訂單頁文案調整：標題改顯示場次名稱（沒有場次名稱退回「確認訂單」）、副標題簡化成「請調整商品數量，扭蛋商品請打勾」、移除黃色單價提醒框 — see "確認訂單頁文案調整" below）。不動 migration，純文字/排版異動，沒有後台子模組變動。Builds on `aecb0e6`（連線代購 LINE 匯款/下單體驗調整：複製帳號補銀行代號、「傳好了」與選銀行從 Quick Reply 改成一般 Flex 按鈕、匯款清單顯示「單價×數量＝小計」— see "LINE 匯款／下單體驗調整 ＋ 手機版後台三項" below）。後台子模組 `addb6a1`（手機版後台：底部導覽改開連線訂單、頂部工具列按鈕改 4 欄 2 排、搜尋列合併成同一格＋方形按鈕、「訊息文案設定」/「LINE 通知文案設定」共用清單補 min-width:0 修手機橫向跑版，detached HEAD，尚未 push 到 `backend-staging`）。Builds on `87499bc`（連線代購新增「一般商品／扭蛋」分類 v2：新 migration `202610290005`（`product_category` 欄位＋重寫 `submit_livestream_order`）、確認頁勾選框、調整頁編輯＋鎖定、後台篩選/標籤/分類下拉、「我要匯款」直接進連線匯款不再問連線/預購 — see "連線代購新增商品分類（一般商品／扭蛋）v2" below）。**`202610290005` 已套用到 Staging（2026-10-29）並用真實資料驗證過**（見下方小節）。後台子模組 `330b249`（分類快篩/標籤/下拉編輯，detached HEAD，尚未 push 到 `backend-staging`）。Builds on `311a708`（連線代購 **小調整四項**：取消這項改淺紅底黑字膠囊靠右、匯款完成訊息補「【以上商品】」、確認頁單價輸入框縮字、查詢訂單卡片單價與狀態標籤同一行 — see "小調整四項" below）。不動 migration，程式碼/文案異動而已。後台子模組 `41b6b61`（補登 `remittance_done_topup` 到後台回覆文案設定，原本漏掉，detached HEAD，尚未 push 到 `backend-staging`）。Builds on `f13171f`（連線代購 LINE 下單改版 第三版 階段二 **審查修正**：`computeLivestreamSettlement` 不再讓 `refundedAt` 覆蓋 owed/refundDue 計算、新增 migration `202610290004` 讓「標記已退款」RPC 支援重複處理 — see "第三版 階段二 審查修正" below）。**`202610290004` 已套用到 Staging（2026-10-29）並用真實資料驗證過**（標記→重新出現應退款→再次標記成功、`refunded_amount` 正確累加、取消標記一次還原全部累加金額、冪等性，6/6 項全過，見下方小節）。後台子模組 `28c0ad2`（標記退款確認視窗補充累加語意說明，detached HEAD，尚未 push 到 `backend-staging`）。Builds on `7964d15`（連線代購 LINE 下單改版 第三版 **階段二**：結算模型（`paid_amount`/`refunded_at`/`refunded_amount`，支援同一筆訂單補差額）＋查詢訂單聊天室/`/live/orders` 網頁改成採買/付款雙狀態標籤＋還沒匯款/已匯款兩組＋匯款流程改用 owed 判斷資格＋後台待補款/應退款篩選與標記已退款 — see "第三版 階段二" below）。**`202610290003` 已套用到 Staging 並驗證過**（結算 16+4 項情境、70 筆查詢訂單容量整合測試、真實補差額匯款流程、10 併發只成功一筆、回歸測試全部通過，見下方小節）。後台子模組 `2b8e976`（結算模型後台 UI，detached HEAD，尚未 push 到 `backend-staging`）。Builds on `97db0bc`（統一綁定 審查修正：rescan 不再翻案已核准的綁定、歧義查找改回空不任選＋新增「撞名」偵測 — see "第三版 階段一" below 的「審查修正」小節。`202610290001` 已套用並驗證過；**`202610290002`（審查修正）這輪開始時仍然還沒套用**，這點沒有改變，見下方「統一綁定 審查修正」小節），後台子模組 `f97a7ce`（社群綁定頁新增「撞名」標籤/篩選/統計，detached HEAD on `463875e`，尚未 push 到 `backend-staging`）。Builds on `a1c5948`（連線代購 LINE 下單改版 第三版 階段一：客人頁面 LOGO 修正、預購卡片按鈕統一、下單前必須先綁定、統一綁定（移除舊社群名單）— see "第三版 階段一" below）、後台子模組 `d90da6c`。`202610290001` 已套用到 Staging 並驗證過（搬移 3/3 成功、0 撞名略過、RPC 行為 19/19 測試通過、三個原本會退化的地方全部恢復正常）。Builds on `44524aa`（查詢訂單卡片：補位元組大小防護，避免超過 LINE 50KB 限制整則回覆失敗 — see "聊天室卡片改版（粉紅膠囊按鈕）" below 的「位元組大小防護」小節）。Builds on `374548b`（連線代購 LINE 下單改版：聊天室卡片改版（粉紅膠囊按鈕）＋查詢訂單直接列商品＋閒置提醒補「傳好了」按鈕 — see "聊天室卡片改版（粉紅膠囊按鈕）" below）。Builds on `da0e7b6`（連線代購 LINE 下單改版：新增社群綁定（暱稱／IG）功能 — see "社群綁定（暱稱／IG）" below）。後台子模組 `a73cb47`（social binding 管理頁 + 三處名稱顯示改用徽章，detached HEAD on `463875e`，尚未 push 到 `backend-staging`，見下方「Backend submodule safety」）。Builds on `ffbffaf`（連線代購：客人專用頁面改用獨立版面＋顯示客人身分 — see "客人專用頁面：獨立版面 + 顯示客人身分" below）。Builds on `2cf76c9`（連線代購：機器人卡片改用 LIFF 開半屏視窗＋送出後自動查詢訂單＋修兩個已知問題 — see "LIFF 整合 + 兩個已知問題修正" below）。Builds on `ce13afc`（連線代購 LINE 下單改版 第三階段審查修正：金額可回報＋送出匯款改單一交易 RPC＋匯款紀錄記場次 — see "第三階段審查修正" below）、後台子模組 `dbd3a45`（匯款紀錄新增場次篩選＋文案設定補 4 個新 key）。Builds on `e89abb2`（連線代購 LINE 下單改版 第三階段：匯款流程全面改版＋買到幾個上限 — see "LINE 圖片下單 + 社群連線訂單" below）、後台子模組 `9e69abf`（買到幾個上限的前端 clamp）。Builds on `e27c4cd`（第二階段：後台採買「買到幾個」＋查詢/修改/取消訂單網頁）、後台子模組 `04af446`；`07521c6`（第一階段：移除自動辨識、改成連線場次＋客人網頁自填數量單價）、後台子模組 `0279be3`（連線場次頁籤，detached HEAD on `d741839`）。Prior feature commit: `5c27528` (關鍵字設定每組新增啟用/停用開關 — see "Configurable trigger keywords" below). Builds on `53f1865` (修正匯款格式誤判＋後台手動新增匯款紀錄＋匯款紀錄匯出 Excel — see 功能五/八 below), `ec430d7` (社群連線訂單新增「依客人統計」檢視＋匯款紀錄頁籤改成「人名→匯款紀錄」雙層結構 — see 功能三/九 below), `914b4a7` (社群連線訂單卡片重新排版，修正手機版按鈕超框問題 — see 功能三 below), `716517c` (新增「已購買」快速打勾按鈕＋狀態變更改成免刷新局部更新 — see 功能三 below), `5dc8223` (數量改成常駐輸入框免刷新＋新增批次編輯模式＋修正商品編號競態條件 — see 功能三/功能二 below), `eb982b9` (後台新增「匯款紀錄」頁籤 — see 功能八 below), `66fffe8` (拆分獨立「查詢訂單」功能＋取消訂單排版改直向 — see 功能六/七 below), `1b78922` (「傳好了」改回純文字確認＋新增「查詢訂單」關鍵字 — see 功能二/六 below), `229861e` (匯款等待格式時優先辨識其他指令＋新增「取消匯款」逃生指令 — see 功能五 below), `e6d7750` (共用清單圖片改回舊版 60px 小圖＋橫向排列 — see 功能二/五 below), `fb5ff58` (統一「傳好了」確認與匯款清單的圖片+商品名稱樣式), `6e66c20` (新增「傳好了」確認信號——先查有沒有收到照片再回覆), `11e68b7` (匯款流程全面調整：純圖片清單＋三顆銀行複製按鈕＋固定格式回報 — see 功能三/五 below), `3b69c0b` (移除形同虛設的「價格異常」篩選按鈕與紅色提示), `80e1b81` (拿掉客人端數量/價格互動，匯款/取消訂單改成純展示 — see 功能二/五/六 below), `1f85eda` (移除暱稱綁定/審核機制 — see 功能一 below), `2a54dcc` (batch-delete button), `e276e2f` (customer self-delete for pending items + card photo aspect-ratio/height fix), `5ca7e2b` (price-dispute reporting, 7th pending migration), `32af0ee` (card image/layout round), and `32f8a08` (tesseract.js worker-thread Vercel crash fix — tesseract.js/sharp and the OCR feature it backed were removed entirely in `07521c6` above, so this fix is now moot history).
 - Storefront/shared backend Staging: `https://pinkkkuin-staging.vercel.app` → `pinkkkuin-shop-fh96hd7fg-lilys-projects-2a8e834c.vercel.app`（2026-10-30 更新：commit `6e152c3`，內容為「連線代購 LINE 匯款完成清單補上數量與單價」，見下方小節。真實走過一次完整匯款流程（本機 dev server 模擬 LINE webhook＋真實 Staging Supabase 資料），抓到完成清單真正送出的 Flex JSON 內容，不是只看程式碼；`npm run build` 通過。後台子模組這輪沒有變動，仍是 `bad64f4`。前一版（可一行指令切回，`vercel alias set <網址> pinkkkuin-staging.vercel.app`）：`pinkkkuin-shop-9kqpb08uw-lilys-projects-2a8e834c.vercel.app`（commit `6158a29`，內容為「連線代購 LINE 匯款流程按鈕微調」）。更早一版：`pinkkkuin-shop-cw00sygx9-lilys-projects-2a8e834c.vercel.app`（commit `fa0832e`，後台子模組 `bad64f4`，內容為「社群連線訂單卡片改版」，手機 375/430px 截圖沒有拍）。更早一版：`pinkkkuin-shop-8qfvfxoyh-lilys-projects-2a8e834c.vercel.app`（commit `5d13bb0`，內容為「確認訂單頁文案調整」）。更早一版：`pinkkkuin-shop-lc0vwtne5-lilys-projects-2a8e834c.vercel.app`（commit `aecb0e6`，後台子模組 `addb6a1`，內容為「LINE 匯款／下單體驗調整 ＋ 手機版後台三項」）。**`202610290005` 已套用並驗證過**——`community_livestream_orders` 新增 `product_category`（預設 `general`）、`submit_livestream_order` 支援每項商品選填分類；確認頁/調整頁/後台篩選/匯款流程直達全部驗證通過，見下方小節。前一版（可一行指令切回，`vercel alias set <網址> pinkkkuin-staging.vercel.app`）：`dpl_AUqSU4o1W6ASLqcLdRhnk1M3TTiq`（commit `311a708`，內容為「小調整四項」）。**`202610290004` 已套用並驗證過**——「標記已退款」現在對已經標記過、後來又重新出現應退款的項目能正確再次處理，`refunded_amount` 正確累加；**`202610290003` 已套用並驗證過**，階段二全部功能（查詢訂單雙狀態標籤、結算模型、匯款補差額、後台待補款/應退款）已可正常使用。連線代購結算模型這條功能線到這裡**沒有已知未套用的 migration**。`202610290001` 已套用並驗證過；`202610290002`（審查修正，屬於統一綁定功能線，跟結算模型無關）還沒套用，套用前 rescan 可能翻案已核准的綁定、找人函式遇到歧義可能任選一個，見下方「統一綁定 審查修正」小節——這點跟上一輪比沒有變化）。
