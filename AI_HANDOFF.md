@@ -1981,6 +1981,111 @@ LINE 面交流程（面交勾選確認等）完全沒有動其他邏輯，只有
 
 依使用者指示，階段 1（含這次補修）做完就停在這裡，等使用者套用上面兩支 SQL 並驗收之後才會開始階段 2。
 
+## Supabase 函式權限盤點 + `delete_community_order` 補建（有保護版）（2026-11-11，已部署 Staging，待使用者套用 SQL 並驗收）
+
+唯讀盤點發現 Production Security Advisor 標出的 35 個 `public` schema `SECURITY
+DEFINER` 函式其實都能被 `anon`/`authenticated` 直接呼叫——Supabase 建函式時除
+了 `public` 以外，預設**另外**把 EXECUTE 授權給這兩個角色，不是 `public` 的子
+集，過去 migration 裡只寫 `revoke ... from public` 完全沒收到。使用者已在
+Production 用唯讀查詢證實這份 35 個函式清單。
+
+- **收斂 SQL（可執行，尚未在任何環境套用）**：
+  `supabase/manual-fixes/202611110003_lock_down_function_grants.sql`——32 個
+  函式收到只留 `service_role`，2 個（`add_to_preorder_list`/
+  `create_preorder_registration`，函式內已用 `auth.uid()` 自我限制範圍）收到
+  `authenticated`+`service_role`，1 個（`create_storefront_order`，客人結帳不
+  一定登入）刻意保留 `anon`+`authenticated`。檔案本身帶環境檢查、修正前/後
+  驗證查詢、整段註解的還原區塊。內部呼叫鏈（`create_storefront_order`/
+  `create_preorder_registration` 內部呼叫 `next_storefront_order_no`；
+  `submit_livestream_order` 內部呼叫 `increment_livestream_product_number`）
+  不受影響——SECURITY DEFINER 函式內部呼叫時 `current_user` 是函式擁有者本
+  人，擁有者對自己的函式永遠隱含有 EXECUTE 權限。
+- **新規則**：`AGENTS.md` Development Workflow 補了第 12 條——今後任何新
+  `public` schema 函式，建立時就要 `revoke ... from public, anon,
+  authenticated`，不能只 revoke from public；Important Current Risks 也補了
+  一條記錄這次的發現，指向上面那支 SQL 檔案。
+- **`delete_community_order(uuid)` 補建**：盤點時發現
+  `src/app/api/backend/community/orders/route.ts` 會呼叫這支函式，但整個
+  repo 找不到定義——後來確認 Staging 有一支**沒有任何保護**的舊版（直接刪，
+  不檢查任何歷史紀錄）、Production 完全沒有。使用者看過孤兒資料風險（見下
+  方）後要求改成有保護版本：刪除前先檢查
+  `community_remittance_submission_orders`/`community_remittance_submissions`/
+  `community_payment_refunds`/`community_shipment_requests`/
+  `community_meetup_requests` 這 5 張表有沒有這筆訂單的紀錄，有就
+  `raise exception 'order_has_history'`、不刪任何東西；都沒有才真的刪
+  （`community_order_items` 明細用明確的 `delete` 清，不是單靠
+  `ON DELETE CASCADE`——兩種寫法結果一樣，選明確寫法只是讓函式自己講清楚刪
+  了什麼，不依賴讀者另外去查外鍵定義）。
+  - SQL（可執行，尚未套用）：
+    `supabase/manual-fixes/202611110004_create_delete_community_order.sql`。
+  - API 層：`route.ts` 的 `DELETE` 方法新增判斷，RPC 錯誤訊息含
+    `order_has_history` 時回 409 +「這筆訂單已有匯款、退款、出貨或面交紀
+    錄，不能刪除。」，其他錯誤維持 500。
+  - **前端目前沒有任何入口會呼叫這個整筆刪除 API**（找過 `lily-backend.html`
+    全部 `method: 'DELETE'` 呼叫點，只有 `deleteCommunityOrderItem`——刪單一
+    商品，打的是 `/api/backend/community/order-items/[id]`，不是這支）。這
+    代表 409 訊息目前沒有 UI 按鈕會觸發它，是個已知缺口，不是這輪要補的範
+    圍。既有的錯誤顯示機制（`showToast(error?.message || '...', 'error')`）
+    本身會原樣顯示 API 的 `error` 欄位，如果之後要補刪除整筆訂單的按鈕，不
+    需要額外處理顯示邏輯。
+  - **⚠️ 另一個既有、刻意沒處理的同款風險**：`delete_community_order_item`
+    （`202609220001_community_order_item_safe_delete.sql`，刪除最後一項商品
+    時會連帶刪掉整筆 `community_orders`）完全沒有這次加的歷史紀錄保護，前端
+    有真的按鈕會呼叫它（`deleteCommunityOrderItem`）。對一筆有匯款/退款/出
+    貨/面交歷史的訂單刪到最後一項商品，一樣會留下孤兒資料，而且是現在就能
+    被點到的路徑。這次沒有動它，留給使用者決定要不要排進下一輪補同款保護。
+  - **清理 SQL**：
+    `supabase/manual-fixes/202611110005_cleanup_test_community_order.sql`
+    （鎖定 `notebook_name='TEST記事本'` + `nickname='TEST客人'`）。
+  - 補充發現：`community_remittance_submission_orders`/
+    `community_remittance_submissions`/`community_payment_refunds`/
+    `community_shipment_requests`/`community_meetup_requests` 這 5 張「軟關
+    聯」表會被寫入的唯一入口（`submit_community_remittance`/
+    `submit_community_shipment_request`/`submit_community_meetup_request`
+    這三支 RPC）在目前的 `src/` 裡完全找不到任何呼叫點，疑似已經是死功能
+    （可能被 `submit_livestream_*` 系列取代）——這代表目前**沒有任何方式能
+    透過正常應用程式流程產生「有歷史紀錄」的測試訂單**，這次的保護邏輯因
+    此只驗證過程式碼/建置層面，沒有端對端測過「真的被擋下來」這條路徑，見
+    下方測試結果。
+
+**測試方式與結果**：
+- `npm run build` PASS；確認 Staging 部署後 `/`、`/backend`、
+  `/api/backend/community/orders`（GET）皆 200（第一次部署曾經 500——根因
+  是忘了額外匯出 `.backend-product-publish` 子模組，`git archive` 不會帶子
+  模組內容，`/backend` 路由在執行時直接讀那個檔案，重新匯出子模組後解
+  決）。
+- 用假的 UUID 直接 `curl -X DELETE` 打 Staging 的 API，確認回
+  `404 找不到這筆社群訂單。`，確認程式碼路徑在部署後正常運作。
+- **沒有自己在 Staging 建立測試訂單**，兩種情境（有歷史/沒歷史）都還沒有
+  被實際跑過：
+  - 「沒有歷史，可以刪除」這個情境，可以用後台「社群訂單匯入」功能匯入一
+    筆 `notebook_name=TEST記事本`、`nickname=TEST客人`、商品/數量/單價隨意
+    填（例如商品=TEST商品、數量=1、單價=100）的資料，匯入後直接對這筆訂單
+    呼叫整筆刪除 API（目前沒有按鈕，要用 curl 或之後補的按鈕），預期成功
+    （200）。
+  - 「有歷史，應該被擋下來」這個情境**目前沒有任何安全、不涉及直接寫資料
+    庫的方式可以準備測試資料**（上面提到的 3 支寫入 RPC 已經是死路）。要測
+    這條，只能請使用者自己到 Staging SQL Editor 手動在上面 5 張表之一插入
+    一筆引用剛剛那個 TEST 訂單 id 的資料，測完用
+    `202611110005_cleanup_test_community_order.sql` 清掉訂單本身（手動插的
+    那筆歷史資料需要另外清，這支清理 SQL 沒有處理那部分）。這件事這次故意
+    沒有自己動手（直接寫表資料跟「執行 SQL」是同一類風險，這輪的規則要我
+    不要碰），留給使用者決定要不要做。
+
+**commit**：
+- `0b2d331`（AGENTS.md 規則 + `202611110003`）、`4e1e40c`（`202611110004` 初版，
+  無保護）、`80843f2`（`202611110004` 改成有保護版 + API 409 處理 +
+  `202611110005` 清理 SQL）。
+- 這輪沒有改動 `.backend-product-publish` 子模組本身的任何內容；部署時仍
+  需要單獨匯出子模組（見上面 500 錯誤那段教訓）。
+
+**Staging 網址**：`https://pinkkkuin-staging.vercel.app`（這份報告部署的版本
+對應 `pinkkkuin-shop-mc5m8qnym-lilys-projects-2a8e834c.vercel.app`）。
+
+依使用者指示，SQL 本身沒有被執行過、沒有連線或修改任何資料庫（Staging 也沒
+有）；只有程式碼部分（API 的 409 判斷）部署到了 Staging。`202611110003`/
+`202611110004` 要先套用到 Staging 並驗證過，才考慮要不要搬到 Production。
+
 ## Verification
 
 - Root build: PASS on every round above. Backend inline JavaScript syntax: PASS.
@@ -2105,7 +2210,7 @@ LINE 面交流程（面交勾選確認等）完全沒有動其他邏輯，只有
 - **Backend PWA Phase 1**: do the actual on-device check (open Staging on a phone while logged in, confirm "加入主畫面"/"安裝應用程式" appears and that launching from the installed icon has no browser chrome). Decide whether the login page also needs the manifest/meta tags (see "Known gap" in the dedicated section above) so install is offered even before logging in. Swap the placeholder icons for real logo art whenever that's ready — same filenames/paths, so it's a drop-in replacement. Actual layout/UX redesign for the backend app experience is a separate, later phase — not started.
 - Confirm the `202609230002_community_line_notifications.sql` migration has been applied to Staging, then run the 3 live manual notification tests (see above) and record the result here.
 - Confirm the `202609240001_community_notebooks_metadata.sql` migration has been applied to Staging, then run the 記事本管理時間設定/篩選 test above and record the result here.
-- Real delete for `community_orders`/`community_order_items` still has no DB capability (checked twice now — no DELETE grant, no RPC). A migration (`202609220001_community_order_item_safe_delete.sql`'s `delete_community_order_item`) already exists for per-item delete; wiring a 刪除 button into the 社群訂單 admin table's 操作 column is still open.
+- ~~Real delete for `community_orders`/`community_order_items` still has no DB capability~~ **此條已過時，見下方「Supabase 函式權限盤點 + `delete_community_order` 補建（有保護版）」小節**：整筆刪除其實早就有 `delete_community_order` RPC 可用（`src/app/api/backend/community/orders/route.ts` 的 `DELETE` 方法已經在呼叫它），只是 Staging 的函式定義沒有留下對應的 migration 檔案、Production 根本沒有這支函式——這次已經補成一份有保護（擋掉已有匯款/退款/出貨/面交歷史的訂單）的版本，SQL 待使用者套用。`delete_community_order_item`（單筆刪除，最後一項連帶刪整筆訂單）則完全沒有這層保護，是這次順手發現、刻意沒動的既有風險，見同一小節。
 - Frontend "Next round" items from before this round are believed done (see Community frontend UI above) — re-confirm against the actual list if anything was missed: simplify frontend status wording ✅, clearer success feedback ✅, short process guide ✅, pending-work summary on the backend ✅, mobile/tablet big-card layout ✅ (this round).
 - Underpayment/overpayment flows intentionally not touched.
 - Decide whether a full per-send audit trail for 賣貨便可下單 notifications is actually needed (see 發送時間 field limitation above) — if yes, needs a new append-only table (migration), not built yet pending that decision.
