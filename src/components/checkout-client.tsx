@@ -108,7 +108,13 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
     [form, selectedItems, estimatedShippingFee],
   );
   const selectedHasPreorder = selectedItems.some((item) => item.productTypeKey === "preorder");
-  const meetupAvailable = selectedLineCount > 0 && !selectedHasPreorder;
+  const selectedHasStock = stockSelectedItems.length > 0;
+  // 面交只給預購：購物車裡只要有任何現貨商品，面交就不能選（現貨這階段
+  // 只能選 7-11 超商取貨，但那個選項目前仍停用，所以現貨暫時送不出單，
+  // 這是預期行為）。
+  const meetupAvailable = selectedLineCount > 0 && selectedHasPreorder && !selectedHasStock;
+  // 現貨與預購不能同一次結帳送出，要回購物車分開選。
+  const hasMixedCart = selectedHasStock && selectedHasPreorder;
 
   useEffect(() => {
     if (!meetupAvailable && form.shippingMethod === "meetup") {
@@ -162,9 +168,10 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
     if (!isEmail(form.customerEmail)) nextErrors.customerEmail = "請填寫正確 Email";
     if (!form.recipientName.trim()) nextErrors.recipientName = "請填寫收件人姓名";
     if (!isTaiwanMobile(form.recipientPhone)) nextErrors.recipientPhone = "請填寫 09 開頭的 10 碼手機";
+    if (hasMixedCart) nextErrors.cart = "現貨與預購請分開結帳，請回購物車只選取其中一種。";
     if (!form.shippingMethod) nextErrors.shippingMethod = "請選擇配送方式";
     if (form.shippingMethod === "convenience_store") nextErrors.shippingMethod = "門市選擇功能尚未啟用，暫時不能送出 7-11 訂單";
-    if (form.shippingMethod === "meetup" && selectedHasPreorder) nextErrors.shippingMethod = "本次結帳含預購商品，無法使用面交。";
+    if (form.shippingMethod === "meetup" && selectedHasStock) nextErrors.shippingMethod = "現貨商品不提供面交。";
     if (form.shippingMethod === "meetup" && !form.meetupConfirmed) nextErrors.meetupConfirmed = "請先確認 LINE 面交，再勾選確認。";
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
@@ -249,6 +256,13 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
         </Link>
       </div>
 
+      {hasMixedCart ? (
+        <div className="mb-6 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold leading-6 text-red-600">
+          <AlertCircle className="mt-0.5 shrink-0" size={16} />
+          現貨與預購請分開結帳，請回購物車只選取其中一種。
+        </div>
+      ) : null}
+
       <form className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]" onSubmit={handleSubmit}>
         <section className="space-y-6 rounded-3xl border-2 border-penguin-peach bg-white/95 p-5 shadow-sm sm:p-7">
           <FormSection title="聯絡資料">
@@ -290,7 +304,7 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
                 {
                   value: "meetup",
                   label: "面交",
-                  note: meetupAvailable ? "請先透過 LINE 確認面交時間與地點" : "本次結帳含預購商品，無法使用面交。",
+                  note: meetupAvailable ? "請先透過 LINE 確認面交時間與地點" : "現貨商品不提供面交。",
                   disabled: !meetupAvailable,
                 },
               ].map((option) => (
@@ -406,7 +420,7 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || hasMixedCart}
               className="mt-5 h-12 w-full rounded-full bg-penguin-pink-dark px-5 text-sm font-black text-white shadow-md transition hover:bg-penguin-pink disabled:cursor-wait disabled:bg-gray-300"
             >
               {submitting ? "建立訂單中..." : "送出訂單"}

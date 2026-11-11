@@ -8,6 +8,7 @@ import { formatPrice } from "@/lib/products";
 export function CartConfirmationClient() {
   const {
     items,
+    selectedItems,
     selectedLineCount,
     selectedQuantity,
     selectedTotal,
@@ -18,6 +19,11 @@ export function CartConfirmationClient() {
   } = useCart();
 
   const allItemsSelected = items.length > 0 && items.every((item) => item.selected !== false);
+  // 現貨與預購不能同一次結帳送出，要分開結帳；這裡只加提示，不擋
+  // 「前往結帳」連結本身——到了結帳頁會再擋一次並停用送出鈕。
+  const hasMixedCart =
+    selectedItems.some((item) => item.productTypeKey === "stock") &&
+    selectedItems.some((item) => item.productTypeKey === "preorder");
 
   if (!items.length) {
     return (
@@ -140,6 +146,7 @@ export function CartConfirmationClient() {
             </div>
 
             {!selectedLineCount ? <p className="mt-4 rounded-2xl bg-red-50 px-3 py-2 text-xs font-black text-red-600">請至少選擇一件要結帳的商品。</p> : null}
+            {hasMixedCart ? <p className="mt-4 rounded-2xl bg-red-50 px-3 py-2 text-xs font-black text-red-600">現貨與預購請分開結帳，請回購物車只選取其中一種。</p> : null}
 
             <Link href="/checkout" aria-disabled={!selectedLineCount} className={`mt-5 block rounded-full py-3 text-center text-sm font-black shadow-md transition ${selectedLineCount ? "bg-penguin-pink-dark text-white hover:bg-penguin-pink" : "pointer-events-none bg-gray-200 text-gray-400"}`}>
               前往結帳

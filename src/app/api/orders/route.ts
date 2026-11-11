@@ -180,8 +180,10 @@ async function fetchProductTypes(supabaseUrl: string, supabaseKey: string, produ
   return rows;
 }
 
-async function validateMeetupItems(payload: ReturnType<typeof normalizePayload>, supabaseUrl: string, supabaseKey: string) {
-  if (payload.shipping.method !== "meetup") return "";
+// 面交只給預購（現貨不提供面交）；現貨跟預購不能同一次結帳送出。
+// 這兩條都要看購物車裡每個商品的實際 product_type，所以合併成一支，
+// 只查一次商品類型。
+async function validateItemComposition(payload: ReturnType<typeof normalizePayload>, supabaseUrl: string, supabaseKey: string) {
   const productRows = await fetchProductTypes(supabaseUrl, supabaseKey, payload.items.map((item) => item.productId));
   const typeById = new Map<string, ProductTypeRow["product_type"]>();
   productRows.forEach((row) => {
@@ -189,10 +191,13 @@ async function validateMeetupItems(payload: ReturnType<typeof normalizePayload>,
     if (row.legacy_id) typeById.set(row.legacy_id, row.product_type);
   });
 
-  const hasPreorder = payload.items.some((item) => typeById.get(item.productId) === "preorder");
-  if (hasPreorder) return "本次訂單含預購商品，無法使用面交。";
   const hasMissingProduct = payload.items.some((item) => !typeById.has(item.productId));
   if (hasMissingProduct) return "商品資料驗證失敗，請重新整理後再試。";
+
+  const hasStock = payload.items.some((item) => typeById.get(item.productId) === "stock");
+  const hasPreorder = payload.items.some((item) => typeById.get(item.productId) === "preorder");
+  if (hasStock && hasPreorder) return "現貨與預購請分開結帳。";
+  if (payload.shipping.method === "meetup" && hasStock) return "現貨商品不提供面交。";
   return "";
 }
 
@@ -214,8 +219,8 @@ export async function POST(request: NextRequest) {
   const validationError = validatePayload(payload);
   if (validationError) return jsonError(validationError);
   try {
-    const meetupError = await validateMeetupItems(payload, supabaseUrl, supabaseKey);
-    if (meetupError) return jsonError(meetupError);
+    const compositionError = await validateItemComposition(payload, supabaseUrl, supabaseKey);
+    if (compositionError) return jsonError(compositionError);
   } catch (error) {
     return jsonError(error instanceof Error ? error.message : "商品資料驗證失敗，請稍後再試。", 500);
   }
