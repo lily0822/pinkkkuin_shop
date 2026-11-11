@@ -6,10 +6,12 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, ArrowLeft, ShoppingBasket } from "lucide-react";
 import { useCart } from "@/components/cart-provider";
 import {
+  CREDIT_CARD_DATA_ERROR,
   CheckoutForm,
   PaymentMethod,
   ShippingMethod,
   computeStockCartHashClient,
+  containsCreditCardNumber,
   createCheckoutDraft,
   validateEcpayReceiverName,
   validateEcpayReceiverPhone,
@@ -254,6 +256,7 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
 
   function validate() {
     const nextErrors: Record<string, string> = {};
+    if (containsCreditCardNumber(form.note)) nextErrors.note = CREDIT_CARD_DATA_ERROR;
     if (!selectedLineCount) nextErrors.cart = "請至少選擇一件要結帳的商品。";
     if (!form.customerName.trim()) nextErrors.customerName = "請填寫姓名";
     if (!isTaiwanMobile(form.customerPhone)) nextErrors.customerPhone = "請填寫 09 開頭的 10 碼手機";
@@ -576,6 +579,8 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
               className="w-full rounded-2xl border-2 border-penguin-peach bg-white px-4 py-3 text-sm font-bold text-penguin-gray outline-none transition focus:border-penguin-pink"
               placeholder="有需要提醒小企鵝的事情可以寫在這裡"
             />
+            <FieldError message={errors.note} />
+            <p className="text-xs font-bold text-gray-400">請勿填寫信用卡資料。</p>
           </FormSection>
 
           {isStockCart ? (

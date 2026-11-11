@@ -1,5 +1,36 @@
 import type { CartItem } from "@/components/cart-provider";
 
+export const CREDIT_CARD_DATA_ERROR = "請勿在備註中填寫信用卡資料。";
+
+function passesLuhn(value: string): boolean {
+  let sum = 0;
+  let doubleDigit = false;
+
+  for (let index = value.length - 1; index >= 0; index -= 1) {
+    let digit = Number(value[index]);
+    if (doubleDigit) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+    doubleDigit = !doubleDigit;
+  }
+
+  return sum % 10 === 0;
+}
+
+// 自由文字中只要有一段內容在移除空白與連字號後，是 13～19 位數字且
+// 通過 Luhn，就視為信用卡號。切開其他文字後逐段檢查，避免使用者在
+// 「卡號：4111 ...」前後加說明文字就繞過防呆。
+export function containsCreditCardNumber(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+
+  return value
+    .split(/[^\d\s-]+/)
+    .map((candidate) => candidate.replace(/[\s-]/g, ""))
+    .some((candidate) => /^\d{13,19}$/.test(candidate) && passesLuhn(candidate));
+}
+
 export type ShippingMethod = "convenience_store" | "home_delivery" | "meetup" | "";
 export type PaymentMethod = "pending" | "credit_card" | "atm" | "";
 

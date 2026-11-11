@@ -4,7 +4,12 @@ import { sendOrderCreatedLineNotification } from "@/lib/line/admin-notifications
 import { sendMemberLineOrderNotification } from "@/lib/line/member-notifications";
 import { isMemberDisabled } from "@/lib/member/status";
 import { appendSupabaseCookies, createSupabaseRouteClient } from "@/lib/supabase/route";
-import { validateEcpayReceiverName, validateEcpayReceiverPhone } from "@/lib/checkout";
+import {
+  CREDIT_CARD_DATA_ERROR,
+  containsCreditCardNumber,
+  validateEcpayReceiverName,
+  validateEcpayReceiverPhone,
+} from "@/lib/checkout";
 import {
   computeStockCartHash,
   readSelectedStoreCookie,
@@ -127,6 +132,15 @@ function isEmail(value: string) {
 }
 
 function validatePayload(payload: ReturnType<typeof normalizePayload>) {
+  const freeTextFields = [
+    payload.customer.name,
+    payload.customer.email,
+    payload.recipient.name,
+    payload.shipping.postalCode,
+    payload.shipping.address,
+    payload.note,
+  ];
+  if (freeTextFields.some(containsCreditCardNumber)) return CREDIT_CARD_DATA_ERROR;
   if (!payload.items.length) return "購物車是空的，請先選擇商品。";
   if (!payload.customer.name) return "請填寫顧客姓名。";
   if (!isTaiwanMobile(payload.customer.phone)) return "請填寫 09 開頭的 10 位手機號碼。";

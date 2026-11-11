@@ -1,5 +1,11 @@
 # AGENTS.md
 
+## Security Rules
+
+1. The website must never receive, store, log, or forward credit card data.
+   Credit card payments must always redirect customers to the ECPay payment
+   page. No text field may ask for or accept a credit card number.
+
 This file gives Codex project instructions for the Pinkkkuin shop workspace.
 It replaces the Claude-specific guidance in `CLAUDE.md` with Codex-oriented
 working rules. Read this file before editing the repo, then consult `docs/`
