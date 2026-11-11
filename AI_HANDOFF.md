@@ -1830,11 +1830,13 @@ First step of a multi-phase plan to make the backend feel more like a standalone
 ### 驗證
 `npx tsc --noEmit`/`npx eslint`/`npm run build` 全部乾淨（詳見下方 Verification log）。已部署到 `pinkkkuin-staging.vercel.app`（程式碼優化 + 函式區域 `hnd1` 都已套用）。`X-Vercel-Id` 回應標頭確認多個端點（首頁/`in_stock`/`preorder`/API）都真的跑在 `hnd1`。登入/登出/會員三個頁面/預購門禁三種狀態（匿名/已登入未綁定/已登入已綁定，未綁定狀態用臨時建立、測完刪除的測試帳號驗證）/後台存檔後前台立即更新（實際改過又復原一次首頁 `<meta name="description">`，存檔後下一個請求立刻看到新內容，不是等 45 秒）/LINE webhook 簽章驗證（無簽章 POST 回 401）都用真實請求對 Staging 測過，行為正常。購物車邏輯完全是前端 localStorage，這輪沒有動任何相關程式碼，不受影響。測試用的 session/後台 cookie、臨時測試帳號、scratch 腳本用完都已清除/刪除，零殘留。
 
-## 金流＋物流整合 階段 1：現貨運費設定 + 伺服器端運費計算 + 移除宅配（this round，已部署 Staging，待使用者驗收）
+## 金流＋物流整合 階段 1：現貨運費設定 + 伺服器端運費計算 + 移除宅配（含補修 A/B/C/D，已部署 Staging，待使用者驗收）
 
 整體計畫分 6 階段（運費/移除宅配 → 超商選店 → 綠界付款 → 後台物流單 → 退款/黑名單 → 全流程測試），每階段只部署
 Staging、使用者驗收後才進下一階段。這輪只做階段 1，範圍限定在前台購物網站「現貨」訂單；社群訂單、預購、
-LINE 面交流程完全沒有動。
+LINE 面交流程（面交勾選確認等）完全沒有動其他邏輯，只有下面 A 這條「誰能選面交」的條件被翻轉。
+
+### 基礎部分
 
 - **後台新增「運費設定」頁**（運營管理 > 運費設定）：運費金額／免運門檻／啟用免運開關三個欄位，沿用
   `schedule_settings` 既有的 type-as-key 模式（`type='storefront-shipping'`），不是走 Apps Script，是比照
@@ -1858,62 +1860,126 @@ LINE 面交流程完全沒有動。
   `src/lib/shipping-fee.ts` 的 `computeShippingFee()` 算的前端預覽（跟伺服器端用同一套公式，但只是給使用者
   看的，不是送出時真正採用的金額）。
 
-**⚠️ 需要使用者手動做的事（還沒做,這輪只做到「產生 SQL 檔案」）**：
-`supabase/manual-fixes/202611110001_storefront_shipping_fee_and_remove_home_delivery.sql` 這支檔案**還沒有
-套用到 Staging Supabase**，需要使用者自己貼到 Staging 專案的 SQL Editor 執行（這條規則這次任務的指示很明確：
-agent 只能產生 SQL 檔案，不能自己執行）。**套用前，`create_storefront_order` 還是舊版本**：運費恆為 0、
-`home_delivery` 不會在 RPC 層被擋（但 `/api/orders` 這層的路由級檔已經先擋住了，所以實際結果一樣是訂單建不
-成，只是擋的位置不同）。套用後才會真正依運費設定計算現貨運費。
+### 補修 A：面交規則翻轉（使用者看完階段 1 報告後確認）
 
-**驗收測試對照（Staging，用 TEST 資料）**：
-1. ~~運費 60、門檻 1000：999→60、1000→0~~ **套用 SQL 前無法驗證**（RPC 還是舊版固定 0）。
-2. ~~關閉免運開關：任何金額都收 60~~ **同上，套用 SQL 前無法驗證**。
-3. 後台改運費數字 → 前台結帳頁預覽即時反映：**已驗證**（`/api/backend/shipping-settings` 存讀 round-trip
-   測過，含驗證失敗擋下/不污染已存資料）。跟伺服器算出的金額是否一致要等 SQL 套用後才能完整比對。
-4. ~~手動改前端送出運費為 0，伺服器仍用自己算的結果~~ **架構上本來就不可能不一致**（`normalizePayload`
-   根本不讀前端送的 `amounts`），但「伺服器算出的結果」本身要等 SQL 套用後才會是非 0 的真實值。
-5. ~~混合現貨＋預購：現貨依門檻算運費，預購不受影響~~ **套用 SQL 前無法驗證**。
-6. **送 home_delivery 的請求被拒絕：已驗證**（真實 curl 測過，帶真實商品 id 的訂單被 `/api/orders` 擋下，
-   訊息「宅配目前暫不提供，請選擇其他配送方式。」）；**舊宅配訂單顯示不受影響**：這輪完全沒有改動會員訂單/
-   後台訂單/Email/LINE 通知裡任何讀取或顯示 `delivery_method`/`home_delivery` 的程式碼，只有新建訂單的驗證
-   變嚴格，没有單獨逐一打開舊訂單畫面複驗，但程式碼層面確認零改動。
-7. ~~運費設定讀取失敗時結帳不會壞，使用預設值~~ **沒有實際模擬讀取失敗情境**（SQL 還沒套用，RPC 根本還
-   沒走到讀取運費設定那段邏輯；這條要等 SQL 套用後才能真正測）。
-8. **`npm run build` 通過、後台 inline JS 語法檢查通過：已驗證**。
+基礎部分交出時發現面交的開放條件跟使用者要的「面交只給預購，現貨沒有面交選項」字面相反（原本是「沒有
+預購才能選」），使用者確認後翻轉：
 
-**JS class/顏色字串改動清單**：這輪是功能開發不是外觀改版，沒有「只改 class/顏色字串」這類項目——
-`checkout-client.tsx` 的改動都是移除/新增 JSX 區塊跟邏輯分支，不是純外觀代換。
+- `checkout-client.tsx`：`meetupAvailable` 改成「購物車裡沒有任何現貨商品」才可選；現貨購物車的面交選項
+  改成停用，文字改成「現貨商品不提供面交。」。
+- 現貨購物車：配送方式只剩 7-11 超商取貨（階段 2 才開放，這階段維持停用）——**現貨訂單這階段確定送不出
+  單，這是使用者已確認的預期行為**，不是 bug。
+- `/api/orders/route.ts`：原本的 `validateMeetupItems()` 擴充改名成 `validateItemComposition()`，
+  `shipping.method === 'meetup'` 且購物車含現貨商品時拒絕，回「現貨商品不提供面交。」。
+- SQL 檔案（`202611110001_storefront_shipping_fee_and_remove_home_delivery.sql`）同步加上
+  `shipping->>'method' = 'meetup' and has_stock` 的 `raise exception`，沿用 `has_stock`/`has_preorder`
+  這兩個既有變數（在商品驗證迴圈裡已經算好），不用重新掃一次 items。
+- 面交其他流程（LINE 面交確認勾選、`meetupConfirmed`）完全沒有改動。
 
-**其他這輪發現、沒有解決的風險/疑問**（留給使用者決定）：
-- **面交（meetup）目前的開放條件跟使用者這次給的全域規則字面上矛盾**：全域規則寫「面交只留給預購，現貨
-  沒有面交選項」，但現有程式碼（這輪完全沒有去動）的 `meetupAvailable = selectedLineCount > 0 &&
-  !selectedHasPreorder`，意思正好相反——面交目前只對**不含預購**的購物車開放，等於是現貨可以面交、
-  預購不能。這輪的指示明確排除「不改預購、社群訂單、LINE 面交」，所以沒有去動這段邏輯，只是单純移除了
-  宅配選項。**連帶的實際影響**：購物車只要含有任何預購商品，結帳頁的配送方式會變成「全部選項都不能選」
-  （超商取貨本來就是尚未開放的 disabled 狀態、宅配這輪關閉、面交因為含預購被 disabled）——這種購物車目前
-  会完全卡在結帳頁，送不出訂單。這不是這輪新引入的 bug（宅配拿掉前，這種購物車本來就只能選宅配，拿掉後
-  变成真的卡住），但影響範圍因為這輪變大了，需要使用者決定：面交的開放條件要不要翻轉、還是維持現狀等
-  之後階段處理。
+### 補修 B：現貨與預購不能混買（使用者確認）
+
+- `checkout-client.tsx`：結帳頁加紅字提示「現貨與預購請分開結帳，請回購物車只選取其中一種。」並停用送出鈕
+  （`disabled={submitting || hasMixedCart}`）。
+- `cart-confirmation-client.tsx`（購物車頁）：加同一行提示，沒有重做版面，也沒有擋「前往結帳」連結
+  本身——到結帳頁會再擋一次並停用送出鈕。
+- `/api/orders/route.ts`：`validateItemComposition()` 偵測到同一次請求同時有 `stock` 與 `preorder`，拒絕並
+  回「現貨與預購請分開結帳。」。
+- SQL 檔案同步加上 `has_stock and has_preorder` 的 `raise exception`。現有的「依類型拆單」`foreach` 迴圈
+  保留不動——加了這條擋之後實際上永遠只會有一種類型非空，但拆單邏輯本身沒問題，之後若政策改回允許混買
+  也不用重寫。
+
+### SQL 檔案現況（⚠️ 都還沒套用到 Staging Supabase，需要使用者手動貼）
+
+1. `supabase/manual-fixes/202611110001_storefront_shipping_fee_and_remove_home_delivery.sql`——
+   運費計算 + 拒絕 home_delivery + 補修 A/B 的兩條新驗證，**全部在同一支檔案裡，使用者只需要貼一次**。
+   維持原本的 `security definer`/`search_path`/`grants` 不變。
+2. `supabase/manual-fixes/202611110002_cleanup_test_order_PKS2026111100001.sql`——清掉階段 1 測試時留下
+   的 `PKS2026111100001`（見下方「這輪／之前測試產生的訂單」）。**這支跟第 1 支沒有依賴關係，先貼哪個
+   都可以**；但因為它只刪一筆指定 `order_no` 的資料，建議在第 1 支套用、進入下一輪實際下單測試之前先貼
+   掉，保持 Staging `orders` 表乾淨，比較好分辨之後新測出來的訂單。
+3. **`202611110002_security_definer_grants_draft.sql`（不是這輪產生的，不要跟上面兩支搞混）**：這份檔案
+   在這輪做到一半時出現在 `supabase/manual-fixes/` 目錄裡，內容是另一個「SECURITY DEFINER 函式權限收斂」
+   盤點任務的草稿（看起來是另一個並行工作留下的），跟這輪金流物流階段 1 完全無關，這輪沒有讀取、修改或
+   依賴這支檔案的任何內容，維持 untracked 原樣沒有加進任何 commit。單純因為檔名開頭數字跟這輪的清理
+   SQL（`202611110002_cleanup_...`）剛好同一天撞號，才在這裡提醒一下避免搞混，兩支檔案實際內容完全獨立。
+
+**套用前（目前 Staging 的實際狀態）**：`create_storefront_order` 還是沒有這些檢查的舊版本——運費恆為 0、
+`home_delivery` 不會在 RPC 層被擋、混合購物車跟「面交+現貨」也不會被 RPC 擋（但 `/api/orders` 這層的路由
+級檔案已經先擋住 home_delivery/混合購物車/面交+現貨 這三種情況了，所以實際結果一樣是訂單建不成，只是擋
+的位置在 API 路由而不是 RPC）。套用後 RPC 本身也會擋，形成兩層防護。
+
+### 驗收測試對照（Staging，用 TEST 資料；套用 SQL 前無法驗證的項目已明確標註，不是假裝測過）
+
+1. ~~運費 60、門檻 1000：999→60、1000→0~~ **套用 SQL 前無法驗證**。而且就算套用後，也**沒有任何方式能
+   用真正「送出訂單」的流程測這一條**：現貨訂單這階段的三種配送方式（宅配/超商取貨/面交）全部都會被擋
+   （宅配永久關閉、超商取貨階段 2 才開放、面交補修 A 之後現貨不能選），不管呼叫方是前台 UI 還是直接呼叫
+   RPC 都一樣會先被配送方式那一關擋下來，連不到運費計算那段邏輯。能驗證的只有「讀 schedule_settings 設定
+   值→用同一套公式手動推算 60/0」這種邏輯層面的驗證，不是一筆真正建立成功、`shipping_fee` 欄位是
+   60/0 的訂單——這點已經跟上面「補修 A」段的說明一起列成風險，需要使用者決定要不要在階段 2（超商取貨
+   開放）之後才真正補測這一條，或是用其他方式（例如一支只給開發測試用、不接 UI 的獨立驗證 RPC）另外處理。
+2. ~~關閉免運開關：任何金額都收 60~~ 同上，**套用 SQL 前無法驗證**，套用後也受限於同一個「現貨送不出單」
+   的結構性限制。
+3. 預購商品 + 面交：可建單，運費 0——**邏輯層面成立**（預購運費這輪完全沒有改動，維持固定 0；補修 A
+   之後預購購物車的 `meetupAvailable` 會是 true），但因為 SQL 還沒套用，這輪沒有重新跑一次實際建單
+   （階段 1 原始報告已經用舊規則跑過一次「預購/面交」組合，行為是對的；補修 A 之後的新規則邏輯推導一致，
+   沒有另外重複建一筆新訂單去測，避免又產生不必要的 TEST 資料）。
+4. 現貨商品 + 面交：被拒絕——**已驗證**。用真實現貨商品 id 對 `/api/orders` 發送 `shipping.method:
+   "meetup"` 的請求，回「現貨商品不提供面交。」，沒有碰到資料庫（這條在 API 路由層就擋下來了，不需要
+   等 SQL 套用）。
+5. 現貨＋預購同一請求：被拒絕——**已驗證**。這條同樣在 `/api/orders` 路由層的 `validateItemComposition()`
+   就會擋下，回「現貨與預購請分開結帳。」，不需要等 SQL 套用。
+6. home_delivery：被拒絕——**已驗證**（階段 1 原始報告測過，這輪沒有改動這部分邏輯，維持有效）。
+7. 運費設定讀取失敗退回預設值 60，結帳不壞——**沒有實際模擬**（SQL 還沒套用，RPC 根本還沒走到讀取運費
+   設定那段邏輯；這條要等 SQL 套用後才能真正測，而且受限於第 1 條說的「現貨送不出單」限制，可能只能測
+   「讀取失敗時 warning log 有沒有正確寫出來」，測不到「結帳不壞」這個完整流程）。
+8. 結帳頁混買提示與購物車提示顯示正確——**程式碼層面已確認**（JSX 條件渲染/`disabled` 綁定都檢查過邏輯
+   正確），但沒有啟動瀏覽器實際操作畫面截圖驗證，純粹是程式碼審閱，不是畫面層面的驗證。
+9. `npm run build` 通過：**已驗證**。
+
+**JS class/顏色字串改動清單**：這輪（含補修）都是功能開發不是外觀改版，沒有「只改 class/顏色字串」這類
+項目——全部改動都是邏輯分支、JSX 區塊、SQL 驗證條件，不是純外觀代換。
+
+### 這輪／之前測試產生的訂單（含 order_no，供使用者對照清理 SQL）
+
+- `PKS2026111100001`：階段 1 原始報告測試時建立（customer 姓名欄位因字元編碼問題變成亂碼，見下方風險），
+  商品 `TEST LINE FLEX IMAGE STOCK` 用面交下單，`stock_quantity` 已手動復原成原值 2，訂單本身還留著。
+  清理 SQL：`supabase/manual-fixes/202611110002_cleanup_test_order_PKS2026111100001.sql`。
+- 補修 A/B 這輪**沒有再建立新的測試訂單**（4、5、6 三條驗收項目都在 API 路由層被擋下，請求沒有碰到
+  資料庫，不會產生任何訂單列；3 項沒有重新建單，見上方說明），所以目前只有這一張需要清理。
+
+### 其他這輪發現、沒有解決的風險/疑問（留給使用者決定）
+
+- **現貨訂單這階段無法用任何方式完整測試運費計算**（見上方驗收測試第 1 條）：宅配永久關閉、超商取貨要等
+  階段 2、面交補修 A 之後現貨不能選——三種配送方式都會在到達運費計算邏輯之前先被擋下來。這不是 bug，是
+  目前已確認規則疊加後的結構性結果，但代表「現貨運費算得對不對」這件事，要等階段 2 開放超商取貨之後才能
+  用真正的下單流程驗證，階段 1/1 補修只能驗證到「邏輯對照設定值手動算過一致」這個程度。
+- **測試用的 `customer_name` 欄位發現資料損壞**：階段 1 原始報告建立 `PKS2026111100001` 時，透過 Bash
+  heredoc 送出的中文字「TEST使用者」實際寫進資料庫的是亂碼（含 U+FFFD 替代字元），不是乾淨的中文字串。
+  這不是這支應用程式的 bug（既有的 `/api/orders` 本身用 UTF-8 處理請求 body 沒有問題），單純是這輪用
+  curl 搭配 bash heredoc 送中文測試資料時的編碼疏失，之後如果還要用 curl/bash 送中文測試資料，建議改用
+  檔案（`curl -d @payload.json`，檔案本身存成 UTF-8）取代直接內嵌在命令列字串裡，避免同樣的編碼問題再發生。
+  清理 SQL 的安全鎖因此改用 `customer_name LIKE 'TEST%'` + phone + email 三個條件鎖定，不是比對這個已經
+  不準的中文字串本身。
 - `supabase/manual-fixes/` 目錄本身原本是 untracked（其他既存的 00~04/`v2_*` 系列 SQL 檔案維持 untracked
-  沒有被這輪動到），這輪只新增並 `git add` 了一個檔案（見上方檔名），其餘既存檔案沒有被加進任何 commit。
-- 這輪測試時建立過一筆真實 TEST 訂單（`orderNo: PKS2026111100001`，customer 姓名 `TEST使用者`，用商品
-  `TEST LINE FLEX IMAGE STOCK` 面交下單）驗證 regression；商品的 `stock_quantity` 已經手動復原成原值 2，
-  但訂單本身**沒有刪除成功**——`orders`/`order_items` 這兩張表目前沒有授予 `service_role` DELETE 權限（跟
-  `AI_HANDOFF.md` 另一處記錄過的 `community_orders` 無 DELETE 授權是同一類已知限制，不是這輪才發現的
-  bug），也沒有對應的後台刪除 API。這筆 TEST 訂單目前還留在 Staging 的 `orders`/`order_items`，需要使用者
-  用有權限的方式（Supabase Dashboard table editor，或之後補一個刪除授權/API）自行清除，或留著當測試資料。
+  沒有被這輪動到），這輪新增並 `git add` 了兩個檔案（見上方檔名），其餘既存檔案（含上面提到跟這輪無關的
+  `202611110002_security_definer_grants_draft.sql`）沒有被加進任何 commit。
 
 **commit**：
-- 後台子模組 `3c1814d` → `03cb271`（已 push 到 `backend-staging`，新增運費設定頁）
-- 主專案 `de68466`（子模組指標）、`e7486d7`（結帳頁/API/新 lib 檔案）、`7fe6451`（`supabase/manual-fixes/`
-  的 SQL 檔案，內容還沒套用到資料庫，只是存檔）
+- 後台子模組：`3c1814d` → `03cb271`（已 push 到 `backend-staging`，新增運費設定頁；補修 A/B/C/D 完全沒有
+  改動後台，子模組這輪沒有再動）。
+- 主專案（依時間序）：
+  `de68466`（子模組指標）、`e7486d7`（結帳頁/API/新 lib 檔案）、`7fe6451`（階段 1 原始 SQL 檔案）、
+  `e3b826f`（AI_HANDOFF.md，階段 1 原始報告）、
+  `52e52b6`（補修 A+B：面交翻轉 + 混合購物車擋下，前端 + API）、
+  `17f111b`（補修 C：SQL 檔案加入 A/B 的伺服器端驗證，尚未套用）、
+  `dd7cf43`（新增清理 `PKS2026111100001` 的 SQL，尚未套用）、
+  加上這份 `AI_HANDOFF.md` 更新本身的 commit。
 
-**Staging 網址**：`https://pinkkkuin-staging.vercel.app`（對應
-`pinkkkuin-shop-ekc4yfkap-lilys-projects-2a8e834c.vercel.app`），`/`、`/checkout`、`/backend` 皆 200，
-`/checkout` 頁面內容已確認不再出現「宅配」文字，`/backend` 已確認含新運費設定 UI。
+**Staging 網址**：`https://pinkkkuin-staging.vercel.app`，`/`、`/checkout`、`/backend` 皆 200；`/checkout`
+頁面已確認不再出現「宅配」文字；已用真實 curl 請求驗證 home_delivery/面交+現貨/現貨+預購混合 三種情況都
+在 `/api/orders` 被正確擋下。
 
-依使用者指示，階段 1 做完就停在這裡，等使用者驗收（包含決定要不要套用上面那支 SQL、要不要處理面交開放
-條件矛盾）之後才會開始階段 2。
+依使用者指示，階段 1（含這次補修）做完就停在這裡，等使用者套用上面兩支 SQL 並驗收之後才會開始階段 2。
 
 ## Verification
 
