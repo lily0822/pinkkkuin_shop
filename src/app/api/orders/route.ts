@@ -126,8 +126,8 @@ function validatePayload(payload: ReturnType<typeof normalizePayload>) {
   if (!payload.recipient.name) return "請填寫收件人姓名。";
   if (!isTaiwanMobile(payload.recipient.phone)) return "請填寫收件人 09 開頭的 10 位手機號碼。";
   if (!payload.shipping.method) return "請選擇配送方式。";
-  if (payload.shipping.method === "convenience_store") return "超商取貨尚未開放，請先選擇宅配。";
-  if (payload.shipping.method === "home_delivery" && !payload.shipping.address) return "請填寫配送地址。";
+  if (payload.shipping.method === "convenience_store") return "超商取貨尚未開放，請選擇其他配送方式。";
+  if (payload.shipping.method === "home_delivery") return "宅配目前暫不提供，請選擇其他配送方式。";
   if (payload.shipping.method === "meetup" && !payload.shipping.meetupConfirmed) return "請先確認 LINE 面交。";
   return "";
 }

@@ -76,10 +76,14 @@ export function cartItemsToCheckoutItems(items: CartItem[]): CheckoutItem[] {
   }));
 }
 
-export function createCheckoutDraft(form: CheckoutForm, items: CartItem[]): CheckoutOrderDraft {
+// estimatedShippingFee 只是前台預覽用的數字（算法見 shipping-fee.ts 的
+// computeShippingFee），伺服器送出訂單時不會信任這個值——Supabase RPC
+// create_storefront_order 會用自己讀到的運費設定重新算一次，實際寫進
+// 訂單的金額以那邊為準。
+export function createCheckoutDraft(form: CheckoutForm, items: CartItem[], estimatedShippingFee = 0): CheckoutOrderDraft {
   const checkoutItems = cartItemsToCheckoutItems(items);
   const subtotal = checkoutItems.reduce((sum, item) => sum + item.subtotal, 0);
-  const shippingFee = 0;
+  const shippingFee = Math.max(0, Math.round(Number(estimatedShippingFee) || 0));
   const discountAmount = 0;
 
   return {

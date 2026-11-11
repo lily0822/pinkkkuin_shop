@@ -7,6 +7,7 @@ import { AlertCircle, ArrowLeft, ShoppingBasket } from "lucide-react";
 import { useCart } from "@/components/cart-provider";
 import { CheckoutForm, createCheckoutDraft, ShippingMethod } from "@/lib/checkout";
 import { formatPrice } from "@/lib/products";
+import { computeShippingFee, type ShippingSettings } from "@/lib/shipping-fee";
 
 const initialForm: CheckoutForm = {
   customerName: "",
@@ -81,7 +82,7 @@ function TextInput({
   );
 }
 
-export function CheckoutClient() {
+export function CheckoutClient({ shippingSettings }: { shippingSettings: ShippingSettings }) {
   const router = useRouter();
   const { items, selectedItems, selectedLineCount, clearSelectedItems } = useCart();
   const [form, setForm] = useState<CheckoutForm>(initialForm);
@@ -89,7 +90,23 @@ export function CheckoutClient() {
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const draft = useMemo(() => createCheckoutDraft(form, selectedItems), [form, selectedItems]);
+  // 運費只套用在「現貨」那一張單（拆單後預購不受影響），所以門檻判斷只
+  // 看購物車裡現貨商品的小計，不含預購商品金額。這裡算出來的只是給
+  // 使用者看的預覽，伺服器送單時會自己重新算一次、不會信任這個數字。
+  const stockSelectedItems = useMemo(() => selectedItems.filter((item) => item.productTypeKey === "stock"), [selectedItems]);
+  const stockSubtotal = useMemo(
+    () => stockSelectedItems.reduce((sum, item) => sum + Math.round(Number(item.unitPrice || 0)) * Math.max(1, Math.floor(Number(item.quantity || 1))), 0),
+    [stockSelectedItems],
+  );
+  const estimatedShippingFee = stockSelectedItems.length ? computeShippingFee(stockSubtotal, shippingSettings) : 0;
+  const amountUntilFreeShipping = Math.max(0, shippingSettings.freeShippingThreshold - stockSubtotal);
+  const showFreeShippingHint =
+    stockSelectedItems.length > 0 && shippingSettings.freeShippingEnabled && amountUntilFreeShipping > 0;
+
+  const draft = useMemo(
+    () => createCheckoutDraft(form, selectedItems, estimatedShippingFee),
+    [form, selectedItems, estimatedShippingFee],
+  );
   const selectedHasPreorder = selectedItems.some((item) => item.productTypeKey === "preorder");
   const meetupAvailable = selectedLineCount > 0 && !selectedHasPreorder;
 
@@ -126,8 +143,6 @@ export function CheckoutClient() {
     setForm((current) => ({
       ...current,
       shippingMethod: method,
-      postalCode: method === "home_delivery" ? current.postalCode : "",
-      shippingAddress: method === "home_delivery" ? current.shippingAddress : "",
       meetupConfirmed: method === "meetup" ? current.meetupConfirmed : false,
     }));
     setSubmitError("");
@@ -148,7 +163,6 @@ export function CheckoutClient() {
     if (!form.recipientName.trim()) nextErrors.recipientName = "請填寫收件人姓名";
     if (!isTaiwanMobile(form.recipientPhone)) nextErrors.recipientPhone = "請填寫 09 開頭的 10 碼手機";
     if (!form.shippingMethod) nextErrors.shippingMethod = "請選擇配送方式";
-    if (form.shippingMethod === "home_delivery" && !form.shippingAddress.trim()) nextErrors.shippingAddress = "請填寫宅配地址";
     if (form.shippingMethod === "convenience_store") nextErrors.shippingMethod = "門市選擇功能尚未啟用，暫時不能送出 7-11 訂單";
     if (form.shippingMethod === "meetup" && selectedHasPreorder) nextErrors.shippingMethod = "本次結帳含預購商品，無法使用面交。";
     if (form.shippingMethod === "meetup" && !form.meetupConfirmed) nextErrors.meetupConfirmed = "請先確認 LINE 面交，再勾選確認。";
@@ -272,7 +286,6 @@ export function CheckoutClient() {
           <FormSection title="配送方式">
             <div className="grid gap-3 sm:grid-cols-2">
               {[
-                { value: "home_delivery", label: "宅配", note: "目前運費暫以 NT$0 試算" },
                 { value: "convenience_store", label: "7-11 超商取貨", note: "門市選擇功能尚未啟用" },
                 {
                   value: "meetup",
@@ -304,13 +317,6 @@ export function CheckoutClient() {
             {form.shippingMethod === "convenience_store" ? (
               <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold leading-6 text-amber-700">
                 門市選擇功能尚未啟用。下一階段串接物流前，不會建立正式超商取貨訂單。
-              </div>
-            ) : null}
-
-            {form.shippingMethod === "home_delivery" ? (
-              <div className="grid gap-4 sm:grid-cols-[160px_1fr]">
-                <TextInput label="郵遞區號（可選）" value={form.postalCode} onChange={(value) => update("postalCode", value.replace(/[^\d]/g, ""))} />
-                <TextInput label="地址" value={form.shippingAddress} onChange={(value) => update("shippingAddress", value)} error={errors.shippingAddress} placeholder="請輸入完整地址" />
               </div>
             ) : null}
 
@@ -383,6 +389,11 @@ export function CheckoutClient() {
                 <span>運費</span>
                 <span>{formatPrice(draft.amounts.shippingFee)}</span>
               </div>
+              {showFreeShippingHint ? (
+                <p className="text-xs font-bold text-penguin-pink-dark">
+                  再買 {formatPrice(amountUntilFreeShipping)} 即可免運
+                </p>
+              ) : null}
               <div className="flex justify-between gap-4">
                 <span>優惠</span>
                 <span>-{formatPrice(draft.amounts.discountAmount)}</span>
