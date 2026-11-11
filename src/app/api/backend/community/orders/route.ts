@@ -208,7 +208,15 @@ export async function DELETE(request: NextRequest) {
   try {
     const supabase = createSupabaseServiceClient();
     const { data, error } = await supabase.rpc("delete_community_order", { p_order_id: orderId });
-    if (error) throw error;
+    if (error) {
+      if (error.message?.includes("order_has_history")) {
+        return NextResponse.json(
+          { ok: false, error: "這筆訂單已有匯款、退款、出貨或面交紀錄，不能刪除。" },
+          { status: 409 },
+        );
+      }
+      throw error;
+    }
     if (data !== true) {
       return NextResponse.json({ ok: false, error: "找不到這筆社群訂單。" }, { status: 404 });
     }
