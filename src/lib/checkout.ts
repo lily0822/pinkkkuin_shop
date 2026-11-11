@@ -1,7 +1,7 @@
 import type { CartItem } from "@/components/cart-provider";
 
 export type ShippingMethod = "convenience_store" | "home_delivery" | "meetup" | "";
-export type PaymentMethod = "pending" | "";
+export type PaymentMethod = "pending" | "credit_card" | "atm" | "";
 
 export type CheckoutForm = {
   customerName: string;
@@ -15,8 +15,45 @@ export type CheckoutForm = {
   shippingAddress: string;
   meetupConfirmed: boolean;
   paymentMethod: PaymentMethod;
+  // 現貨結帳頁才會用到：購物須知勾選（必填），7-11 選店結果只存在伺服器
+  // 端簽章 cookie 裡（見 checkout-convenience-store.ts），這裡不放門市資料，
+  // 避免有人以為「表單裡有門市欄位」就能從前端偽造。
+  shoppingNoticeAgreed: boolean;
   note: string;
 };
+
+// 綠界物流「建立物流訂單」/「開啟物流選擇頁」API 文件（developers.ecpay.
+// com.tw/?p=22414、/10112/）訂的收件人姓名規則：4~10 字元，純英文(半形)
+// 需 4~10 個字、含中文/全形字元需 2~5 個字，不可包含數字、特殊符號或
+// 空白。文件沒有提供完整的禁用符號清單可引用（部分版本只以圖片列出），
+// 「4~10 字是以字元數還是 byte 數計算」官方文件也沒寫清楚——這幾點都已
+// 經在報告裡列成風險，請使用者之後找綠界窗口或文件確認完整清單與計算
+// 方式，這裡的特殊符號黑名單是常見半形符號的保守猜測，不是完整對照表。
+const ECPAY_NAME_FORBIDDEN_SYMBOLS = /[!-/:-@[-`{-~]/;
+
+export function validateEcpayReceiverName(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "請填寫收件人姓名";
+  if (/[0-9]/.test(trimmed)) return "姓名不可包含數字";
+  if (/\s/.test(trimmed)) return "姓名不可包含空白";
+  if (ECPAY_NAME_FORBIDDEN_SYMBOLS.test(trimmed)) return "姓名不可包含特殊符號";
+  const isPureAscii = /^[A-Za-z]+$/.test(trimmed);
+  if (isPureAscii) {
+    if (trimmed.length < 4 || trimmed.length > 10) return "英文姓名需為 4~10 個字元（超商取貨規則）";
+    return "";
+  }
+  if (trimmed.length < 2 || trimmed.length > 5) return "中文姓名需為 2~5 個字（超商取貨規則）";
+  return "";
+}
+
+// 同一份文件：收件人手機只允許數字、10 碼、必須以 09 開頭——跟原本
+// isTaiwanMobile() 的規則剛好一樣，這裡沿用同一個正規表示式，只是訊息
+// 改成說明這是綠界超商取貨的規則。
+export function validateEcpayReceiverPhone(value: string): string {
+  const trimmed = value.trim();
+  if (!/^09\d{8}$/.test(trimmed)) return "請填寫 09 開頭的 10 碼手機號碼（超商取貨規則）";
+  return "";
+}
 
 export type CheckoutItem = {
   productId: string;
@@ -52,6 +89,7 @@ export type CheckoutOrderDraft = {
     method: PaymentMethod;
     status: "not_started";
   };
+  shoppingNoticeAgreed: boolean;
   amounts: {
     subtotal: number;
     discountAmount: number;
@@ -61,6 +99,22 @@ export type CheckoutOrderDraft = {
   items: CheckoutItem[];
   note?: string;
 };
+
+// 瀏覽器端用 Web Crypto 算現貨購物車的 hash，演算法要跟伺服器端
+// checkout-convenience-store.ts 的 computeStockCartHash() 完全一致
+// （同樣的欄位順序、同樣先排序），兩邊才會算出同一個值，用來判斷
+// 「購物車換過了，7-11 選店結果要失效」。
+export async function computeStockCartHashClient(items: Array<{ productId: string; quantity: number }>): Promise<string> {
+  const normalized = items
+    .map((item) => ({ productId: String(item.productId || "").trim(), quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)) }))
+    .filter((item) => item.productId)
+    .sort((a, b) => a.productId.localeCompare(b.productId));
+  const data = new TextEncoder().encode(JSON.stringify(normalized));
+  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
 
 export function cartItemsToCheckoutItems(items: CartItem[]): CheckoutItem[] {
   return items.map((item) => ({
@@ -108,6 +162,7 @@ export function createCheckoutDraft(form: CheckoutForm, items: CartItem[], estim
       method: form.paymentMethod,
       status: "not_started",
     },
+    shoppingNoticeAgreed: form.shoppingNoticeAgreed,
     amounts: {
       subtotal,
       discountAmount,

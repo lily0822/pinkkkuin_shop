@@ -5,7 +5,15 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, ArrowLeft, ShoppingBasket } from "lucide-react";
 import { useCart } from "@/components/cart-provider";
-import { CheckoutForm, createCheckoutDraft, ShippingMethod } from "@/lib/checkout";
+import {
+  CheckoutForm,
+  PaymentMethod,
+  ShippingMethod,
+  computeStockCartHashClient,
+  createCheckoutDraft,
+  validateEcpayReceiverName,
+  validateEcpayReceiverPhone,
+} from "@/lib/checkout";
 import { formatPrice } from "@/lib/products";
 import { computeShippingFee, type ShippingSettings } from "@/lib/shipping-fee";
 
@@ -21,8 +29,11 @@ const initialForm: CheckoutForm = {
   shippingAddress: "",
   meetupConfirmed: false,
   paymentMethod: "pending",
+  shoppingNoticeAgreed: false,
   note: "",
 };
+
+type SelectedStoreInfo = { storeId: string; storeName: string; storeAddress: string };
 
 function isTaiwanMobile(value: string) {
   return /^09\d{8}$/.test(value.trim());
@@ -90,6 +101,10 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  // 被擋單時的提示位置先留著，這階段不會有任何地方把它設成非空字串，
+  // 純粹是 UI 佔位（階段2規格明確要求：先留位置，不實作判斷邏輯）。
+  const [blockedMessage] = useState("");
+
   // 運費只套用在「現貨」那一張單（拆單後預購不受影響），所以門檻判斷只
   // 看購物車裡現貨商品的小計，不含預購商品金額。這裡算出來的只是給
   // 使用者看的預覽，伺服器送單時會自己重新算一次、不會信任這個數字。
@@ -109,12 +124,72 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
   );
   const selectedHasPreorder = selectedItems.some((item) => item.productTypeKey === "preorder");
   const selectedHasStock = stockSelectedItems.length > 0;
-  // 面交只給預購：購物車裡只要有任何現貨商品，面交就不能選（現貨這階段
-  // 只能選 7-11 超商取貨，但那個選項目前仍停用，所以現貨暫時送不出單，
-  // 這是預期行為）。
+  // 面交只給預購：購物車裡只要有任何現貨商品，面交就不能選。
   const meetupAvailable = selectedLineCount > 0 && selectedHasPreorder && !selectedHasStock;
   // 現貨與預購不能同一次結帳送出，要回購物車分開選。
   const hasMixedCart = selectedHasStock && selectedHasPreorder;
+  // 現貨購物車這階段走全新改版的結帳頁（取貨方式/付款方式/購物須知）；
+  // 預購購物車維持階段1補修後的行為（只有面交），完全不動。
+  const isStockCart = selectedHasStock && !hasMixedCart;
+
+  // 7-11 選店結果：只存在伺服器端簽章 cookie 裡，這裡的 store 只是「畫面
+  // 要顯示什麼」的鏡像，不是權威資料——送單時伺服器會自己重新讀 cookie，
+  // 不採用這裡的值。cartHash 用來偵測「購物車換過了」，見 checkout.ts 的
+  // computeStockCartHashClient() 跟伺服器端同一套算法。
+  const [store, setStore] = useState<SelectedStoreInfo | null>(null);
+  const [stockCartHash, setStockCartHash] = useState("");
+  const [storeChecked, setStoreChecked] = useState(false);
+  const [storeSelectionError, setStoreSelectionError] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function run() {
+      if (!stockSelectedItems.length) {
+        if (!cancelled) {
+          setStore(null);
+          setStockCartHash("");
+          setStoreChecked(true);
+        }
+        return;
+      }
+      const hash = await computeStockCartHashClient(
+        stockSelectedItems.map((item) => ({ productId: item.productId, quantity: item.quantity })),
+      );
+      if (cancelled) return;
+      setStockCartHash(hash);
+      try {
+        const response = await fetch(`/api/checkout/convenience-store/selection?cartHash=${encodeURIComponent(hash)}`, {
+          cache: "no-store",
+        });
+        const result = await response.json().catch(() => null) as { ok?: boolean; store?: SelectedStoreInfo | null } | null;
+        if (!cancelled) setStore(result?.store || null);
+      } catch {
+        if (!cancelled) setStore(null);
+      } finally {
+        if (!cancelled) setStoreChecked(true);
+      }
+    }
+    run();
+    return () => {
+      cancelled = true;
+    };
+    // stockSelectedItems 是 useMemo 算出來的陣列，內容（商品/數量）變了
+    // 才會換參照，拿它當依賴跟拿「序列化後的字串」效果一樣、但不用每次
+    // render 都重新序列化。
+  }, [stockSelectedItems]);
+
+  // 從 ECPay 選店流程導回來時，callback 路由會在失敗時帶上
+  // ?storeSelectionError=1；成功時不會帶任何旗標（直接重新整理頁面，
+  // 上面那個 effect 會自己重新打一次 selection API 拿到新門市）。
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("storeSelectionError") === "1") {
+      setStoreSelectionError(true);
+      url.searchParams.delete("storeSelectionError");
+      router.replace(url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : ""), { scroll: false });
+    }
+  }, [router]);
 
   useEffect(() => {
     if (!meetupAvailable && form.shippingMethod === "meetup") {
@@ -160,19 +235,47 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
     }));
   }
 
+  function selectPaymentMethod(method: PaymentMethod) {
+    update("paymentMethod", method);
+  }
+
+  function handleSelectStore() {
+    if (!stockCartHash) return;
+    window.location.href = `/api/checkout/convenience-store/start?cartHash=${encodeURIComponent(stockCartHash)}`;
+  }
+
+  async function handleChangeStore() {
+    try {
+      await fetch("/api/checkout/convenience-store/selection", { method: "DELETE" });
+    } finally {
+      setStore(null);
+    }
+  }
+
   function validate() {
     const nextErrors: Record<string, string> = {};
     if (!selectedLineCount) nextErrors.cart = "請至少選擇一件要結帳的商品。";
     if (!form.customerName.trim()) nextErrors.customerName = "請填寫姓名";
     if (!isTaiwanMobile(form.customerPhone)) nextErrors.customerPhone = "請填寫 09 開頭的 10 碼手機";
     if (!isEmail(form.customerEmail)) nextErrors.customerEmail = "請填寫正確 Email";
-    if (!form.recipientName.trim()) nextErrors.recipientName = "請填寫收件人姓名";
-    if (!isTaiwanMobile(form.recipientPhone)) nextErrors.recipientPhone = "請填寫 09 開頭的 10 碼手機";
     if (hasMixedCart) nextErrors.cart = "現貨與預購請分開結帳，請回購物車只選取其中一種。";
-    if (!form.shippingMethod) nextErrors.shippingMethod = "請選擇配送方式";
-    if (form.shippingMethod === "convenience_store") nextErrors.shippingMethod = "門市選擇功能尚未啟用，暫時不能送出 7-11 訂單";
-    if (form.shippingMethod === "meetup" && selectedHasStock) nextErrors.shippingMethod = "現貨商品不提供面交。";
-    if (form.shippingMethod === "meetup" && !form.meetupConfirmed) nextErrors.meetupConfirmed = "請先確認 LINE 面交，再勾選確認。";
+
+    if (isStockCart) {
+      const nameError = validateEcpayReceiverName(form.recipientName);
+      if (nameError) nextErrors.recipientName = nameError;
+      const phoneError = validateEcpayReceiverPhone(form.recipientPhone);
+      if (phoneError) nextErrors.recipientPhone = phoneError;
+      if (!store) nextErrors.store = "請先選擇 7-11 門市";
+      if (form.paymentMethod !== "credit_card" && form.paymentMethod !== "atm") nextErrors.paymentMethod = "請選擇付款方式";
+      if (!form.shoppingNoticeAgreed) nextErrors.shoppingNotice = "請先閱讀並勾選同意購物須知";
+    } else {
+      if (!form.recipientName.trim()) nextErrors.recipientName = "請填寫收件人姓名";
+      if (!isTaiwanMobile(form.recipientPhone)) nextErrors.recipientPhone = "請填寫 09 開頭的 10 碼手機";
+      if (!form.shippingMethod) nextErrors.shippingMethod = "請選擇配送方式";
+      if (form.shippingMethod === "convenience_store") nextErrors.shippingMethod = "門市選擇功能尚未啟用，暫時不能送出 7-11 訂單";
+      if (form.shippingMethod === "meetup" && !form.meetupConfirmed) nextErrors.meetupConfirmed = "請先確認 LINE 面交，再勾選確認。";
+    }
+
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
   }
@@ -184,17 +287,18 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
 
     setSubmitting(true);
     try {
+      const submitDraft = isStockCart ? { ...draft, shipping: { ...draft.shipping, method: "convenience_store" as ShippingMethod } } : draft;
       const response = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draft),
+        body: JSON.stringify(submitDraft),
       });
       const result = await response.json().catch(() => null) as {
         ok?: boolean;
         error?: string;
         checkoutGroupId?: string | null;
-        orders?: Array<{ orderNo?: string; orderType?: string; total?: number; paymentStatus?: string; shippingStatus?: string }>;
-        order?: { orderNo?: string; orderType?: string; total?: number; paymentStatus?: string; shippingStatus?: string };
+        orders?: Array<{ orderNo?: string; orderType?: string; total?: number; shippingFee?: number; paymentStatus?: string; shippingStatus?: string }>;
+        order?: { orderNo?: string; orderType?: string; total?: number; shippingFee?: number; paymentStatus?: string; shippingStatus?: string };
       } | null;
       const createdOrders = Array.isArray(result?.orders) && result.orders.length
         ? result.orders
@@ -207,6 +311,7 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
 
       clearSelectedItems();
       const totalAmount = createdOrders.reduce((sum, order) => sum + Number(order.total || 0), 0);
+      const shippingFeeAmount = createdOrders.reduce((sum, order) => sum + Number(order.shippingFee || 0), 0);
       const params = new URLSearchParams({
         orderNos: createdOrders.map((order) => order.orderNo).filter(Boolean).join(","),
         orders: JSON.stringify(createdOrders.map((order) => ({
@@ -215,11 +320,17 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
           total: Number(order.total || 0),
         }))),
         total: String(totalAmount || draft.amounts.totalAmount),
+        shippingFee: String(shippingFeeAmount || draft.amounts.shippingFee || 0),
         paymentStatus: createdOrders[0]?.paymentStatus || "pending",
         shippingStatus: createdOrders[0]?.shippingStatus || "pending",
-        shippingMethod: draft.shipping.method,
+        shippingMethod: submitDraft.shipping.method,
       });
       if (result.checkoutGroupId) params.set("checkoutGroupId", result.checkoutGroupId);
+      if (isStockCart && store) {
+        params.set("storeName", store.storeName);
+        params.set("storeId", store.storeId);
+        params.set("storeAddress", store.storeAddress);
+      }
       router.push(`/order-success?${params.toString()}`);
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : "訂單建立失敗，請稍後再試。");
@@ -256,10 +367,24 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
         </Link>
       </div>
 
+      {blockedMessage ? (
+        <div className="mb-6 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold leading-6 text-red-600">
+          <AlertCircle className="mt-0.5 shrink-0" size={16} />
+          {blockedMessage}
+        </div>
+      ) : null}
+
       {hasMixedCart ? (
         <div className="mb-6 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold leading-6 text-red-600">
           <AlertCircle className="mt-0.5 shrink-0" size={16} />
           現貨與預購請分開結帳，請回購物車只選取其中一種。
+        </div>
+      ) : null}
+
+      {isStockCart && storeSelectionError ? (
+        <div className="mb-6 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold leading-6 text-red-600">
+          <AlertCircle className="mt-0.5 shrink-0" size={16} />
+          門市選擇失敗，請重新選擇一次。
         </div>
       ) : null}
 
@@ -293,71 +418,153 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
               <TextInput label="收件人姓名" value={form.recipientName} onChange={(value) => update("recipientName", value)} error={errors.recipientName} />
               <TextInput label="收件人手機" value={form.recipientPhone} onChange={(value) => update("recipientPhone", value)} error={errors.recipientPhone} />
             </div>
+            {isStockCart ? (
+              <p className="text-xs font-bold leading-5 text-gray-400">取貨時超商會核對收件人姓名，請填寫與證件相同的姓名。</p>
+            ) : null}
           </FormSection>
 
           <Separator />
 
-          <FormSection title="配送方式">
-            <div className="grid gap-3 sm:grid-cols-2">
-              {[
-                { value: "convenience_store", label: "7-11 超商取貨", note: "門市選擇功能尚未啟用" },
-                {
-                  value: "meetup",
-                  label: "面交",
-                  note: meetupAvailable ? "請先透過 LINE 確認面交時間與地點" : "現貨商品不提供面交。",
-                  disabled: !meetupAvailable,
-                },
-              ].map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  disabled={option.disabled}
-                  onClick={() => selectShippingMethod(option.value as ShippingMethod)}
-                  className={`rounded-2xl border-2 p-4 text-left transition ${
-                    form.shippingMethod === option.value
-                      ? "border-penguin-pink-dark bg-penguin-pink-light"
-                      : option.disabled
-                        ? "cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400 opacity-70"
+          {isStockCart ? (
+            <FormSection title="取貨方式">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl border-2 border-penguin-pink-dark bg-penguin-pink-light p-4">
+                  <span className="block text-sm font-black text-penguin-gray">7-11 超商取貨</span>
+                  <span className="mt-1 block text-xs font-bold text-gray-500">店到店，寄到你選的 7-11 門市。不提供取貨付款。</span>
+                </div>
+                <div className="rounded-2xl border-2 border-penguin-peach bg-white p-4">
+                  {store ? (
+                    <>
+                      <span className="block text-sm font-black text-penguin-gray">7-ELEVEN｜{store.storeName}（{store.storeId}）</span>
+                      <span className="mt-1 block text-xs font-bold text-gray-500">{store.storeAddress}</span>
+                      <button
+                        type="button"
+                        onClick={handleChangeStore}
+                        className="mt-3 inline-flex h-9 items-center rounded-full border-2 border-penguin-pink px-4 text-xs font-black text-penguin-pink-dark transition hover:bg-penguin-pink-light"
+                      >
+                        更換門市
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="block text-sm font-black text-gray-400">尚未選擇 7-11 門市</span>
+                      <button
+                        type="button"
+                        disabled={!storeChecked || !stockCartHash}
+                        onClick={handleSelectStore}
+                        className="mt-3 inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white transition hover:bg-penguin-pink disabled:cursor-wait disabled:bg-gray-300"
+                      >
+                        選擇門市（開啟地圖）
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+              <FieldError message={errors.store} />
+              <p className="text-xs font-bold leading-5 text-gray-400">
+                包裹到店後，超商會以簡訊或 App 通知取貨，取貨期限以超商通知為準。逾期未取，包裹會退回。
+              </p>
+            </FormSection>
+          ) : (
+            <FormSection title="配送方式">
+              <div className="grid gap-3 sm:grid-cols-2">
+                {[
+                  { value: "convenience_store", label: "7-11 超商取貨", note: "門市選擇功能尚未啟用" },
+                  {
+                    value: "meetup",
+                    label: "面交",
+                    note: meetupAvailable ? "請先透過 LINE 確認面交時間與地點" : "現貨商品不提供面交。",
+                    disabled: !meetupAvailable,
+                  },
+                ].map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    disabled={option.disabled}
+                    onClick={() => selectShippingMethod(option.value as ShippingMethod)}
+                    className={`rounded-2xl border-2 p-4 text-left transition ${
+                      form.shippingMethod === option.value
+                        ? "border-penguin-pink-dark bg-penguin-pink-light"
+                        : option.disabled
+                          ? "cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400 opacity-70"
+                          : "border-penguin-peach bg-white hover:border-penguin-pink"
+                    }`}
+                  >
+                    <span className={`block text-sm font-black ${option.disabled ? "text-gray-400" : "text-penguin-gray"}`}>{option.label}</span>
+                    <span className={`mt-1 block text-xs font-bold ${option.disabled ? "text-gray-400" : "text-gray-500"}`}>{option.note}</span>
+                  </button>
+                ))}
+              </div>
+              <FieldError message={errors.shippingMethod} />
+
+              {form.shippingMethod === "convenience_store" ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold leading-6 text-amber-700">
+                  門市選擇功能尚未啟用。下一階段串接物流前，不會建立正式超商取貨訂單。
+                </div>
+              ) : null}
+
+              {form.shippingMethod === "meetup" ? (
+                <div className="space-y-3 rounded-2xl border border-penguin-pink/40 bg-penguin-pink-light/60 p-4 text-sm font-bold leading-6 text-penguin-gray">
+                  <p>面交不會自動預約地點或時間，請先透過 LINE 與小企鵝確認後再送出訂單。</p>
+                  <label className="inline-flex cursor-pointer items-start gap-2 text-sm font-black text-penguin-gray">
+                    <input
+                      type="checkbox"
+                      checked={form.meetupConfirmed}
+                      onChange={(event) => update("meetupConfirmed", event.target.checked)}
+                      className="mt-1 h-4 w-4 shrink-0 accent-penguin-pink-dark"
+                    />
+                    我已經透過 LINE 確認面交方式
+                  </label>
+                  <FieldError message={errors.meetupConfirmed} />
+                </div>
+              ) : null}
+            </FormSection>
+          )}
+
+          <Separator />
+
+          {isStockCart ? (
+            <FormSection title="付款方式">
+              <div className="grid gap-3 sm:grid-cols-2">
+                {[
+                  { value: "credit_card" as PaymentMethod, label: "信用卡", note: "Visa、MasterCard、JCB。不加收刷卡手續費。" },
+                  { value: "atm" as PaymentMethod, label: "ATM 轉帳", note: "送出訂單後取得專屬轉帳帳號。" },
+                ].map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    onClick={() => selectPaymentMethod(option.value)}
+                    className={`rounded-2xl border-2 p-4 text-left transition ${
+                      form.paymentMethod === option.value
+                        ? "border-penguin-pink-dark bg-penguin-pink-light"
                         : "border-penguin-peach bg-white hover:border-penguin-pink"
-                  }`}
-                >
-                  <span className={`block text-sm font-black ${option.disabled ? "text-gray-400" : "text-penguin-gray"}`}>{option.label}</span>
-                  <span className={`mt-1 block text-xs font-bold ${option.disabled ? "text-gray-400" : "text-gray-500"}`}>{option.note}</span>
-                </button>
-              ))}
-            </div>
-            <FieldError message={errors.shippingMethod} />
-
-            {form.shippingMethod === "convenience_store" ? (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold leading-6 text-amber-700">
-                門市選擇功能尚未啟用。下一階段串接物流前，不會建立正式超商取貨訂單。
+                    }`}
+                  >
+                    <span className="block text-sm font-black text-penguin-gray">{option.label}</span>
+                    <span className="mt-1 block text-xs font-bold text-gray-500">{option.note}</span>
+                  </button>
+                ))}
               </div>
-            ) : null}
+              <FieldError message={errors.paymentMethod} />
 
-            {form.shippingMethod === "meetup" ? (
-              <div className="space-y-3 rounded-2xl border border-penguin-pink/40 bg-penguin-pink-light/60 p-4 text-sm font-bold leading-6 text-penguin-gray">
-                <p>面交不會自動預約地點或時間，請先透過 LINE 與小企鵝確認後再送出訂單。</p>
-                <label className="inline-flex cursor-pointer items-start gap-2 text-sm font-black text-penguin-gray">
-                  <input
-                    type="checkbox"
-                    checked={form.meetupConfirmed}
-                    onChange={(event) => update("meetupConfirmed", event.target.checked)}
-                    className="mt-1 h-4 w-4 shrink-0 accent-penguin-pink-dark"
-                  />
-                  我已經透過 LINE 確認面交方式
-                </label>
-                <FieldError message={errors.meetupConfirmed} />
+              {form.paymentMethod === "credit_card" ? (
+                <div className="rounded-2xl border border-penguin-pink/40 bg-penguin-pink-light/60 p-4 text-sm font-bold leading-6 text-penguin-gray">
+                  按「前往付款」後會進入綠界科技的付款頁，在那裡輸入卡號。本站不會儲存你的信用卡資料。
+                </div>
+              ) : null}
+              {form.paymentMethod === "atm" ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold leading-6 text-amber-700">
+                  請在 2 天內完成轉帳。逾期未付款，訂單會自動取消，商品庫存也會釋出。逾期未付款累計 3 次，將無法再下單。
+                </div>
+              ) : null}
+            </FormSection>
+          ) : (
+            <FormSection title="付款方式">
+              <div className="rounded-2xl border border-penguin-peach bg-penguin-cream/70 p-4 text-sm font-bold leading-6 text-gray-600">
+                測試階段，尚未啟用付款。信用卡與 LINE Pay 將於正式上線前串接。
               </div>
-            ) : null}
-          </FormSection>
-
-          <Separator />
-
-          <FormSection title="付款方式">
-            <div className="rounded-2xl border border-penguin-peach bg-penguin-cream/70 p-4 text-sm font-bold leading-6 text-gray-600">
-              測試階段，尚未啟用付款。信用卡與 LINE Pay 將於正式上線前串接。
-            </div>
-          </FormSection>
+            </FormSection>
+          )}
 
           <Separator />
 
@@ -370,6 +577,32 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
               placeholder="有需要提醒小企鵝的事情可以寫在這裡"
             />
           </FormSection>
+
+          {isStockCart ? (
+            <>
+              <Separator />
+              <FormSection title="購物須知">
+                <div className="space-y-2 rounded-2xl border border-penguin-peach bg-penguin-cream/70 p-4 text-sm font-bold leading-6 text-gray-600">
+                  <p>付款完成後約 3 個工作天內出貨。</p>
+                  <p>商品如有瑕疵或寄錯，由本店負責處理。</p>
+                  <p>依法享有七天鑑賞期，退貨運費由買家負擔。</p>
+                  <p>超商取貨逾期未取，包裹退回後會全額退款，約 2～3 週入帳。</p>
+                  <p>ATM 轉帳逾期未付款，訂單會自動取消。</p>
+                  <p>逾期未付款或逾期未取貨，各累計 3 次者，本店得停止其購物。</p>
+                </div>
+                <label className="inline-flex cursor-pointer items-start gap-2 text-sm font-black text-penguin-gray">
+                  <input
+                    type="checkbox"
+                    checked={form.shoppingNoticeAgreed}
+                    onChange={(event) => update("shoppingNoticeAgreed", event.target.checked)}
+                    className="mt-1 h-4 w-4 shrink-0 accent-penguin-pink-dark"
+                  />
+                  我已閱讀並同意以上購物須知。
+                </label>
+                <FieldError message={errors.shoppingNotice} />
+              </FormSection>
+            </>
+          ) : null}
         </section>
 
         <aside className="lg:sticky lg:top-28 lg:self-start">
@@ -423,7 +656,11 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
               disabled={submitting || hasMixedCart}
               className="mt-5 h-12 w-full rounded-full bg-penguin-pink-dark px-5 text-sm font-black text-white shadow-md transition hover:bg-penguin-pink disabled:cursor-wait disabled:bg-gray-300"
             >
-              {submitting ? "建立訂單中..." : "送出訂單"}
+              {submitting
+                ? "建立訂單中..."
+                : isStockCart
+                  ? form.paymentMethod === "atm" ? "送出訂單並取得轉帳帳號" : "前往付款"
+                  : "送出訂單"}
             </button>
             <Link
               href="/cart"
@@ -434,6 +671,11 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
             {errors.cart ? <FieldError message={errors.cart} /> : null}
             {submitError ? (
               <p className="mt-3 rounded-2xl bg-red-50 px-3 py-2 text-xs font-black leading-5 text-red-600">{submitError}</p>
+            ) : isStockCart ? (
+              <p className="mt-3 flex items-start gap-2 text-xs font-bold leading-5 text-gray-400">
+                <AlertCircle className="mt-0.5 shrink-0" size={14} />
+                送出訂單即表示你同意購物須知。付款與金流由綠界科技處理。
+              </p>
             ) : (
               <p className="mt-3 flex items-start gap-2 text-xs font-bold leading-5 text-gray-400">
                 <AlertCircle className="mt-0.5 shrink-0" size={14} />

@@ -74,14 +74,20 @@ export default async function OrderSuccessPage({
     orders?: string;
     checkoutGroupId?: string;
     total?: string;
+    shippingFee?: string;
     paymentStatus?: string;
     shippingStatus?: string;
     shippingMethod?: string;
+    storeName?: string;
+    storeId?: string;
+    storeAddress?: string;
   }>;
 }) {
   const params = await searchParams;
   const total = Math.round(Number(params.total || 0));
+  const shippingFee = Math.round(Number(params.shippingFee || 0));
   const orders = parseOrders(params.orders, params.orderNo || params.orderNos, total);
+  const hasStore = params.shippingMethod === "convenience_store" && params.storeName;
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-14 sm:px-6 lg:px-8">
@@ -125,6 +131,10 @@ export default async function OrderSuccessPage({
             </div>
           ) : null}
           <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
+            <span>運費</span>
+            <span className="font-black text-penguin-gray">{formatPrice(shippingFee)}</span>
+          </div>
+          <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
             <span>總金額</span>
             <span className="font-black text-penguin-pink-dark">{formatPrice(total)}</span>
           </div>
@@ -136,6 +146,15 @@ export default async function OrderSuccessPage({
             <span>配送方式</span>
             <span className="font-black text-penguin-gray">{shippingMethodLabel(params.shippingMethod)}</span>
           </div>
+          {hasStore ? (
+            <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
+              <span>取貨門市</span>
+              <span className="max-w-[220px] text-right font-black text-penguin-gray">
+                7-ELEVEN｜{params.storeName}（{params.storeId}）
+                {params.storeAddress ? <><br />{params.storeAddress}</> : null}
+              </span>
+            </div>
+          ) : null}
           <div className="flex justify-between gap-4 py-2 text-sm font-bold text-gray-500">
             <span>配送狀態</span>
             <span className="font-black text-penguin-gray">{statusLabel(params.shippingStatus)}</span>
