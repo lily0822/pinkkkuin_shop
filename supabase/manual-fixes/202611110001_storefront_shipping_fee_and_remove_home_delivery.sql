@@ -4,8 +4,9 @@
 -- 任何程式自動套用、agent 也不會自己執行。套用前請先確認目前連的是
 -- Staging 專案，不要貼到 Production。
 --
--- 做了兩件事（只動 create_storefront_order 這一個 function，不建立
--- 新表、不改既有表結構，所以不需要額外處理 RLS）：
+-- 做了四件事（只動 create_storefront_order 這一個 function，不建立
+-- 新表、不改既有表結構、不改 security definer/search_path/grants，
+-- 所以不需要額外處理 RLS）：
 --   1) 現貨訂單的運費改由伺服器端重新計算：讀 schedule_settings
 --      type='storefront-shipping' 的 {feeAmount, freeShippingThreshold,
 --      freeShippingEnabled}（後台「運營管理 > 運費設定」頁存的那一筆），
@@ -16,6 +17,13 @@
 --      回覆友善錯誤訊息；既有舊訂單的 home_delivery 資料與各處顯示
 --      （會員訂單、後台訂單、Email、LINE 通知）完全不受影響，這支
 --      function 只管「新建訂單」那一刻的驗證，不會去動任何既有資料列。
+--   3)（階段 1 補修）同一次結帳的購物車如果同時含現貨與預購商品，一律
+--      拒絕，回「現貨與預購請分開結帳。」；下面依類型拆單的迴圈邏輯
+--      保留不動，只是現在實際上不會再進入混合情況。
+--   4)（階段 1 補修）shipping.method 是 'meetup' 時，購物車如果含任何
+--      現貨商品，一律拒絕，回「現貨商品不提供面交。」——面交現在只給
+--      預購用；現貨這階段只能選 7-11 超商取貨，但那個選項仍是「尚未
+--      開放」，所以現貨訂單暫時送不出去，這是使用者已確認的預期行為。
 --
 -- 執行方式：Supabase Dashboard -> SQL Editor，整段貼上執行即可
 -- （create or replace function 可以重複執行，不會報錯）。
@@ -223,6 +231,20 @@ begin
     validated_items := validated_items || jsonb_build_array(validated_item);
   end loop;
 
+  -- 階段 1 補修：現貨與預購不能同一次結帳送出（要回購物車分開選），
+  -- 面交只給預購（現貨不提供面交）。has_stock/has_preorder 在上面那個
+  -- 逐項驗證迴圈裡已經設好，這裡不用重新掃一次 items。
+  if has_stock and has_preorder then
+    raise exception '現貨與預購請分開結帳。' using errcode = 'P0001';
+  end if;
+
+  if shipping->>'method' = 'meetup' and has_stock then
+    raise exception '現貨商品不提供面交。' using errcode = 'P0001';
+  end if;
+
+  -- 上面兩條擋住之後，下面這個「依類型拆單」的迴圈實際上永遠只會有
+  -- 一種類型非空（因為混合購物車已經被擋掉），保留不動是因為拆單
+  -- 邏輯本身沒有問題、之後如果政策改回允許混買也不用重寫這段。
   foreach current_order_type in array array['stock', 'preorder']
   loop
     select coalesce(jsonb_agg(value), '[]'::jsonb)
