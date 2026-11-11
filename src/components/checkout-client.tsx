@@ -583,7 +583,7 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
               <Separator />
               <FormSection title="購物須知">
                 <div className="space-y-2 rounded-2xl border border-penguin-peach bg-penguin-cream/70 p-4 text-sm font-bold leading-6 text-gray-600">
-                  <p>付款完成後約 3 個工作天內出貨。</p>
+                  <p>付款完成後，我們會盡快安排出貨。</p>
                   <p>商品如有瑕疵或寄錯，由本店負責處理。</p>
                   <p>依法享有七天鑑賞期，退貨運費由買家負擔。</p>
                   <p>超商取貨逾期未取，包裹退回後會全額退款，約 2～3 週入帳。</p>
