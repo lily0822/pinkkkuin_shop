@@ -1830,7 +1830,11 @@ First step of a multi-phase plan to make the backend feel more like a standalone
 ### 驗證
 `npx tsc --noEmit`/`npx eslint`/`npm run build` 全部乾淨（詳見下方 Verification log）。已部署到 `pinkkkuin-staging.vercel.app`（程式碼優化 + 函式區域 `hnd1` 都已套用）。`X-Vercel-Id` 回應標頭確認多個端點（首頁/`in_stock`/`preorder`/API）都真的跑在 `hnd1`。登入/登出/會員三個頁面/預購門禁三種狀態（匿名/已登入未綁定/已登入已綁定，未綁定狀態用臨時建立、測完刪除的測試帳號驗證）/後台存檔後前台立即更新（實際改過又復原一次首頁 `<meta name="description">`，存檔後下一個請求立刻看到新內容，不是等 45 秒）/LINE webhook 簽章驗證（無簽章 POST 回 401）都用真實請求對 Staging 測過，行為正常。購物車邏輯完全是前端 localStorage，這輪沒有動任何相關程式碼，不受影響。測試用的 session/後台 cookie、臨時測試帳號、scratch 腳本用完都已清除/刪除，零殘留。
 
-## 金流＋物流整合 階段 1：現貨運費設定 + 伺服器端運費計算 + 移除宅配（含補修 A/B/C/D，已部署 Staging，待使用者驗收）
+## 金流＋物流整合 階段 1+2：運費/移除宅配 + 7-11 超商取貨（已部署 Staging，待使用者驗收）
+
+整體計畫分 6 階段，每階段只部署 Staging、使用者驗收後才進下一階段。
+階段 1（含補修 A/B/C/D）已驗收通過，詳見下方第一段；階段 2（7-11 選店
++ 開放超商取貨給現貨訂單）這輪完成，詳見「階段 2」小節。
 
 整體計畫分 6 階段（運費/移除宅配 → 超商選店 → 綠界付款 → 後台物流單 → 退款/黑名單 → 全流程測試），每階段只部署
 Staging、使用者驗收後才進下一階段。這輪只做階段 1，範圍限定在前台購物網站「現貨」訂單；社群訂單、預購、
@@ -1980,6 +1984,199 @@ LINE 面交流程（面交勾選確認等）完全沒有動其他邏輯，只有
 在 `/api/orders` 被正確擋下。
 
 依使用者指示，階段 1（含這次補修）做完就停在這裡，等使用者套用上面兩支 SQL 並驗收之後才會開始階段 2。
+
+### 階段 2：7-11 選店（綠界電子地圖）+ 開放超商取貨給現貨訂單（this round）
+
+範圍：只做「電子地圖」選店 API（純選門市，不建立物流訂單、不產生物流單號——
+那是階段 4 的事），讓現貨訂單終於可以選 7-11 超商取貨並建單成功；現貨結帳頁
+依使用者這輪的規格整個改版（取貨方式/付款方式/購物須知）。
+
+- **新增** `src/lib/ecpay/logistics-config.ts`：讀
+  `ECPAY_LOGISTICS_MERCHANT_ID`/`HASH_KEY`/`HASH_IV`/`ENV` 四個環境變數名稱
+  （只讀名稱，值由使用者在 Vercel 自己設定，agent 沒有也不會設值）。電子
+  地圖 API 本身請求/回應都沒有 CheckMacValue 欄位，`HASH_KEY`/`HASH_IV`
+  這階段讀出來但沒有用到，保留給階段 4「建立物流訂單」用。
+- **新增** `src/lib/checkout-convenience-store.ts`：7-11 選店結果用簽章
+  httpOnly cookie 保存（HMAC-SHA256，跟 `backend-auth.ts` 的
+  `BACKEND_SESSION_COOKIE` 同一套模式），不是開暫存表——理由：電子地圖本來
+  就是「使用者的瀏覽器」被導去 ECPay 選店、再導回我們網站，整個流程天生
+  就要靠瀏覽器 cookie 搭橋，開表也省不掉這個 cookie；且不用額外清理過期
+  暫存列，cookie 的 `Max-Age` 到就自動失效。`cartHash`（現貨商品
+  id+數量排序後的 sha256）用來偵測「購物車換過了」，換購物車/登出/逾時
+  三種情況都會讓選店結果失效（分別靠：cartHash 比對不符、
+  `/api/auth/logout` 主動清 cookie、cookie 本身的 `Max-Age`）。
+  **檔頭詳細寫了一個風險**：綠界電子地圖的 `ServerReplyURL` 回傳完全沒有
+  `CheckMacValue` 或任何官方簽章可以驗證「這真的是 ECPay 送回來的」，能做
+  的驗證只有比對我們自己發的一次性 nonce（`ExtraData` 原樣回傳）+
+  `LogisticsSubType` 是 `UNIMARTC2C` + `CVSStoreID` 有值，不是密碼學等級
+  的來源驗證——這點需要使用者知道並決定要不要接受。
+- **新增** `src/app/api/checkout/convenience-store/{start,callback,selection}/route.ts`：
+  `start`（使用者按「選擇門市」時打，回一個自動送出表單導去 ECPay 電子
+  地圖的 HTML 頁，同時設 pending cookie）、`callback`（電子地圖的
+  `ServerReplyURL`，驗證上面那幾項後把門市存進簽章 cookie，302 導回
+  `/checkout`）、`selection`（GET 給結帳頁顯示目前選了哪個門市，帶
+  `cartHash` 比對購物車有沒有換過；DELETE 給「更換門市」按鈕用）。
+- **`src/app/api/orders/route.ts`**：移除「超商取貨尚未開放」的擋下；新增
+  `resolveConvenienceStore()`——完全只看伺服器端那個簽章 cookie 取得門市
+  資料，**完全不採用前端送來的任何門市欄位**（前端 UI 本身也沒有門市輸入
+  欄位，不會送這些資料），cookie 不存在/過期/`cartHash` 不符都會擋下並要求
+  重選；`validateMeetupItems()` 擴充成 `validateItemComposition()`，新增
+  convenience_store+預購的對稱擋下（跟補修 A 的「面交+現貨」同一套邏輯，
+  一支函式一次查完商品類型）；新增付款方式（現貨訂單必須是 `credit_card`
+  或 `atm`）、購物須知勾選（現貨訂單必須 `shoppingNoticeAgreed=true`）、
+  收件人姓名/手機綠界規則三項伺服器端驗證。
+- **`src/app/api/auth/logout/route.ts`**：登出同時清掉 pending／selected
+  兩個選店 cookie，避免共用裝置下一個人接著用到舊門市。
+- **`src/components/checkout-client.tsx`**：依購物車種類分兩條完全獨立的
+  路徑——現貨購物車走新改版（聯絡資料→收件資料→取貨方式→付款方式→備註→
+  購物須知，欄位順序照使用者規格）；取貨方式區塊顯示「尚未選擇/已選擇」
+  門市＋選店/更換門市按鈕；付款方式是信用卡/ATM 兩個選項卡＋對應說明文字
+  （這階段兩者都只先建待付款訂單，不會真的跳去付款，使用者已確認是預期
+  行為）；購物須知必勾選才能送出；頁面最上方加了「此訂單無法成立」提示的
+  UI 佔位（`blockedMessage`，這階段永遠是空字串，不會觸發，純粹是規格要求
+  先留位置）。**預購購物車完全沒有改動**，維持階段 1 補修 A/B 之後的原樣
+  （只有面交，配送方式/付款方式區塊的 JSX 逐行比對過跟改版前一致）。
+- **`src/lib/checkout.ts`**：新增 `validateEcpayReceiverName`/
+  `validateEcpayReceiverPhone`（綠界 C2C 物流收件人姓名/手機規則，姓名
+  4~10 字元、中文 2~5/英文 4~10、不可含數字/空白/特殊符號，手機 09 開頭
+  10 碼——跟原本 `isTaiwanMobile` 規則剛好一樣）、`computeStockCartHashClient`
+  （瀏覽器端用 Web Crypto 算現貨購物車 hash，演算法跟伺服器端
+  `computeStockCartHash` 完全一致）、`PaymentMethod` 新增
+  `credit_card`/`atm`、`CheckoutForm` 新增 `shoppingNoticeAgreed`。
+- **`src/app/(site)/order-success/page.tsx`**：新增運費與取貨門市顯示
+  （`storeName`/`storeId`/`storeAddress` 由結帳頁送出成功後透過網址參數
+  帶過去，不是重新查資料庫）；付款狀態文字一律顯示實際狀態（`pending`→
+  「待付款」），沒有任何地方會顯示「已付款」除非 `paymentStatus` 真的是
+  `paid`（這階段建立的訂單一律是 `pending`，不會誤導使用者）。
+
+**SQL 檔案現況（⚠️ 還沒套用到 Staging Supabase，需要使用者手動貼）**：
+`supabase/manual-fixes/202611110001_storefront_shipping_fee_and_remove_home_delivery.sql`
+這支檔案是**累積版**——階段1、階段1補修A/B、這次階段2的改動全部疊在同一支
+檔案裡，不是三份要分開貼的檔案。不管之前有沒有貼過舊版，現在只需要把這支
+檔案的「完整內容」整段貼到 Staging 的 SQL Editor 執行一次（`create or
+replace function` 會整個覆蓋掉舊版本），就會是涵蓋全部規則的最新狀態。
+這次新增的部分：移除「超商取貨尚未開放」的整段拒絕；新增
+convenience_store+預購的對稱擋下；grants 補上 `service_role` 可執行
+（`anon`/`authenticated` 可執行、`public` 不可執行維持不變——這跟另一條
+並行工作 `202611110003_lock_down_function_grants.sql` 訂的最終狀態是同一個
+結果，兩支檔案不管哪個先貼、貼幾次都不會互相打架，收斂到的 grants 一樣）。
+
+**環境變數（只列名稱，不涉及值，需要使用者自己在 Vercel 設定）**：
+`ECPAY_LOGISTICS_MERCHANT_ID`、`ECPAY_LOGISTICS_HASH_KEY`、
+`ECPAY_LOGISTICS_HASH_IV`、`ECPAY_LOGISTICS_ENV`（Staging 填 `staging`）。
+目前 Staging 還沒設定這幾個變數，`/api/checkout/convenience-store/start`
+會回「超商選店功能尚未設定完成」（已驗證這個優雅降級行為正常，不會讓
+結帳頁整頁掛掉）。設定後，根據官方文件「測試環境(stage)為固定門市，不會
+跳出電子地圖」，流程會自動回傳一個固定的測試門市，不需要真的有人去點
+地圖畫面，Staging 上就能測完整個選店到建單的流程。
+
+**物流金鑰是否與金流共用**：查無明確、現行的官方文件直接說兩者一定共用
+或一定分開；舊的第三方資料（約7年前）顯示測試環境的範例特店用同一組
+HashKey/HashIV 服務信用卡/ATM/物流，但那不是官方文件、也是舊資料。另一個
+並行進行的 ECPay 研究任務（`docs/ecpay-integration-notes.md`，純文件調查，
+沒有碰程式碼）針對同一個問題獨立得出一致的結論：「文件未明確，需向綠界
+客服確認」。這點會影響階段3/4要不要讓 `ECPAY_LOGISTICS_*` 跟階段3的
+`ECPAY_*`（金流）環境變數合併，目前先假設兩者可能不同、各自一組，上線前
+請使用者跟綠界客服或商家後台核對一次。
+
+**綠界C2C物流收件人姓名/手機驗證規則（查到的具體內容）**：姓名規則來自
+綠界「建立物流訂單」/「開啟物流選擇頁」API 文件：4~10 字元，純英文(半形)
+需 4~10 個字、含中文/全形字元需 2~5 個字，不可包含數字、特殊符號或空白。
+手機規則：只允許數字、10 碼、必須以 09 開頭（跟原本結帳頁就有的手機格式
+規則一樣，沒有變嚴）。**查不到的部分，明確列出需要使用者確認**：(1)
+「4~10字」是以字元數還是 byte 數計算，官方文件沒有寫清楚；(2) 完整的禁用
+特殊符號清單，官方文件部分版本只用圖片列出、沒有文字版可引用，目前
+`validateEcpayReceiverName` 用的是常見半形符號的保守猜測（`ECPAY_NAME_
+FORBIDDEN_SYMBOLS` 這個正規表示式），不是對照官方完整清單；(3) 另一個並行
+的 ECPay 研究任務還額外發現「`ReceiverName` 請求欄位標示 String(10)，但
+同一頁的回應欄位卻標示 String(60)」這個文件內部長度不一致的地方，這點
+也需要使用者之後確認。
+
+**選店結果保存機制：為什麼選簽章 cookie 不是伺服器端暫存表**：見上面
+`checkout-convenience-store.ts` 那一條的說明——核心理由是電子地圖流程本來
+就需要瀏覽器 cookie 搭橋（ECPay 選完店是導回使用者瀏覽器、不是伺服器對
+伺服器呼叫我們），開一張暫存表並不會省掉這個 cookie，只是多一個要清理
+過期列的地方；用跟後台 session 同一套簽章 cookie 機制風險可控、不是新發明
+的做法。
+
+**付款完成後出貨天數：選的是「先用佔位文字」**：購物須知寫的是固定文字
+「付款完成後約 3 個工作天內出貨」，沒有做成後台可設定。理由：這輪範圍已經
+很大（結帳頁整個改版+選店流程+伺服器驗證+SQL），後台可設定需要再新增一個
+類似「運費設定」的設定頁與讀寫路由，會讓這輪範圍再擴大一截；3 這個數字先
+當佔位，之後如果使用者想要後台可設定，可以沿用運費設定頁已經建立的
+`schedule_settings` type-as-key 模式直接加一個新 type，不需要另外設計
+資料儲存方式。
+
+**待付款訂單佔用庫存的清理方式**：這階段建立的現貨訂單狀態固定是
+`pending`（付款待處理），`payment_method` 欄位記錄 `credit_card`/`atm`；
+`create_storefront_order` 建單時就會扣減對應的 `stock_quantity`/
+`preorder_quota`（沿用既有「下單即扣庫存」的行為，逾期釋放是階段3才做的
+邏輯，這階段還沒有任何自動釋放機制）。如果 Staging 測試後想清掉某筆
+待付款訂單並歸還庫存，目前沒有現成的「取消訂單歸還庫存」API，需要手動：
+(1) 用 Supabase Dashboard 把該筆 `orders.status`/`payment_status` 改成
+`cancelled`/`failed`（如果需要用狀態值標記，不影響庫存本身）；(2) 另外
+手動把對應 `products`/`product_variants` 的 `stock_quantity` 加回扣掉的
+數量（SQL 範例：
+`update products set stock_quantity = stock_quantity + N where id = '...'`，
+`N` 是該筆訂單扣掉的數量）；(3) 視情況刪除 `order_items`/`orders` 這兩筆
+（照這輪沿用的做法，刪除前用 `order_no`/`customer_name`/`phone`/`email`
+四個條件一起鎖定，避免刪錯）。目前 `orders`/`order_items` 沒有授予
+`service_role` DELETE 權限（跟階段1報告記錄過的限制一樣），需要用
+Supabase Dashboard 的 table editor 手動刪，或等並行的權限收斂工作補上
+刪除授權。
+
+**驗收測試對照（Staging，用 TEST 資料；沒辦法驗證的項目明確標註，不是
+假裝測過）**：
+1. ~~運費 60/門檻1000 數字判斷（999→60、1000→0）~~ **這階段仍無法用真正
+   持久化的訂單驗證**：雖然 convenience_store 已經開放，但 Staging 還沒
+   設定 `ECPAY_LOGISTICS_MERCHANT_ID`，`/api/checkout/convenience-store/
+   start` 會直接回 503，走不完整個選店流程，所以還是拿不到一個真正通過
+   `resolveConvenienceStore()` 的訂單。等使用者設定好這四個環境變數
+   （Staging 填測試環境的值）並套用 SQL 之後，才能真正測到這一條。
+2. ~~關閉免運開關：任何金額都收 60~~ 同上，原因一樣。
+3. 已驗證：`/api/checkout/convenience-store/selection`（沒有 cookie 時
+   回 `{store:null}`）、`/api/checkout/convenience-store/start`
+   （環境變數沒設定時優雅降級回 503，不會讓結帳頁掛掉）。
+4. 已驗證：竄改測試——convenience_store 訂單在沒有選店 cookie 時，不管
+   前端送了什麼，一律被 `resolveConvenienceStore()` 擋下回「請重新選擇
+   7-11 門市。」；前端本身也完全沒有門市輸入欄位可以竄改。
+5. 已驗證：現貨+面交（回「現貨商品不提供面交。」）、現貨+預購混合
+   （回「現貨與預購請分開結帳。」）、宅配（回「宅配目前暫不提供，請選擇
+   其他配送方式。」）三條舊規則都還擋著，用真實商品 id 重新測過一次，
+   沒有因為這輪的改動被破壞；另外新增驗證：convenience_store+預購
+   （回「預購商品不提供 7-11 超商取貨。」）、convenience_store 缺付款
+   方式（回「請選擇付款方式。」）、convenience_store 未勾購物須知
+   （回「請先閱讀並勾選同意購物須知。」），全部用真實商品 id 測過，
+   過程沒有產生任何新訂單（都在送進資料庫前被擋下）。
+6. 預購購物車的結帳流程：**沒有重新建一筆新訂單去測**（避免再產生不必要
+   的 TEST 資料），改用程式碼比對確認 JSX 逐行跟改版前一致，邏輯本身
+   延續階段1補修已經驗證過的行為。
+7. 未勾選購物須知不能送出：**已驗證**（見上方第5點，伺服器端也擋，不是
+   只有前端 UI 擋）。
+8. 手機版面：**沒有瀏覽器，純 CSS 推導**。新增的區塊（取貨方式卡片、
+   付款方式卡片、購物須知區塊）都用跟既有區塊一樣的
+   `grid gap-3 sm:grid-cols-2`／`space-y-*` 響應式寫法，沒有新增任何
+   固定寬度；門市資訊文字較長時用 `break-words`/一般文字排版（沒有特別
+   截斷），理論上不會爆版，但沒有實機截圖確認。
+9. `npm run build` 通過：**已驗證**（全部改動完成後重新跑過，乾淨通過）。
+
+**這輪沒有產生任何新的持久化 TEST 訂單**（所有測試請求都在
+`validatePayload`/`validateItemComposition`/`resolveConvenienceStore` 任一
+關卡被擋下，沒有一筆走到 `supabase.rpc('create_storefront_order', ...)`），
+所以沒有新的 order_no 需要清理；階段1報告記錄的 `PKS2026111100001` 清理SQL
+仍然有效、還沒被使用者套用。
+
+**commit**（主專案；這輪完全沒有碰 `.backend-product-publish` 子模組）：
+`a603a7f`（7-11選店伺服器端基礎設施：logistics-config/checkout-
+convenience-store/三支API路由/orders路由改動/logout）、`39c4d77`
+（現貨結帳頁改版）、`06a3d3e`（SQL累積版新增階段2改動）。
+
+**Staging 網址**：`https://pinkkkuin-staging.vercel.app`（對應
+`pinkkkuin-shop-pflbimwfd-lilys-projects-2a8e834c.vercel.app`），`/`、
+`/checkout`、`/cart` 皆 200。
+
+依使用者指示，階段 2 做完就停在這裡，等使用者設定 ECPay 物流環境變數、
+套用累積版 SQL 並驗收之後才會開始階段 3。
 
 ## Supabase 函式權限盤點 + `delete_community_order` 補建（有保護版）（2026-11-11，已部署 Staging，待使用者套用 SQL 並驗收）
 
