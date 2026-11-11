@@ -171,6 +171,14 @@ See `docs/risk-review.md` for the full list. Highest-priority risks:
   column.
 - Do not let product tag type preservation regress: an existing `ip` category
   must not be overwritten back to `category` by product saves or imports.
+- Supabase Security Advisor flagged 35 `SECURITY DEFINER` functions in
+  `public` schema as executable by `anon`/`authenticated` (migrations only
+  revoked from `public`, not from these two roles, which Supabase grants by
+  default on function creation). Locked down on 2026-11-11 via
+  `supabase/manual-fixes/202611110003_lock_down_function_grants.sql`
+  (pending the user applying it to Staging/Production and verifying). See
+  that file and rule 12 under Development Workflow before adding new
+  functions.
 
 ## Development Workflow
 
@@ -187,6 +195,17 @@ See `docs/risk-review.md` for the full list. Highest-priority risks:
 9. Run `npm run build` after frontend changes.
 10. Run backend HTML/inline JS syntax checks after admin changes.
 11. Use explicit `git add <files>`; do not blindly stage everything.
+12. Any new `public` schema SQL function must explicitly
+    `revoke execute on function ... from public, anon, authenticated;`
+    before granting execute to only the roles that actually need it
+    (usually `service_role`, sometimes `authenticated` for member-scoped
+    RPCs that self-check `auth.uid()`). Supabase grants newly created
+    functions execute rights to `anon` and `authenticated` by default in
+    addition to `public` — revoking only `from public` does not revoke
+    those two roles. This is the exact gap that let 35 `SECURITY DEFINER`
+    functions stay callable by `anon`/`authenticated` until the
+    2026-11-11 cleanup (see `supabase/manual-fixes/
+    202611110003_lock_down_function_grants.sql`); do not repeat it.
 
 ## Module Documentation
 
