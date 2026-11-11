@@ -1,29 +1,46 @@
--- 金流＋物流整合 階段 1
+-- 金流＋物流整合 階段 1 + 階段 1 補修 + 階段 2
 --
--- 這支檔案只是「要手動貼到 Supabase SQL Editor 執行」的檔案，不會被
--- 任何程式自動套用、agent 也不會自己執行。套用前請先確認目前連的是
--- Staging 專案，不要貼到 Production。
+-- ⚠️ 這份檔案是「累積版」：階段1、階段1補修(A/B)、階段2(C) 的改動全部
+-- 疊在同一支檔案裡，不是三份分開要貼的檔案。不管你之前有沒有貼過舊版，
+-- 現在都只需要把這支檔案「完整內容」整段貼到 Staging Supabase 的 SQL
+-- Editor 執行一次（create or replace function 會整個覆蓋掉舊版本，
+-- 不是疊加），就會是最新、涵蓋全部規則的狀態。這支檔案只是「要手動貼
+-- 執行」的檔案，不會被任何程式自動套用、agent 也不會自己執行。套用前
+-- 請先確認目前連的是 Staging 專案，不要貼到 Production。
 --
--- 做了四件事（只動 create_storefront_order 這一個 function，不建立
--- 新表、不改既有表結構、不改 security definer/search_path/grants，
--- 所以不需要額外處理 RLS）：
---   1) 現貨訂單的運費改由伺服器端重新計算：讀 schedule_settings
+-- 這支 function 做了以下幾件事（只動 create_storefront_order 這一個
+-- function 跟它的 grants，不建立新表、不改既有表結構，所以不需要額外
+-- 處理 RLS）：
+--   1)（階段1）現貨訂單的運費改由伺服器端重新計算：讀 schedule_settings
 --      type='storefront-shipping' 的 {feeAmount, freeShippingThreshold,
 --      freeShippingEnabled}（後台「運營管理 > 運費設定」頁存的那一筆），
 --      依「現貨那一張單的商品小計」判斷要不要免運。讀不到或格式不對時
 --      退回預設值（運費 60、不免運）並記一筆 warning log，不會讓結帳
 --      失敗。預購訂單的運費維持現狀，固定是 0，不受這筆設定影響。
---   2) 新訂單如果 shipping.method 是 'home_delivery'，一律擋下來、
---      回覆友善錯誤訊息；既有舊訂單的 home_delivery 資料與各處顯示
---      （會員訂單、後台訂單、Email、LINE 通知）完全不受影響，這支
+--   2)（階段1）新訂單如果 shipping.method 是 'home_delivery'，一律擋
+--      下來、回覆友善錯誤訊息；既有舊訂單的 home_delivery 資料與各處
+--      顯示（會員訂單、後台訂單、Email、LINE 通知）完全不受影響，這支
 --      function 只管「新建訂單」那一刻的驗證，不會去動任何既有資料列。
---   3)（階段 1 補修）同一次結帳的購物車如果同時含現貨與預購商品，一律
+--   3)（階段1補修A）shipping.method 是 'meetup' 時，購物車如果含任何
+--      現貨商品，一律拒絕，回「現貨商品不提供面交。」——面交只給預購用。
+--   4)（階段1補修B）同一次結帳的購物車如果同時含現貨與預購商品，一律
 --      拒絕，回「現貨與預購請分開結帳。」；下面依類型拆單的迴圈邏輯
 --      保留不動，只是現在實際上不會再進入混合情況。
---   4)（階段 1 補修）shipping.method 是 'meetup' 時，購物車如果含任何
---      現貨商品，一律拒絕，回「現貨商品不提供面交。」——面交現在只給
---      預購用；現貨這階段只能選 7-11 超商取貨，但那個選項仍是「尚未
---      開放」，所以現貨訂單暫時送不出去，這是使用者已確認的預期行為。
+--   5)（階段2）移除「超商取貨尚未開放」的整段拒絕，7-11 超商取貨現在
+--      開放給現貨訂單；shipping.method 是 'convenience_store' 時，
+--      購物車如果含任何預購商品，一律拒絕，回「預購商品不提供 7-11
+--      超商取貨。」（跟第3點對稱的同一條規則）。門市代碼/名稱/地址由
+--      Next.js 端的簽章 cookie 解出來後寫進
+--      shipping->>'convenienceStoreId'/'convenienceStoreName'/
+--      'convenienceStoreAddress'，這支 function 只負責原樣存進
+--      orders 表，不在這裡重新驗證門市資料格式（前端完全不會把門市
+--      資料塞進送到這裡的 payload，所以也沒有「要不要信任前端」的
+--      問題——見 src/app/api/orders/route.ts 的 resolveConvenienceStore()）。
+--   6)（階段2）grants 補上 service_role 可執行（見檔尾），anon/
+--      authenticated 可執行、public 不可執行維持不變——這跟另一條並行
+--      工作 202611110003_lock_down_function_grants.sql 訂的狀態是同一個
+--      最終結果，兩支檔案不管哪個先貼、貼幾次，收斂到的 grants 都一樣，
+--      不會互相打架。
 --
 -- 執行方式：Supabase Dashboard -> SQL Editor，整段貼上執行即可
 -- （create or replace function 可以重複執行，不會報錯）。
@@ -94,9 +111,11 @@ begin
     raise exception '請選擇配送方式。' using errcode = 'P0001';
   end if;
 
-  if shipping->>'method' = 'convenience_store' then
-    raise exception '超商取貨尚未開放，請選擇其他配送方式。' using errcode = 'P0001';
-  end if;
+  -- 階段2：超商取貨（7-11）開放給現貨訂單，不再整段拒絕；門市資料
+  -- 是否齊備交給下面的 has_preorder 判斷跟應用層（/api/orders）負責
+  -- （門市代碼/名稱/地址由 Next.js 的簽章 cookie 解出來後寫進
+  -- shipping->>'convenienceStoreId' 等欄位，這支 function 只負責把
+  -- 它們原樣存進 orders 表，不在這裡重新驗證格式）。
 
   -- 階段 1：宅配永久關閉，新訂單一律拒絕；既有舊訂單資料與各處顯示不受影響。
   if shipping->>'method' = 'home_delivery' then
@@ -242,7 +261,13 @@ begin
     raise exception '現貨商品不提供面交。' using errcode = 'P0001';
   end if;
 
-  -- 上面兩條擋住之後，下面這個「依類型拆單」的迴圈實際上永遠只會有
+  -- 階段2補修：7-11 超商取貨對稱地只給現貨，預購不提供（跟上面
+  -- 「面交只給預購」是同一條規則的另一邊）。
+  if shipping->>'method' = 'convenience_store' and has_preorder then
+    raise exception '預購商品不提供 7-11 超商取貨。' using errcode = 'P0001';
+  end if;
+
+  -- 上面三條擋住之後，下面這個「依類型拆單」的迴圈實際上永遠只會有
   -- 一種類型非空（因為混合購物車已經被擋掉），保留不動是因為拆單
   -- 邏輯本身沒有問題、之後如果政策改回允許混買也不用重寫這段。
   foreach current_order_type in array array['stock', 'preorder']
@@ -417,3 +442,4 @@ $$;
 revoke all on function create_storefront_order(jsonb) from public;
 grant execute on function create_storefront_order(jsonb) to anon;
 grant execute on function create_storefront_order(jsonb) to authenticated;
+grant execute on function create_storefront_order(jsonb) to service_role;
