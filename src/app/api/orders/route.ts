@@ -4,6 +4,12 @@ import { sendOrderCreatedLineNotification } from "@/lib/line/admin-notifications
 import { sendMemberLineOrderNotification } from "@/lib/line/member-notifications";
 import { isMemberDisabled } from "@/lib/member/status";
 import { appendSupabaseCookies, createSupabaseRouteClient } from "@/lib/supabase/route";
+import { validateEcpayReceiverName, validateEcpayReceiverPhone } from "@/lib/checkout";
+import {
+  computeStockCartHash,
+  readSelectedStoreCookie,
+  verifySelectedStoreToken,
+} from "@/lib/checkout-convenience-store";
 
 type CheckoutItemInput = {
   productId?: unknown;
@@ -31,6 +37,7 @@ type CheckoutPayload = {
   payment?: {
     method?: unknown;
   };
+  shoppingNoticeAgreed?: unknown;
   items?: CheckoutItemInput[];
   note?: unknown;
 };
@@ -99,6 +106,7 @@ function normalizePayload(input: CheckoutPayload) {
     payment: {
       method: text(input.payment?.method) || "pending",
     },
+    shoppingNoticeAgreed: normalizeBoolean(input.shoppingNoticeAgreed),
     note: text(input.note),
     items: Array.isArray(input.items)
       ? input.items.map((item) => ({
@@ -126,9 +134,18 @@ function validatePayload(payload: ReturnType<typeof normalizePayload>) {
   if (!payload.recipient.name) return "請填寫收件人姓名。";
   if (!isTaiwanMobile(payload.recipient.phone)) return "請填寫收件人 09 開頭的 10 位手機號碼。";
   if (!payload.shipping.method) return "請選擇配送方式。";
-  if (payload.shipping.method === "convenience_store") return "超商取貨尚未開放，請選擇其他配送方式。";
   if (payload.shipping.method === "home_delivery") return "宅配目前暫不提供，請選擇其他配送方式。";
   if (payload.shipping.method === "meetup" && !payload.shipping.meetupConfirmed) return "請先確認 LINE 面交。";
+
+  if (payload.shipping.method === "convenience_store") {
+    const nameError = validateEcpayReceiverName(payload.recipient.name);
+    if (nameError) return nameError;
+    const phoneError = validateEcpayReceiverPhone(payload.recipient.phone);
+    if (phoneError) return phoneError;
+    if (payload.payment.method !== "credit_card" && payload.payment.method !== "atm") return "請選擇付款方式。";
+    if (!payload.shoppingNoticeAgreed) return "請先閱讀並勾選同意購物須知。";
+  }
+
   return "";
 }
 
@@ -180,9 +197,10 @@ async function fetchProductTypes(supabaseUrl: string, supabaseKey: string, produ
   return rows;
 }
 
-// 面交只給預購（現貨不提供面交）；現貨跟預購不能同一次結帳送出。
-// 這兩條都要看購物車裡每個商品的實際 product_type，所以合併成一支，
-// 只查一次商品類型。
+// 面交只給預購（現貨不提供面交）；7-11 超商取貨只給現貨（預購不提供
+// 超商取貨，對稱同一條規則）；現貨跟預購不能同一次結帳送出。這些都要
+// 看購物車裡每個商品的實際 product_type，所以合併成一支，只查一次
+// 商品類型。
 async function validateItemComposition(payload: ReturnType<typeof normalizePayload>, supabaseUrl: string, supabaseKey: string) {
   const productRows = await fetchProductTypes(supabaseUrl, supabaseKey, payload.items.map((item) => item.productId));
   const typeById = new Map<string, ProductTypeRow["product_type"]>();
@@ -198,7 +216,30 @@ async function validateItemComposition(payload: ReturnType<typeof normalizePaylo
   const hasPreorder = payload.items.some((item) => typeById.get(item.productId) === "preorder");
   if (hasStock && hasPreorder) return "現貨與預購請分開結帳。";
   if (payload.shipping.method === "meetup" && hasStock) return "現貨商品不提供面交。";
+  if (payload.shipping.method === "convenience_store" && hasPreorder) return "預購商品不提供 7-11 超商取貨。";
   return "";
+}
+
+// 7-11 門市選擇結果只看伺服器端這個簽章 cookie（見
+// checkout-convenience-store.ts），完全不採用前端送來的任何門市欄位——
+// 就算有人竄改前端送出的門市資料，這裡也不會讀取那些欄位。cartHash
+// 要跟這次請求裡的現貨商品一致，購物車換過（或 cookie 過期/被清掉）
+// 都會被這裡擋下，要求使用者重新選店。
+type ResolveConvenienceStoreResult =
+  | { ok: true; error?: undefined; store: { storeId: string; storeName: string; storeAddress: string } }
+  | { ok: false; error: string; store?: undefined };
+
+function resolveConvenienceStore(
+  request: NextRequest,
+  payload: ReturnType<typeof normalizePayload>,
+): ResolveConvenienceStoreResult {
+  const selected = verifySelectedStoreToken(readSelectedStoreCookie(request));
+  if (!selected) return { ok: false, error: "請重新選擇 7-11 門市。" };
+
+  const cartHash = computeStockCartHash(payload.items.map((item) => ({ productId: item.productId, quantity: item.quantity })));
+  if (selected.cartHash !== cartHash) return { ok: false, error: "購物車內容已變更，請重新選擇 7-11 門市。" };
+
+  return { ok: true, store: { storeId: selected.storeId, storeName: selected.storeName, storeAddress: selected.storeAddress } };
 }
 
 export async function POST(request: NextRequest) {
@@ -223,6 +264,17 @@ export async function POST(request: NextRequest) {
     if (compositionError) return jsonError(compositionError);
   } catch (error) {
     return jsonError(error instanceof Error ? error.message : "商品資料驗證失敗，請稍後再試。", 500);
+  }
+
+  if (payload.shipping.method === "convenience_store") {
+    const resolved = resolveConvenienceStore(request, payload);
+    if (!resolved.ok) return jsonError(resolved.error);
+    Object.assign(payload.shipping, {
+      convenienceStoreType: "7-ELEVEN",
+      convenienceStoreId: resolved.store.storeId,
+      convenienceStoreName: resolved.store.storeName,
+      convenienceStoreAddress: resolved.store.storeAddress,
+    });
   }
 
   const { data: userData } = await supabase.auth.getUser();
