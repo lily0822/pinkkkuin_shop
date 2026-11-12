@@ -36,7 +36,8 @@ for module-specific context.
 - Repo: `https://github.com/lily0822/workspace.git`
 - Working branch: `main`
 - Release branch created from current release baseline: `release/2026-08-25`
-- Production backend: `https://lily0822.github.io/workspace/lily-backend.html`
+- Production backend: `https://pinkkkuin-shop.vercel.app/backend`
+  (the old GitHub Pages URL is deprecated and only shows a deprecation page)
 - Staging backend: `https://pinkkkuin-staging.vercel.app/backend`
 - Local source:
   - `.backend-product-publish/lily-backend.html`
@@ -49,7 +50,14 @@ Never mix production and staging data.
 ### Production
 
 - Frontend: Vercel Production, `https://pinkkkuin-shop.vercel.app`
-- Backend: GitHub Pages + production Apps Script
+- Backend: Vercel `/backend` route on the production frontend
+  (`https://pinkkkuin-shop.vercel.app/backend`), reading
+  `.backend-product-publish/` from the deployed bundle (the submodule must be
+  exported separately when packaging, because `git archive` does not include
+  submodule contents) + production Apps Script for legacy modules.
+  GitHub Pages is deprecated: the backend repo `main` now only serves a
+  deprecation page. Do not push the backend repo `main` to update the
+  production backend.
 - Data:
   - Production Supabase
   - Production Google Sheet
@@ -239,8 +247,9 @@ Read these before touching the related area:
 - Production deploys require explicit user approval.
 - Do not promote Preview to Production without approval.
 - Do not merge `official-next` into `main` unless the user asks.
-- Do not assume GitHub Pages backend updates are live until the relevant branch
-  has been pushed and Pages has redeployed.
+- The production backend updates only when the storefront is deployed to
+  Vercel Production (with the submodule exported alongside). Pushing the
+  backend repo `main` no longer changes anything live.
 - Pushing `lily-backend-Code.gs` does not redeploy Apps Script. The user must
   manually paste/update Code.gs and create a new Apps Script deployment unless
   another safe deployment mechanism is explicitly available.
