@@ -160,16 +160,15 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                     <p className="mt-1 text-xs font-bold text-gray-500">{dateText(order.createdAt)}</p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs font-black text-penguin-gray">
-                    <StatusBadge theme={theme} label={orderStatusLabel[order.status] || order.status} />
-                    <StatusBadge
-                      theme={theme}
-                      label={
-                        order.status === "cancelled" && order.paymentStatus !== "paid"
-                          ? "已取消"
-                          : paymentStatusLabel[order.paymentStatus] || order.paymentStatus
-                      }
-                    />
-                    <StatusBadge theme={theme} label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
+                    {order.status === "cancelled" && order.paymentStatus !== "paid" ? (
+                      <StatusBadge theme={theme} label="已取消" />
+                    ) : (
+                      <>
+                        <StatusBadge theme={theme} label={orderStatusLabel[order.status] || order.status} />
+                        <StatusBadge theme={theme} label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
+                        <StatusBadge theme={theme} label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
+                      </>
+                    )}
                     <span className="text-sm font-black text-penguin-pink-dark">{money(order.total)}</span>
                     {loadingId === order.id ? (
                       <span className="text-xs text-gray-400">讀取中</span>
