@@ -195,7 +195,7 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                                   <a
                                     href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId || "")}`}
                                     onClick={(event) => event.stopPropagation()}
-                                    className="inline-flex w-fit items-center rounded-full bg-[#E8455F] px-3 py-1 text-sm font-black text-white"
+                                    className="inline-flex w-fit items-center rounded-full bg-[#E8455F] px-3 py-1 text-sm font-black !text-white"
                                   >
                                     {order.paymentMethod === "atm" ? "點我轉帳" : "點我付款"}
                                   </a>
