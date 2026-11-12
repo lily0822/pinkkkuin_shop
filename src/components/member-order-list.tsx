@@ -175,7 +175,9 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                       <StatusBadge theme={theme} status label="已取消" />
                     ) : (
                       <>
-                        <StatusBadge theme={theme} status label={orderStatusLabel[order.status] || order.status} />
+                        {order.productType !== "stock" ? (
+                          <StatusBadge theme={theme} status label={orderStatusLabel[order.status] || order.status} />
+                        ) : null}
                         <StatusBadge theme={theme} status label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
                         <StatusBadge theme={theme} status label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
                       </>
