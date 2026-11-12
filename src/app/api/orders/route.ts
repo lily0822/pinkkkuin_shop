@@ -299,15 +299,63 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { data: result, error } = await supabase.rpc("create_storefront_order", { payload });
-  if (error) {
-    return appendSupabaseCookies(
-      jsonError(error.message || "訂單建立失敗，請稍後再試。", 400),
-      cookieResponse,
-    );
+  // 下單只能走伺服器：create_storefront_order 只開放 service_role 執行
+  // （前台 anon / 登入會員都不能直接呼叫），所以黑名單、門市、購物須知等
+  // 檢查不會被繞過。會員身分由上面 supabase.auth.getUser() 取得，建單後
+  // 由伺服器補寫 orders.user_id（trigger 在 service_role 下抓不到 auth.uid()）。
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!serviceKey) {
+    return appendSupabaseCookies(jsonError("訂單系統尚未設定完成。", 500), cookieResponse);
+  }
+  const serviceHeaders = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    "Content-Type": "application/json",
+  };
+
+  let result: unknown;
+  try {
+    const rpcResponse = await fetch(`${supabaseUrl}/rest/v1/rpc/create_storefront_order`, {
+      method: "POST",
+      headers: serviceHeaders,
+      body: JSON.stringify({ payload }),
+      cache: "no-store",
+    });
+    const rpcBody = await rpcResponse.json().catch(() => null);
+    if (!rpcResponse.ok) {
+      const message = rpcBody && typeof rpcBody === "object" && "message" in rpcBody
+        ? String((rpcBody as { message?: unknown }).message || "")
+        : "";
+      return appendSupabaseCookies(
+        jsonError(message || "訂單建立失敗，請稍後再試。", 400),
+        cookieResponse,
+      );
+    }
+    result = rpcBody;
+  } catch {
+    return appendSupabaseCookies(jsonError("訂單建立失敗，請稍後再試。", 500), cookieResponse);
   }
 
   const orders = normalizeOrders(result);
+
+  if (userData.user && orders.length) {
+    const orderNos = orders.map((order) => order.orderNo || "").filter(Boolean);
+    if (orderNos.length) {
+      try {
+        await fetch(
+          `${supabaseUrl}/rest/v1/orders?user_id=is.null&order_no=in.(${postgrestInList(orderNos)})`,
+          {
+            method: "PATCH",
+            headers: { ...serviceHeaders, Prefer: "return=minimal" },
+            body: JSON.stringify({ user_id: userData.user.id }),
+            cache: "no-store",
+          },
+        );
+      } catch (error) {
+        console.error("訂單綁定會員失敗", error instanceof Error ? error.message : "unknown");
+      }
+    }
+  }
   const checkoutGroupId =
     result && typeof result === "object" && "checkoutGroupId" in result
       ? String((result as { checkoutGroupId?: unknown }).checkoutGroupId || "")

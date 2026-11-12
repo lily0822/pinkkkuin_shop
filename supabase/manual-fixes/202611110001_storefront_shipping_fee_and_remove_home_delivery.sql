@@ -439,7 +439,7 @@ begin
 end;
 $$;
 
-revoke all on function create_storefront_order(jsonb) from public;
-grant execute on function create_storefront_order(jsonb) to anon;
-grant execute on function create_storefront_order(jsonb) to authenticated;
+-- 階段3：下單只能走伺服器（/api/orders 用 service_role 呼叫），前台
+-- anon / authenticated 不能直接呼叫，避免繞過伺服器端的檢查。
+revoke execute on function create_storefront_order(jsonb) from public, anon, authenticated;
 grant execute on function create_storefront_order(jsonb) to service_role;
