@@ -31,11 +31,11 @@ export function CopyTextButton({ text, label = "複製" }: { text: string; label
     <button
       type="button"
       onClick={copy}
-      className="inline-flex h-7 items-center gap-1 rounded-full bg-emerald-50 px-2.5 text-xs font-black text-black hover:bg-emerald-100"
-      aria-label={`${label}${text}`}
+      className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-emerald-50 text-black hover:bg-emerald-100"
+      aria-label={copied ? "已複製" : `${label}${text}`}
+      title={copied ? "已複製" : label}
     >
-      {copied ? <Check size={13} /> : <Copy size={13} />}
-      {copied ? "已複製" : label}
+      {copied ? <Check size={14} /> : <Copy size={14} />}
     </button>
   );
 }
