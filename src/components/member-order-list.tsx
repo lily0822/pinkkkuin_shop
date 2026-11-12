@@ -191,6 +191,7 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                     <td className="px-2 py-3.5 font-black text-penguin-gray">
                       <div className="flex flex-wrap items-center gap-2">
                         <span>{order.orderNo}</span>
+                        {isCancelled ? <StatusBadge theme={theme} status label="已取消" /> : null}
                         {needsPayment ? (
                                   <a
                                     href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId || "")}`}
@@ -205,9 +206,11 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                     <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-gray">{moneyPlain(order.total)}</td>
                     <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-gray">{dateText(order.createdAt)}</td>
                     {isCancelled ? (
-                      <td colSpan={statusColumns} className="px-2 py-3.5 text-center">
-                        <StatusBadge theme={theme} status label="已取消" />
-                      </td>
+                      <>
+                        {showOrderStatus ? <td className="px-2 py-3.5" /> : null}
+                        <td className="px-2 py-3.5 text-center text-lg font-black text-gray-300">✕</td>
+                        <td className="px-2 py-3.5 text-center text-lg font-black text-gray-300">✕</td>
+                      </>
                     ) : (
                       <>
                         {showOrderStatus ? (
