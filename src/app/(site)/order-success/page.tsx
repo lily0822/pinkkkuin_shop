@@ -85,10 +85,7 @@ export default async function OrderSuccessPage({
   }>;
 }) {
   const params = await searchParams;
-  const total = Math.round(Number(params.total || 0));
-  const shippingFee = Math.round(Number(params.shippingFee || 0));
-  const orders = parseOrders(params.orders, params.orderNo || params.orderNos, total);
-  const hasStore = params.shippingMethod === "convenience_store" && params.storeName;
+  const orders = parseOrders(params.orders, params.orderNo || params.orderNos, Math.round(Number(params.total || 0)));
 
   // 線上付款（信用卡／ATM）的訂單：付款狀態一律讀資料庫的真實狀態，不採用網址上的值。
   const firstOrderNo = orders[0]?.orderNo || "";
@@ -103,6 +100,15 @@ export default async function OrderSuccessPage({
   const needsCardPayment = canPay && paymentOrder?.payment_method === "credit_card";
   const atmAccount = canPay && paymentOrder?.payment_method === "atm" ? paymentOrder.atm_virtual_account : null;
   const needsAtmAccount = canPay && paymentOrder?.payment_method === "atm" && !atmAccount;
+
+  // 從綠界導回來時網址上沒有運費與門市資料，線上付款訂單改讀資料庫的真實值。
+  const total = isOnlinePayment ? Math.round(Number(paymentOrder?.total || 0)) : Math.round(Number(params.total || 0));
+  const shippingFee = isOnlinePayment ? Math.round(Number(paymentOrder?.shipping_fee || 0)) : Math.round(Number(params.shippingFee || 0));
+  const shippingMethodValue = isOnlinePayment ? paymentOrder?.delivery_method || params.shippingMethod : params.shippingMethod;
+  const storeName = isOnlinePayment ? paymentOrder?.convenience_store_name || "" : params.storeName || "";
+  const storeId = isOnlinePayment ? paymentOrder?.convenience_store_id || "" : params.storeId || "";
+  const storeAddress = isOnlinePayment ? paymentOrder?.convenience_store_address || "" : params.storeAddress || "";
+  const hasStore = shippingMethodValue === "convenience_store" && Boolean(storeName);
   const atmDeadline = paymentOrder?.payment_expires_at
     ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "medium", timeStyle: "short", hour12: false }).format(
         new Date(new Date(paymentOrder.payment_expires_at).getTime() - 60 * 1000),
@@ -164,14 +170,14 @@ export default async function OrderSuccessPage({
           </div>
           <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
             <span>配送方式</span>
-            <span className="font-black text-penguin-gray">{shippingMethodLabel(params.shippingMethod)}</span>
+            <span className="font-black text-penguin-gray">{shippingMethodLabel(shippingMethodValue)}</span>
           </div>
           {hasStore ? (
             <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
               <span>取貨門市</span>
               <span className="max-w-[220px] text-right font-black text-penguin-gray">
-                7-ELEVEN｜{params.storeName}（{params.storeId}）
-                {params.storeAddress ? <><br />{params.storeAddress}</> : null}
+                7-ELEVEN｜{storeName}（{storeId}）
+                {storeAddress ? <><br />{storeAddress}</> : null}
               </span>
             </div>
           ) : null}
