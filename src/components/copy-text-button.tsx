@@ -31,7 +31,7 @@ export function CopyTextButton({ text, label = "複製" }: { text: string; label
     <button
       type="button"
       onClick={copy}
-      className="inline-flex h-7 items-center gap-1 rounded-full bg-emerald-50 px-2.5 text-xs font-black text-emerald-700 hover:bg-emerald-100"
+      className="inline-flex h-7 items-center gap-1 rounded-full bg-emerald-50 px-2.5 text-xs font-black text-black hover:bg-emerald-100"
       aria-label={`${label}${text}`}
     >
       {copied ? <Check size={13} /> : <Copy size={13} />}
