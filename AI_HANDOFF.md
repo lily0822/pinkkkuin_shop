@@ -1832,6 +1832,19 @@ First step of a multi-phase plan to make the backend feel more like a standalone
 ### 驗證
 `npx tsc --noEmit`/`npx eslint`/`npm run build` 全部乾淨（詳見下方 Verification log）。已部署到 `pinkkkuin-staging.vercel.app`（程式碼優化 + 函式區域 `hnd1` 都已套用）。`X-Vercel-Id` 回應標頭確認多個端點（首頁/`in_stock`/`preorder`/API）都真的跑在 `hnd1`。登入/登出/會員三個頁面/預購門禁三種狀態（匿名/已登入未綁定/已登入已綁定，未綁定狀態用臨時建立、測完刪除的測試帳號驗證）/後台存檔後前台立即更新（實際改過又復原一次首頁 `<meta name="description">`，存檔後下一個請求立刻看到新內容，不是等 45 秒）/LINE webhook 簽章驗證（無簽章 POST 回 401）都用真實請求對 Staging 測過，行為正常。購物車邏輯完全是前端 localStorage，這輪沒有動任何相關程式碼，不受影響。測試用的 session/後台 cookie、臨時測試帳號、scratch 腳本用完都已清除/刪除，零殘留。
 
+## 金流＋物流整合 階段 3 第 1 項：下單只能走伺服器（2026-11-12，Staging 已驗收；Production 尚未套用）
+
+- `/api/orders` 改用 `SUPABASE_SERVICE_ROLE_KEY` 呼叫 `create_storefront_order`，建單後由伺服器補寫 `orders.user_id`
+  （trigger 在 service_role 下抓不到 auth.uid()）。commit 366898a。
+- `supabase/manual-fixes/202611120001_checkout_server_only.sql`：收回 anon/authenticated 執行權，只留 service_role。
+  **已套用 Staging 並驗證**（anon=false, authenticated=false, service_role=true）；Production 未套用，
+  要跟 202611110001（已同步改成 service_role only）一起、先部署程式再貼 SQL。
+- 7-11 選店修正：驗證 cookie 改 `SameSite=None; Secure`（綠界跨站 POST 導回，Lax 會讀不到）commit 24be42c；
+  選店前把表單暫存 sessionStorage、導回後還原（疑似卡號欄位不存）commit 5f7ac62。
+- Staging 驗收單 PKS2026111200001 已用 202611120002 清除（remaining_rows=0，庫存已還原）。
+- Production：2026-11-12 只上了聯絡頁「社群按鈕不顯示 @帳號」（基準 84c9beb + 該檔案），階段 1/2/3 都不在 Production。
+- 下一步：綠界付款串接（AioCheckOut、付款通知、ATM 逾期取消），只做 Staging。
+
 ## 金流＋物流整合 階段 1+2：運費/移除宅配 + 7-11 超商取貨（已部署 Staging，待使用者驗收）
 
 整體計畫分 6 階段，每階段只部署 Staging、使用者驗收後才進下一階段。
