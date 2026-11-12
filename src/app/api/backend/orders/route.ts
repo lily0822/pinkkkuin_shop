@@ -42,6 +42,13 @@ type SupabaseOrder = {
   payment_transaction_id: string | null;
   cancel_reason: string | null;
   cancelled_at: string | null;
+  paid_at: string | null;
+  ecpay_trade_no: string | null;
+  ecpay_payment_type: string | null;
+  atm_bank_code: string | null;
+  atm_virtual_account: string | null;
+  payment_expires_at: string | null;
+  payment_anomaly: string | null;
   order_items?: SupabaseOrderItem[];
 };
 
@@ -137,6 +144,13 @@ function normalizeOrder(order: SupabaseOrder) {
     paymentTransactionId: order.payment_transaction_id || "",
     cancelReason: order.cancel_reason || "",
     cancelledAt: order.cancelled_at || "",
+    paidAt: order.paid_at || "",
+    ecpayTradeNo: order.ecpay_trade_no || "",
+    ecpayPaymentType: order.ecpay_payment_type || "",
+    atmBankCode: order.atm_bank_code || "",
+    atmVirtualAccount: order.atm_virtual_account || "",
+    paymentExpiresAt: order.payment_expires_at || "",
+    paymentAnomaly: order.payment_anomaly || "",
     status: order.status || "",
     paymentStatus: order.payment_status || "",
     shippingStatus: order.shipping_status || "",
@@ -332,6 +346,13 @@ export async function GET(request: NextRequest) {
     "payment_transaction_id",
     "cancel_reason",
     "cancelled_at",
+    "paid_at",
+    "ecpay_trade_no",
+    "ecpay_payment_type",
+    "atm_bank_code",
+    "atm_virtual_account",
+    "payment_expires_at",
+    "payment_anomaly",
     "order_items(id,product_name,variant_spec,unit_price,quantity,subtotal,product_url,product_type)",
   ].join(",");
 
