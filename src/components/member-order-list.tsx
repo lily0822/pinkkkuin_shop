@@ -157,13 +157,13 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] border-collapse text-left">
             <thead>
-              <tr className="border-b-2 border-penguin-pink text-xs font-black text-gray-500">
-                <th className="px-2 py-2.5">訂單編號</th>
-                <th className="px-2 py-2.5">金額</th>
-                <th className="px-2 py-2.5">下單時間</th>
-                {showOrderStatus ? <th className="px-2 py-2.5">訂單狀態</th> : null}
-                <th className="px-2 py-2.5">付款狀態</th>
-                <th className="px-2 py-2.5">出貨狀態</th>
+              <tr className="border-b-2 border-penguin-pink text-sm font-black text-gray-500">
+                <th className="px-2 py-3 text-left">訂單編號</th>
+                <th className="px-2 py-3 text-center">金額</th>
+                <th className="px-2 py-3 text-center">下單時間</th>
+                {showOrderStatus ? <th className="px-2 py-3 text-center">訂單狀態</th> : null}
+                <th className="px-2 py-3 text-center">付款狀態</th>
+                <th className="px-2 py-3 text-center">出貨狀態</th>
                 <th className="w-8 px-2 py-2.5"><span className="sr-only">展開明細</span></th>
               </tr>
             </thead>
@@ -185,16 +185,16 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                     className="cursor-pointer align-middle hover:bg-penguin-peach-light/40"
                   >
                     <td className="px-2 py-3.5 font-black text-penguin-gray">{order.orderNo}</td>
-                    <td className="whitespace-nowrap px-2 py-3.5 text-sm font-black text-penguin-pink-dark">{money(order.total)}</td>
-                    <td className="whitespace-nowrap px-2 py-3.5 text-xs font-bold text-gray-500">{dateText(order.createdAt)}</td>
+                    <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-pink-dark">{money(order.total)}</td>
+                    <td className="whitespace-nowrap px-2 py-3.5 text-center text-xs font-bold text-gray-500">{dateText(order.createdAt)}</td>
                     {isCancelled ? (
-                      <td colSpan={statusColumns} className="px-2 py-3.5">
+                      <td colSpan={statusColumns} className="px-2 py-3.5 text-center">
                         <StatusBadge theme={theme} status label="已取消" />
                       </td>
                     ) : (
                       <>
                         {showOrderStatus ? (
-                          <td className="px-2 py-3.5">
+                          <td className="px-2 py-3.5 text-center">
                             {order.productType !== "stock" ? (
                               <StatusBadge theme={theme} status label={orderStatusLabel[order.status] || order.status} />
                             ) : (
@@ -202,10 +202,40 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                             )}
                           </td>
                         ) : null}
-                        <td className="px-2 py-3.5">
-                          <StatusBadge theme={theme} status label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
+                        <td className="px-2 py-3.5 text-center">
+                          <div className="flex flex-col items-center gap-2">
+                            <StatusBadge theme={theme} status label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
+                            {needsPayment ? (
+                              <>
+                                <a
+                                  href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId || "")}`}
+                                  onClick={(event) => event.stopPropagation()}
+                                  className="inline-flex w-fit items-center rounded-full bg-[#E8455F] px-3 py-1 text-sm font-black text-white"
+                                >
+                                  {order.paymentMethod === "atm" ? "點我轉帳" : "點我付款"}
+                                </a>
+                                {!(order.paymentMethod === "atm" && order.atmAccountIssued) ? (
+                                  <span onClick={(event) => event.stopPropagation()}>
+                                    <CancelUnpaidOrderButton
+                                      orderNo={order.orderNo}
+                                      group={order.checkoutGroupId || ""}
+                                      onCancelled={() =>
+                                        setOrders((current) =>
+                                          current.map((item) =>
+                                            item.id === order.id
+                                              ? { ...item, status: "cancelled", paymentStatus: "failed", shippingStatus: "cancelled" }
+                                              : item,
+                                          ),
+                                        )
+                                      }
+                                    />
+                                  </span>
+                                ) : null}
+                              </>
+                            ) : null}
+                          </div>
                         </td>
-                        <td className="px-2 py-3.5">
+                        <td className="px-2 py-3.5 text-center">
                           <StatusBadge theme={theme} status label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
                         </td>
                       </>
@@ -221,36 +251,6 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                       )}
                     </td>
                   </tr>
-
-                  {needsPayment ? (
-                    <tr>
-                      <td colSpan={fullSpan} className="px-2 pb-3.5">
-                        <div className="flex flex-wrap items-start gap-2">
-                          <a
-                            href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId || "")}`}
-                            className="inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white"
-                          >
-                            {order.paymentMethod === "atm" ? "查看轉帳資訊／付款" : "前往付款"}
-                          </a>
-                          {!(order.paymentMethod === "atm" && order.atmAccountIssued) ? (
-                            <CancelUnpaidOrderButton
-                              orderNo={order.orderNo}
-                              group={order.checkoutGroupId || ""}
-                              onCancelled={() =>
-                                setOrders((current) =>
-                                  current.map((item) =>
-                                    item.id === order.id
-                                      ? { ...item, status: "cancelled", paymentStatus: "failed", shippingStatus: "cancelled" }
-                                      : item,
-                                  ),
-                                )
-                              }
-                            />
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  ) : null}
 
                   {isOpen ? (
                     <tr>

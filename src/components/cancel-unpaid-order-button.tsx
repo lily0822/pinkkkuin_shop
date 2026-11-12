@@ -48,7 +48,7 @@ export function CancelUnpaidOrderButton({
         type="button"
         onClick={cancelOrder}
         disabled={busy}
-        className="inline-flex h-9 items-center rounded-full border-2 border-gray-300 bg-white px-4 text-xs font-black text-penguin-gray hover:bg-gray-50 disabled:opacity-60"
+        className="inline-flex items-center rounded-full border-2 border-gray-300 bg-white px-3 py-0.5 text-sm font-black text-penguin-gray hover:bg-gray-50 disabled:opacity-60"
       >
         {busy ? "取消中…" : "取消訂單"}
       </button>
