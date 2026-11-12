@@ -3,6 +3,7 @@ import { CheckCircle2 } from "lucide-react";
 import { formatPrice } from "@/lib/products";
 import { fetchPaymentOrder } from "@/lib/ecpay/payment-db";
 import { CopyTextButton } from "@/components/copy-text-button";
+import { CancelUnpaidOrderButton } from "@/components/cancel-unpaid-order-button";
 
 export const dynamic = "force-dynamic";
 
@@ -95,6 +96,7 @@ export default async function OrderSuccessPage({
   const isOnlinePayment = paymentOrder?.payment_method === "credit_card" || paymentOrder?.payment_method === "atm";
   const paymentStatusValue = isOnlinePayment ? paymentOrder?.payment_status : params.paymentStatus;
   const orderCancelled = isOnlinePayment && paymentOrder?.status === "cancelled";
+  const customerCancelled = orderCancelled && paymentOrder?.cancel_reason === "customer_cancelled";
   const orderPaid = isOnlinePayment && paymentOrder?.payment_status === "paid" && !orderCancelled;
   const canPay = isOnlinePayment && !orderPaid && !orderCancelled;
   const payHref = `/api/payments/ecpay/start?orderNo=${encodeURIComponent(firstOrderNo)}&group=${encodeURIComponent(params.checkoutGroupId || "")}`;
@@ -167,7 +169,7 @@ export default async function OrderSuccessPage({
           </div>
           <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
             <span>付款狀態</span>
-            <span className="font-black text-penguin-gray">{orderCancelled ? "已取消（逾期未付款）" : paymentStatusLabel(paymentStatusValue)}</span>
+            <span className="font-black text-penguin-gray">{orderCancelled ? (customerCancelled ? "已取消" : "已取消（逾期未付款）") : paymentStatusLabel(paymentStatusValue)}</span>
           </div>
           <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
             <span>配送方式</span>
@@ -216,16 +218,19 @@ export default async function OrderSuccessPage({
             <p className="text-sm font-bold leading-6 text-gray-500">
               {needsCardPayment ? "你的訂單還沒完成付款，請在 30 分鐘內完成信用卡付款。" : "你還沒取得 ATM 轉帳帳號，請在 30 分鐘內前往取號。"}
             </p>
-            <a href={payHref} className="mt-3 inline-flex h-11 items-center rounded-full bg-penguin-pink-dark px-6 text-sm font-black text-white shadow-md">
-              {needsCardPayment ? "前往付款" : "取得轉帳帳號"}
-            </a>
+            <div className="mt-3 flex flex-wrap items-start justify-center gap-3">
+              <a href={payHref} className="inline-flex h-11 items-center rounded-full bg-penguin-pink-dark px-6 text-sm font-black text-white shadow-md">
+                {needsCardPayment ? "前往付款" : "取得轉帳帳號"}
+              </a>
+              <CancelUnpaidOrderButton orderNo={firstOrderNo} group={params.checkoutGroupId || ""} className="pt-1" />
+            </div>
           </div>
         ) : atmAccount ? (
           <p className="mt-5 text-sm font-bold leading-6 text-gray-500">轉帳完成後系統會自動確認付款，確認後我們會盡快安排出貨。</p>
         ) : orderPaid ? (
           <p className="mt-5 text-sm font-bold leading-6 text-emerald-600">付款完成！我們會盡快安排出貨。</p>
         ) : orderCancelled ? (
-          <p className="mt-5 text-sm font-bold leading-6 text-red-500">此訂單因逾期未付款已自動取消，商品庫存已釋出。如仍想購買請重新下單。</p>
+          <p className="mt-5 text-sm font-bold leading-6 text-red-500">{customerCancelled ? "你已取消這筆訂單，商品庫存已釋出。如仍想購買請重新下單。" : "此訂單因逾期未付款已自動取消，商品庫存已釋出。如仍想購買請重新下單。"}</p>
         ) : (
           <p className="mt-5 text-sm font-bold leading-6 text-gray-500">
             我們已收到你的訂單。正式付款與出貨流程會依商店公告與後續通知處理。

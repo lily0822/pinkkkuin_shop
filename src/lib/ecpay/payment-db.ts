@@ -57,10 +57,11 @@ export type PaymentOrderInfo = {
   convenience_store_id: string | null;
   convenience_store_name: string | null;
   convenience_store_address: string | null;
+  cancel_reason: string | null;
 };
 
 const ORDER_SELECT =
-  "order_no,checkout_group_id,total,payment_method,payment_status,status,atm_bank_code,atm_virtual_account,payment_expires_at,customer_email,created_at,shipping_fee,delivery_method,convenience_store_id,convenience_store_name,convenience_store_address";
+  "order_no,checkout_group_id,total,payment_method,payment_status,status,atm_bank_code,atm_virtual_account,payment_expires_at,customer_email,created_at,shipping_fee,delivery_method,convenience_store_id,convenience_store_name,convenience_store_address,cancel_reason";
 
 // 用「訂單編號 + 結帳批次 ID」查付款資訊（批次 ID 是下單時才拿得到的隨機 UUID，
 // 等於一把查詢憑證）。

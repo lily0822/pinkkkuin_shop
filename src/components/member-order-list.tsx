@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ChevronDown, PackageSearch } from "lucide-react";
+import { CancelUnpaidOrderButton } from "@/components/cancel-unpaid-order-button";
 
 export type MemberOrderItem = {
   id: string;
@@ -28,6 +29,8 @@ export type MemberOrder = {
   // 線上付款（信用卡／ATM）才有：用來顯示「前往付款」連結
   paymentMethod?: string;
   checkoutGroupId?: string;
+  // ATM 已取得虛擬帳號（已取號的單不開放客人自己取消）
+  atmAccountIssued?: boolean;
   items?: MemberOrderItem[];
 };
 
@@ -176,12 +179,17 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                 order.status !== "cancelled" &&
                 order.checkoutGroupId &&
                 (order.paymentMethod === "credit_card" || order.paymentMethod === "atm") ? (
-                  <a
-                    href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId)}`}
-                    className="mt-3 inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white"
-                  >
-                    {order.paymentMethod === "atm" ? "查看轉帳資訊／付款" : "前往付款"}
-                  </a>
+                  <div className="mt-3 flex flex-wrap items-start gap-2">
+                    <a
+                      href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId)}`}
+                      className="inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white"
+                    >
+                      {order.paymentMethod === "atm" ? "查看轉帳資訊／付款" : "前往付款"}
+                    </a>
+                    {!(order.paymentMethod === "atm" && order.atmAccountIssued) ? (
+                      <CancelUnpaidOrderButton orderNo={order.orderNo} group={order.checkoutGroupId} />
+                    ) : null}
+                  </div>
                 ) : null}
 
                 {isOpen ? (

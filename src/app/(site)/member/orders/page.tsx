@@ -15,6 +15,7 @@ function mapMemberOrder(row: Record<string, unknown>): MemberOrder {
     shippingStatus: String(row.shipping_status || ""),
     paymentMethod: String(row.payment_method || ""),
     checkoutGroupId: String(row.checkout_group_id || ""),
+    atmAccountIssued: Boolean(row.atm_virtual_account),
   };
 }
 
@@ -26,7 +27,7 @@ export default async function MemberOrdersPage() {
 
   const { data: orders } = await supabase
     .from("orders")
-    .select("id,order_no,order_type,created_at,total,status,payment_status,shipping_status,payment_method,checkout_group_id")
+    .select("id,order_no,order_type,created_at,total,status,payment_status,shipping_status,payment_method,checkout_group_id,atm_virtual_account")
     .eq("user_id", data.user.id)
     .order("created_at", { ascending: false })
     .limit(50);
