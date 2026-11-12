@@ -49,7 +49,11 @@ function isEmail(value: string) {
 
 function FieldError({ message }: { message?: string }) {
   if (!message) return null;
-  return <p className="mt-1 text-xs font-bold text-red-500">{message}</p>;
+  return (
+    <p data-field-error="true" role="alert" className="mt-1 text-xs font-bold text-red-500">
+      {message}
+    </p>
+  );
 }
 
 function Separator() {
@@ -195,6 +199,23 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
     }
   }, [router]);
 
+  // 按送出但欄位有問題時，自動捲到畫面上第一個錯誤訊息（由上到下），
+  // 並把游標放到該欄位的輸入框，客人第一時間就知道哪裡要修正。
+  const [scrollToErrorTick, setScrollToErrorTick] = useState(0);
+  useEffect(() => {
+    if (!scrollToErrorTick) return;
+    const frame = window.requestAnimationFrame(() => {
+      const firstError = document.querySelector<HTMLElement>("[data-field-error]");
+      if (!firstError) return;
+      firstError.scrollIntoView({ behavior: "smooth", block: "center" });
+      // 只有「文字輸入欄」的錯誤才聚焦（錯誤訊息和輸入框在同一個 label 裡）；
+      // 選店、付款方式、勾選同意這類只捲動到位置，不亂聚焦別的欄位。
+      const field = firstError.closest("label")?.querySelector<HTMLElement>("input:not([type=checkbox]):not([type=radio]), textarea");
+      if (field) field.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [scrollToErrorTick]);
+
   // 從選店頁回來時，把導走前暫存的表單資料還原（只還原一次）。
   useEffect(() => {
     try {
@@ -322,7 +343,12 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitError("");
-    if (!validate() || submitting) return;
+    if (!validate()) {
+      // 驗證沒過：等錯誤訊息畫出來後，自動捲到第一個有問題的欄位
+      setScrollToErrorTick((tick) => tick + 1);
+      return;
+    }
+    if (submitting) return;
 
     setSubmitting(true);
     try {
