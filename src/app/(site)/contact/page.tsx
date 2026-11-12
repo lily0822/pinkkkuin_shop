@@ -20,11 +20,11 @@ export default async function ContactPage() {
           <div className="mt-5 grid gap-3">
             <Link href={instagramUrl} className="inline-flex items-center justify-center gap-2 rounded-full bg-brand-pink px-5 py-3 text-sm font-black text-white">
               <Camera size={18} />
-              前往 Instagram @pinkkkuin.jp
+              前往 Instagram
             </Link>
             <Link href={lineUrl} className="inline-flex items-center justify-center gap-2 rounded-full bg-brand-mint px-5 py-3 text-sm font-black">
               <MessageCircle size={18} />
-              加入 LINE 官方帳號 @pinkkkuin
+              加入 LINE 官方帳號
             </Link>
           </div>
           <p className="mt-5 text-sm leading-7 text-muted">客服回覆時間會依連線、出貨與活動量調整，急單請先私訊確認。</p>
