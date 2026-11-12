@@ -184,7 +184,20 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                     onClick={() => toggleOrder(order)}
                     className="cursor-pointer align-middle hover:bg-penguin-peach-light/40"
                   >
-                    <td className="px-2 py-3.5 font-black text-penguin-gray">{order.orderNo}</td>
+                    <td className="px-2 py-3.5 font-black text-penguin-gray">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>{order.orderNo}</span>
+                        {needsPayment ? (
+                                  <a
+                                    href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId || "")}`}
+                                    onClick={(event) => event.stopPropagation()}
+                                    className="inline-flex w-fit items-center rounded-full bg-[#E8455F] px-3 py-1 text-sm font-black text-white"
+                                  >
+                                    {order.paymentMethod === "atm" ? "點我轉帳" : "點我付款"}
+                                  </a>
+                        ) : null}
+                      </div>
+                    </td>
                     <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-pink-dark">{money(order.total)}</td>
                     <td className="whitespace-nowrap px-2 py-3.5 text-center text-xs font-bold text-gray-500">{dateText(order.createdAt)}</td>
                     {isCancelled ? (
@@ -207,13 +220,6 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                             <StatusBadge theme={theme} status label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
                             {needsPayment ? (
                               <>
-                                <a
-                                  href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId || "")}`}
-                                  onClick={(event) => event.stopPropagation()}
-                                  className="inline-flex w-fit items-center rounded-full bg-[#E8455F] px-3 py-1 text-sm font-black text-white"
-                                >
-                                  {order.paymentMethod === "atm" ? "點我轉帳" : "點我付款"}
-                                </a>
                                 {!(order.paymentMethod === "atm" && order.atmAccountIssued) ? (
                                   <span onClick={(event) => event.stopPropagation()}>
                                     <CancelUnpaidOrderButton

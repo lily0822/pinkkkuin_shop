@@ -20,13 +20,13 @@ export default async function MemberLayout({ children }: { children: ReactNode }
 
   return (
     <main className="bg-penguin-cream px-4 py-12 sm:px-6 lg:px-8">
-      <section className="mx-auto max-w-5xl">
+      <section className="mx-auto max-w-7xl">
         <p className="text-xs font-black uppercase tracking-[0.24em] text-penguin-pink-dark">Member</p>
         <h1 className="mt-2 text-3xl font-black text-penguin-gray">會員中心</h1>
 
         <div className="mt-6 grid gap-5 md:grid-cols-[236px_1fr] md:items-start">
           <MemberSidebar displayName={displayName} />
-          <div>{children}</div>
+          <div className="min-w-0">{children}</div>
         </div>
       </section>
     </main>
