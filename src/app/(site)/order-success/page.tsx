@@ -2,6 +2,7 @@ import Link from "next/link";
 import { CheckCircle2 } from "lucide-react";
 import { formatPrice } from "@/lib/products";
 import { fetchPaymentOrder } from "@/lib/ecpay/payment-db";
+import { CopyTextButton } from "@/components/copy-text-button";
 
 export const dynamic = "force-dynamic";
 
@@ -187,12 +188,24 @@ export default async function OrderSuccessPage({
           </div>
         </div>
         {atmAccount ? (
-          <div className="mx-auto mt-5 max-w-md rounded-3xl border-2 border-penguin-pink-dark/30 bg-white p-5 text-left">
-            <p className="text-sm font-black text-penguin-pink-dark">請在期限內完成 ATM 轉帳</p>
+          <div className="mx-auto mt-5 max-w-md rounded-3xl border-2 border-emerald-300 bg-white p-5 text-left">
+            <p className="text-sm font-black text-emerald-600">請在期限內完成 ATM 轉帳</p>
             <div className="mt-3 space-y-2 text-sm font-bold text-gray-500">
-              <div className="flex justify-between gap-4"><span>銀行代碼</span><span className="font-black text-penguin-gray">{paymentOrder?.atm_bank_code}</span></div>
-              <div className="flex justify-between gap-4"><span>轉帳帳號</span><span className="font-black text-penguin-gray">{atmAccount}</span></div>
-              <div className="flex justify-between gap-4"><span>應付金額</span><span className="font-black text-penguin-pink-dark">{formatPrice(Math.round(Number(paymentOrder?.total || 0)))}</span></div>
+              <div className="flex items-center justify-between gap-4">
+                <span>銀行代碼</span>
+                <span className="flex items-center gap-2">
+                  <span className="select-all font-black text-penguin-gray">{paymentOrder?.atm_bank_code}</span>
+                  {paymentOrder?.atm_bank_code ? <CopyTextButton text={paymentOrder.atm_bank_code} label="複製代碼" /> : null}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <span>轉帳帳號</span>
+                <span className="flex items-center gap-2">
+                  <span className="select-all font-black text-penguin-gray">{atmAccount}</span>
+                  <CopyTextButton text={atmAccount || ""} label="複製帳號" />
+                </span>
+              </div>
+              <div className="flex justify-between gap-4"><span>應付金額</span><span className="font-black text-emerald-600">{formatPrice(Math.round(Number(paymentOrder?.total || 0)))}</span></div>
               {atmDeadline ? <div className="flex justify-between gap-4"><span>繳費期限</span><span className="font-black text-penguin-gray">{atmDeadline}</span></div> : null}
             </div>
             <p className="mt-3 text-xs font-bold leading-5 text-gray-500">轉帳金額必須與應付金額相同，逾期未繳款訂單會自動取消。轉帳資訊也會寄一份到你的 Email。</p>
