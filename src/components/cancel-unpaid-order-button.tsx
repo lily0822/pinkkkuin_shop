@@ -8,10 +8,13 @@ export function CancelUnpaidOrderButton({
   orderNo,
   group,
   className = "",
+  onCancelled,
 }: {
   orderNo: string;
   group: string;
   className?: string;
+  // 取消成功後的回呼（列表頁用來立刻更新畫面上的狀態）
+  onCancelled?: () => void;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -30,6 +33,7 @@ export function CancelUnpaidOrderButton({
       });
       const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "取消失敗，請稍後再試。");
+      onCancelled?.();
       router.refresh();
     } catch (cancelError) {
       setError(cancelError instanceof Error ? cancelError.message : "取消失敗，請稍後再試。");

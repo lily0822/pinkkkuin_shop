@@ -161,7 +161,14 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs font-black text-penguin-gray">
                     <StatusBadge theme={theme} label={orderStatusLabel[order.status] || order.status} />
-                    <StatusBadge theme={theme} label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
+                    <StatusBadge
+                      theme={theme}
+                      label={
+                        order.status === "cancelled" && order.paymentStatus !== "paid"
+                          ? "已取消"
+                          : paymentStatusLabel[order.paymentStatus] || order.paymentStatus
+                      }
+                    />
                     <StatusBadge theme={theme} label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
                     <span className="text-sm font-black text-penguin-pink-dark">{money(order.total)}</span>
                     {loadingId === order.id ? (
@@ -187,7 +194,19 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                       {order.paymentMethod === "atm" ? "查看轉帳資訊／付款" : "前往付款"}
                     </a>
                     {!(order.paymentMethod === "atm" && order.atmAccountIssued) ? (
-                      <CancelUnpaidOrderButton orderNo={order.orderNo} group={order.checkoutGroupId} />
+                      <CancelUnpaidOrderButton
+                        orderNo={order.orderNo}
+                        group={order.checkoutGroupId}
+                        onCancelled={() =>
+                          setOrders((current) =>
+                            current.map((item) =>
+                              item.id === order.id
+                                ? { ...item, status: "cancelled", paymentStatus: "failed", shippingStatus: "cancelled" }
+                                : item,
+                            ),
+                          )
+                        }
+                      />
                     ) : null}
                   </div>
                 ) : null}
