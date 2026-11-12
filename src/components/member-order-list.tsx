@@ -93,9 +93,20 @@ function dateText(value: string) {
   }).format(date);
 }
 
-function StatusBadge({ theme, label }: { theme: OrderListTheme; label: string }) {
+// 狀態標籤配色：已出貨／已完成＝綠色；等待中的狀態＝灰色；其他＝偏紅的粉色
+const WAITING_LABELS = new Set(["待處理", "待付款", "新訂單"]);
+const DONE_LABELS = new Set(["已出貨", "已完成"]);
+
+function StatusBadge({ theme, label, status }: { theme: OrderListTheme; label: string; status?: boolean }) {
+  const color = !status
+    ? theme.badgeBg
+    : DONE_LABELS.has(label)
+      ? "bg-[#BFE6CB]"
+      : WAITING_LABELS.has(label)
+        ? "bg-gray-200"
+        : "bg-[#FFB8C6]";
   return (
-    <span className={`inline-flex w-fit rounded-full px-2.5 py-1 text-xs font-black text-[#111] ${theme.badgeBg}`}>
+    <span className={`inline-flex w-fit rounded-full px-3 py-1 ${status ? "text-sm" : "text-xs"} font-black text-[#111] ${color}`}>
       {label || "-"}
     </span>
   );
@@ -161,12 +172,12 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs font-black text-penguin-gray">
                     {order.status === "cancelled" && order.paymentStatus !== "paid" ? (
-                      <StatusBadge theme={theme} label="已取消" />
+                      <StatusBadge theme={theme} status label="已取消" />
                     ) : (
                       <>
-                        <StatusBadge theme={theme} label={orderStatusLabel[order.status] || order.status} />
-                        <StatusBadge theme={theme} label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
-                        <StatusBadge theme={theme} label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
+                        <StatusBadge theme={theme} status label={orderStatusLabel[order.status] || order.status} />
+                        <StatusBadge theme={theme} status label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
+                        <StatusBadge theme={theme} status label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
                       </>
                     )}
                     <span className="text-sm font-black text-penguin-pink-dark">{money(order.total)}</span>
