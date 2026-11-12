@@ -81,6 +81,10 @@ function money(value: number | undefined) {
   return `NT$${Math.round(Number(value || 0)).toLocaleString("zh-TW")}`;
 }
 
+function moneyPlain(value: number | undefined) {
+  return Math.round(Number(value || 0)).toLocaleString("zh-TW");
+}
+
 function dateText(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value || "-";
@@ -155,9 +159,9 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
 
       {orders.length ? (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[560px] border-collapse text-left">
+          <table className="w-full min-w-[560px] border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b-2 border-penguin-pink text-sm font-black text-gray-500">
+              <tr className="border-b-2 border-penguin-pink bg-penguin-pink-light text-base font-black text-penguin-gray">
                 <th className="px-2 py-3 text-left">訂單編號</th>
                 <th className="px-2 py-3 text-center">金額</th>
                 <th className="px-2 py-3 text-center">下單時間</th>
@@ -198,8 +202,8 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                         ) : null}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-pink-dark">{money(order.total)}</td>
-                    <td className="whitespace-nowrap px-2 py-3.5 text-center text-xs font-bold text-gray-500">{dateText(order.createdAt)}</td>
+                    <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-gray">{moneyPlain(order.total)}</td>
+                    <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-gray">{dateText(order.createdAt)}</td>
                     {isCancelled ? (
                       <td colSpan={statusColumns} className="px-2 py-3.5 text-center">
                         <StatusBadge theme={theme} status label="已取消" />
