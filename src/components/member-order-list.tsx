@@ -147,126 +147,160 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
     setOpenIds(next);
   }
 
+  const showOrderStatus = orders.some((order) => order.productType !== "stock");
+
   return (
     <div>
       {error ? <p className="mb-4 rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-600">{error}</p> : null}
 
-      <div>
-        {orders.length ? (
-          orders.map((order) => {
-            const isOpen = openIds.has(order.id);
-            const items = order.items || [];
-            return (
-              <article key={order.id} className="border-b border-penguin-peach py-4 last:border-b-0">
-                <button
-                  type="button"
-                  onClick={() => toggleOrder(order)}
-                  className="flex w-full flex-col gap-3 text-left sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-black text-penguin-gray">{order.orderNo}</p>
-                      <StatusBadge theme={theme} label={orderTypeLabel[order.productType] || order.productType} />
-                    </div>
-                    <p className="mt-1 text-xs font-bold text-gray-500">{dateText(order.createdAt)}</p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-black text-penguin-gray">
-                    {order.status === "cancelled" && order.paymentStatus !== "paid" ? (
-                      <StatusBadge theme={theme} status label="已取消" />
-                    ) : (
-                      <>
-                        {order.productType !== "stock" ? (
-                          <StatusBadge theme={theme} status label={orderStatusLabel[order.status] || order.status} />
-                        ) : null}
-                        <StatusBadge theme={theme} status label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
-                        <StatusBadge theme={theme} status label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
-                      </>
-                    )}
-                    <span className="text-sm font-black text-penguin-pink-dark">{money(order.total)}</span>
-                    {loadingId === order.id ? (
-                      <span className="text-xs text-gray-400">讀取中</span>
-                    ) : (
-                      <ChevronDown
-                        size={18}
-                        className={`flex-shrink-0 text-gray-400 transition-transform ${isOpen ? "rotate-180 text-penguin-pink-dark" : ""}`}
-                      />
-                    )}
-                  </div>
-                </button>
-
-                {order.paymentStatus === "pending" &&
+      {orders.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[560px] border-collapse text-left">
+            <thead>
+              <tr className="border-b-2 border-penguin-pink text-xs font-black text-gray-500">
+                <th className="px-2 py-2.5">訂單編號</th>
+                <th className="px-2 py-2.5">金額</th>
+                <th className="px-2 py-2.5">下單時間</th>
+                {showOrderStatus ? <th className="px-2 py-2.5">訂單狀態</th> : null}
+                <th className="px-2 py-2.5">付款狀態</th>
+                <th className="px-2 py-2.5">出貨狀態</th>
+                <th className="w-8 px-2 py-2.5"><span className="sr-only">展開明細</span></th>
+              </tr>
+            </thead>
+            {orders.map((order) => {
+              const isOpen = openIds.has(order.id);
+              const items = order.items || [];
+              const isCancelled = order.status === "cancelled" && order.paymentStatus !== "paid";
+              const needsPayment =
+                order.paymentStatus === "pending" &&
                 order.status !== "cancelled" &&
                 order.checkoutGroupId &&
-                (order.paymentMethod === "credit_card" || order.paymentMethod === "atm") ? (
-                  <div className="mt-3 flex flex-wrap items-start gap-2">
-                    <a
-                      href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId)}`}
-                      className="inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white"
-                    >
-                      {order.paymentMethod === "atm" ? "查看轉帳資訊／付款" : "前往付款"}
-                    </a>
-                    {!(order.paymentMethod === "atm" && order.atmAccountIssued) ? (
-                      <CancelUnpaidOrderButton
-                        orderNo={order.orderNo}
-                        group={order.checkoutGroupId}
-                        onCancelled={() =>
-                          setOrders((current) =>
-                            current.map((item) =>
-                              item.id === order.id
-                                ? { ...item, status: "cancelled", paymentStatus: "failed", shippingStatus: "cancelled" }
-                                : item,
-                            ),
-                          )
-                        }
-                      />
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {isOpen ? (
-                  <div className="mt-4 border-t border-dashed border-penguin-peach pt-1">
-                    {items.length ? (
-                      items.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center gap-3 border-b border-dashed border-penguin-peach py-3 last:border-b-0"
-                        >
-                          <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-[10px] border border-penguin-peach bg-penguin-peach-light">
-                            <PackageSearch size={20} className="text-penguin-pink-dark" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="font-black text-penguin-gray">
-                              {item.productName}
-                              {item.variantSpec ? <span className="text-gray-500">（{item.variantSpec}）</span> : null}
-                            </p>
-                            <p className="mt-0.5 text-xs font-bold text-gray-500">
-                              {(orderTypeLabel[item.productType] || item.productType || "商品")} · {money(item.unitPrice)} × {item.quantity}
-                            </p>
-                          </div>
-                          <p className="flex-shrink-0 font-black text-penguin-pink-dark">{money(item.subtotal)}</p>
-                        </div>
-                      ))
+                (order.paymentMethod === "credit_card" || order.paymentMethod === "atm");
+              const statusColumns = showOrderStatus ? 3 : 2;
+              const fullSpan = 3 + statusColumns + 1;
+              return (
+                <tbody key={order.id} className="border-b border-penguin-pink/70">
+                  <tr
+                    onClick={() => toggleOrder(order)}
+                    className="cursor-pointer align-middle hover:bg-penguin-peach-light/40"
+                  >
+                    <td className="px-2 py-3.5 font-black text-penguin-gray">{order.orderNo}</td>
+                    <td className="whitespace-nowrap px-2 py-3.5 text-sm font-black text-penguin-pink-dark">{money(order.total)}</td>
+                    <td className="whitespace-nowrap px-2 py-3.5 text-xs font-bold text-gray-500">{dateText(order.createdAt)}</td>
+                    {isCancelled ? (
+                      <td colSpan={statusColumns} className="px-2 py-3.5">
+                        <StatusBadge theme={theme} status label="已取消" />
+                      </td>
                     ) : (
-                      <p className="py-4 text-center text-sm font-bold text-gray-500">目前沒有商品明細。</p>
+                      <>
+                        {showOrderStatus ? (
+                          <td className="px-2 py-3.5">
+                            {order.productType !== "stock" ? (
+                              <StatusBadge theme={theme} status label={orderStatusLabel[order.status] || order.status} />
+                            ) : (
+                              <span className="text-gray-300">-</span>
+                            )}
+                          </td>
+                        ) : null}
+                        <td className="px-2 py-3.5">
+                          <StatusBadge theme={theme} status label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
+                        </td>
+                        <td className="px-2 py-3.5">
+                          <StatusBadge theme={theme} status label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
+                        </td>
+                      </>
                     )}
-                    <dl className="mt-3 grid gap-2 text-sm font-bold text-penguin-gray sm:ml-auto sm:max-w-xs">
-                      <div className="flex justify-between"><dt>商品小計</dt><dd>{money(order.subtotal)}</dd></div>
-                      <div className="flex justify-between"><dt>運費</dt><dd>{money(order.shippingFee)}</dd></div>
-                      <div className="flex justify-between"><dt>優惠</dt><dd>-{money(order.discountAmount)}</dd></div>
-                      <div className="flex justify-between border-t border-penguin-peach pt-2 text-base font-black text-penguin-pink-dark"><dt>總計</dt><dd>{money(order.total)}</dd></div>
-                    </dl>
-                  </div>
-                ) : null}
-              </article>
-            );
-          })
-        ) : (
-          <div className="rounded-2xl bg-penguin-pink-light/50 px-4 py-8 text-center">
-            <PackageSearch className="mx-auto text-penguin-pink-dark" size={30} />
-            <p className="mt-3 text-sm font-bold text-gray-500">{emptyText}</p>
-          </div>
-        )}
-      </div>
+                    <td className="px-2 py-3.5 text-right">
+                      {loadingId === order.id ? (
+                        <span className="text-xs text-gray-400">讀取中</span>
+                      ) : (
+                        <ChevronDown
+                          size={18}
+                          className={`inline text-gray-400 transition-transform ${isOpen ? "rotate-180 text-penguin-pink-dark" : ""}`}
+                        />
+                      )}
+                    </td>
+                  </tr>
+
+                  {needsPayment ? (
+                    <tr>
+                      <td colSpan={fullSpan} className="px-2 pb-3.5">
+                        <div className="flex flex-wrap items-start gap-2">
+                          <a
+                            href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId || "")}`}
+                            className="inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white"
+                          >
+                            {order.paymentMethod === "atm" ? "查看轉帳資訊／付款" : "前往付款"}
+                          </a>
+                          {!(order.paymentMethod === "atm" && order.atmAccountIssued) ? (
+                            <CancelUnpaidOrderButton
+                              orderNo={order.orderNo}
+                              group={order.checkoutGroupId || ""}
+                              onCancelled={() =>
+                                setOrders((current) =>
+                                  current.map((item) =>
+                                    item.id === order.id
+                                      ? { ...item, status: "cancelled", paymentStatus: "failed", shippingStatus: "cancelled" }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : null}
+
+                  {isOpen ? (
+                    <tr>
+                      <td colSpan={fullSpan} className="px-2 pb-4">
+                        <div className="border-t border-dashed border-penguin-peach pt-1">
+                          {items.length ? (
+                            items.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex items-center gap-3 border-b border-dashed border-penguin-peach py-3 last:border-b-0"
+                              >
+                                <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-[10px] border border-penguin-peach bg-penguin-peach-light">
+                                  <PackageSearch size={20} className="text-penguin-pink-dark" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-black text-penguin-gray">
+                                    {item.productName}
+                                    {item.variantSpec ? <span className="text-gray-500">（{item.variantSpec}）</span> : null}
+                                  </p>
+                                  <p className="mt-0.5 text-xs font-bold text-gray-500">
+                                    {(orderTypeLabel[item.productType] || item.productType || "商品")} · {money(item.unitPrice)} × {item.quantity}
+                                  </p>
+                                </div>
+                                <p className="flex-shrink-0 font-black text-penguin-pink-dark">{money(item.subtotal)}</p>
+                              </div>
+                            ))
+                          ) : (
+                            <p className="py-4 text-center text-sm font-bold text-gray-500">目前沒有商品明細。</p>
+                          )}
+                          <dl className="mt-3 grid gap-2 text-sm font-bold text-penguin-gray sm:ml-auto sm:max-w-xs">
+                            <div className="flex justify-between"><dt>商品小計</dt><dd>{money(order.subtotal)}</dd></div>
+                            <div className="flex justify-between"><dt>運費</dt><dd>{money(order.shippingFee)}</dd></div>
+                            <div className="flex justify-between"><dt>優惠</dt><dd>-{money(order.discountAmount)}</dd></div>
+                            <div className="flex justify-between border-t border-penguin-peach pt-2 text-base font-black text-penguin-pink-dark"><dt>總計</dt><dd>{money(order.total)}</dd></div>
+                          </dl>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              );
+            })}
+          </table>
+        </div>
+      ) : (
+        <div className="rounded-2xl bg-penguin-pink-light/50 px-4 py-8 text-center">
+          <PackageSearch className="mx-auto text-penguin-pink-dark" size={30} />
+          <p className="mt-3 text-sm font-bold text-gray-500">{emptyText}</p>
+        </div>
+      )}
     </div>
   );
 }
