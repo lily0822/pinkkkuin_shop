@@ -25,6 +25,9 @@ export type MemberOrder = {
   status: string;
   paymentStatus: string;
   shippingStatus: string;
+  // 線上付款（信用卡／ATM）才有：用來顯示「前往付款」連結
+  paymentMethod?: string;
+  checkoutGroupId?: string;
   items?: MemberOrderItem[];
 };
 
@@ -168,6 +171,18 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                     )}
                   </div>
                 </button>
+
+                {order.paymentStatus === "pending" &&
+                order.status !== "cancelled" &&
+                order.checkoutGroupId &&
+                (order.paymentMethod === "credit_card" || order.paymentMethod === "atm") ? (
+                  <a
+                    href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId)}`}
+                    className="mt-3 inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white"
+                  >
+                    {order.paymentMethod === "atm" ? "查看轉帳資訊／付款" : "前往付款"}
+                  </a>
+                ) : null}
 
                 {isOpen ? (
                   <div className="mt-4 border-t border-dashed border-penguin-peach pt-1">

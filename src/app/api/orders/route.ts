@@ -341,16 +341,16 @@ export async function POST(request: NextRequest) {
   if (userData.user && orders.length) {
     const orderNos = orders.map((order) => order.orderNo || "").filter(Boolean);
     if (orderNos.length) {
+      // service_role 對 orders 只有 select 權限，不能直接 PATCH，所以用
+      // security definer 函式（只給 service_role 執行）綁定會員。
       try {
-        await fetch(
-          `${supabaseUrl}/rest/v1/orders?user_id=is.null&order_no=in.(${postgrestInList(orderNos)})`,
-          {
-            method: "PATCH",
-            headers: { ...serviceHeaders, Prefer: "return=minimal" },
-            body: JSON.stringify({ user_id: userData.user.id }),
-            cache: "no-store",
-          },
-        );
+        const linkResponse = await fetch(`${supabaseUrl}/rest/v1/rpc/link_storefront_orders_to_user`, {
+          method: "POST",
+          headers: serviceHeaders,
+          body: JSON.stringify({ p_order_nos: orderNos, p_user_id: userData.user.id }),
+          cache: "no-store",
+        });
+        if (!linkResponse.ok) console.error("訂單綁定會員失敗", linkResponse.status);
       } catch (error) {
         console.error("訂單綁定會員失敗", error instanceof Error ? error.message : "unknown");
       }

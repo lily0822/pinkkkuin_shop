@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { CheckCircle2 } from "lucide-react";
 import { formatPrice } from "@/lib/products";
+import { fetchPaymentOrder } from "@/lib/ecpay/payment-db";
 
 export const dynamic = "force-dynamic";
 
@@ -89,6 +90,25 @@ export default async function OrderSuccessPage({
   const orders = parseOrders(params.orders, params.orderNo || params.orderNos, total);
   const hasStore = params.shippingMethod === "convenience_store" && params.storeName;
 
+  // 線上付款（信用卡／ATM）的訂單：付款狀態一律讀資料庫的真實狀態，不採用網址上的值。
+  const firstOrderNo = orders[0]?.orderNo || "";
+  const paymentOrder =
+    firstOrderNo && params.checkoutGroupId ? await fetchPaymentOrder(firstOrderNo, params.checkoutGroupId) : null;
+  const isOnlinePayment = paymentOrder?.payment_method === "credit_card" || paymentOrder?.payment_method === "atm";
+  const paymentStatusValue = isOnlinePayment ? paymentOrder?.payment_status : params.paymentStatus;
+  const orderCancelled = isOnlinePayment && paymentOrder?.status === "cancelled";
+  const orderPaid = isOnlinePayment && paymentOrder?.payment_status === "paid" && !orderCancelled;
+  const canPay = isOnlinePayment && !orderPaid && !orderCancelled;
+  const payHref = `/api/payments/ecpay/start?orderNo=${encodeURIComponent(firstOrderNo)}&group=${encodeURIComponent(params.checkoutGroupId || "")}`;
+  const needsCardPayment = canPay && paymentOrder?.payment_method === "credit_card";
+  const atmAccount = canPay && paymentOrder?.payment_method === "atm" ? paymentOrder.atm_virtual_account : null;
+  const needsAtmAccount = canPay && paymentOrder?.payment_method === "atm" && !atmAccount;
+  const atmDeadline = paymentOrder?.payment_expires_at
+    ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "medium", timeStyle: "short", hour12: false }).format(
+        new Date(new Date(paymentOrder.payment_expires_at).getTime() - 60 * 1000),
+      )
+    : "";
+
   return (
     <main className="mx-auto max-w-3xl px-4 py-14 sm:px-6 lg:px-8">
       <section className="rounded-3xl border-2 border-penguin-peach bg-white p-8 text-center shadow-xl">
@@ -140,7 +160,7 @@ export default async function OrderSuccessPage({
           </div>
           <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
             <span>付款狀態</span>
-            <span className="font-black text-penguin-gray">{paymentStatusLabel(params.paymentStatus)}</span>
+            <span className="font-black text-penguin-gray">{orderCancelled ? "已取消（逾期未付款）" : paymentStatusLabel(paymentStatusValue)}</span>
           </div>
           <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
             <span>配送方式</span>
@@ -160,9 +180,36 @@ export default async function OrderSuccessPage({
             <span className="font-black text-penguin-gray">{statusLabel(params.shippingStatus)}</span>
           </div>
         </div>
-        <p className="mt-5 text-sm font-bold leading-6 text-gray-500">
-          我們已收到你的訂單。正式付款與出貨流程會依商店公告與後續通知處理。
-        </p>
+        {atmAccount ? (
+          <div className="mx-auto mt-5 max-w-md rounded-3xl border-2 border-penguin-pink-dark/30 bg-white p-5 text-left">
+            <p className="text-sm font-black text-penguin-pink-dark">請在期限內完成 ATM 轉帳</p>
+            <div className="mt-3 space-y-2 text-sm font-bold text-gray-500">
+              <div className="flex justify-between gap-4"><span>銀行代碼</span><span className="font-black text-penguin-gray">{paymentOrder?.atm_bank_code}</span></div>
+              <div className="flex justify-between gap-4"><span>轉帳帳號</span><span className="font-black text-penguin-gray">{atmAccount}</span></div>
+              <div className="flex justify-between gap-4"><span>應付金額</span><span className="font-black text-penguin-pink-dark">{formatPrice(Math.round(Number(paymentOrder?.total || 0)))}</span></div>
+              {atmDeadline ? <div className="flex justify-between gap-4"><span>繳費期限</span><span className="font-black text-penguin-gray">{atmDeadline}</span></div> : null}
+            </div>
+            <p className="mt-3 text-xs font-bold leading-5 text-gray-500">轉帳金額必須與應付金額相同，逾期未繳款訂單會自動取消。同一份資訊也已寄到你的 Email。</p>
+          </div>
+        ) : null}
+        {needsCardPayment || needsAtmAccount ? (
+          <div className="mt-5">
+            <p className="text-sm font-bold leading-6 text-gray-500">
+              {needsCardPayment ? "你的訂單還沒完成付款，請在 30 分鐘內完成信用卡付款。" : "你還沒取得 ATM 轉帳帳號，請在 30 分鐘內前往取號。"}
+            </p>
+            <a href={payHref} className="mt-3 inline-flex h-11 items-center rounded-full bg-penguin-pink-dark px-6 text-sm font-black text-white shadow-md">
+              {needsCardPayment ? "前往付款" : "取得轉帳帳號"}
+            </a>
+          </div>
+        ) : orderPaid ? (
+          <p className="mt-5 text-sm font-bold leading-6 text-emerald-600">付款完成！我們會盡快安排出貨。</p>
+        ) : orderCancelled ? (
+          <p className="mt-5 text-sm font-bold leading-6 text-red-500">此訂單因逾期未付款已自動取消，商品庫存已釋出。如仍想購買請重新下單。</p>
+        ) : (
+          <p className="mt-5 text-sm font-bold leading-6 text-gray-500">
+            我們已收到你的訂單。正式付款與出貨流程會依商店公告與後續通知處理。
+          </p>
+        )}
         <Link href="/category/in_stock" className="mt-6 inline-flex h-11 items-center rounded-full bg-penguin-pink-dark px-6 text-sm font-black text-white shadow-md">
           繼續逛商品
         </Link>

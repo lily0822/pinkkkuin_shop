@@ -349,6 +349,20 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
       }
 
       clearSelectedItems();
+
+      // 信用卡／ATM：建單後直接導去綠界付款頁（卡號只會輸入在綠界的頁面，
+      // 本站完全不接觸）。導走後的狀態、ATM 帳號與重新付款都在訂單成功頁。
+      const firstOrderNo = createdOrders[0]?.orderNo || "";
+      if (
+        isStockCart &&
+        (form.paymentMethod === "credit_card" || form.paymentMethod === "atm") &&
+        firstOrderNo &&
+        result.checkoutGroupId
+      ) {
+        window.location.href = `/api/payments/ecpay/start?orderNo=${encodeURIComponent(firstOrderNo)}&group=${encodeURIComponent(result.checkoutGroupId)}`;
+        return;
+      }
+
       const totalAmount = createdOrders.reduce((sum, order) => sum + Number(order.total || 0), 0);
       const shippingFeeAmount = createdOrders.reduce((sum, order) => sum + Number(order.shippingFee || 0), 0);
       const params = new URLSearchParams({
