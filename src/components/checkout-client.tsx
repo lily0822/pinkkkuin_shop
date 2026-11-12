@@ -35,7 +35,9 @@ const initialForm: CheckoutForm = {
   note: "",
 };
 
-type SelectedStoreInfo = { storeId: string; storeName: string; storeAddress: string };
+const CHECKOUT_DRAFT_KEY = "pinkkkuin_checkout_draft";
+
+type SelectedStoreInfo ={ storeId: string; storeName: string; storeAddress: string };
 
 function isTaiwanMobile(value: string) {
   return /^09\d{8}$/.test(value.trim());
@@ -193,6 +195,21 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
     }
   }, [router]);
 
+  // 從選店頁回來時，把導走前暫存的表單資料還原（只還原一次）。
+  useEffect(() => {
+    try {
+      const raw = window.sessionStorage.getItem(CHECKOUT_DRAFT_KEY);
+      if (!raw) return;
+      window.sessionStorage.removeItem(CHECKOUT_DRAFT_KEY);
+      const saved = JSON.parse(raw) as Partial<CheckoutForm>;
+      if (saved && typeof saved === "object") {
+        setForm((current) => ({ ...current, ...saved }));
+      }
+    } catch {
+      // 讀不到就維持空白表單
+    }
+  }, []);
+
   useEffect(() => {
     if (!meetupAvailable && form.shippingMethod === "meetup") {
       setForm((current) => ({
@@ -243,6 +260,25 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
 
   function handleSelectStore() {
     if (!stockCartHash) return;
+    // 選店會整頁導去綠界再導回來，頁面重新載入會讓表單清空，所以導走前
+    // 先把已填的資料暫存在這個分頁的 sessionStorage（回來後讀取並立刻
+    // 刪除）。疑似信用卡號的欄位一律不存（安全規則 1）。
+    try {
+      const safe = (value: string) => (containsCreditCardNumber(value) ? "" : value);
+      const draftToSave: CheckoutForm = {
+        ...form,
+        customerName: safe(form.customerName),
+        customerEmail: safe(form.customerEmail),
+        recipientName: safe(form.recipientName),
+        postalCode: safe(form.postalCode),
+        shippingAddress: safe(form.shippingAddress),
+        note: safe(form.note),
+        shippingMethod: "convenience_store",
+      };
+      window.sessionStorage.setItem(CHECKOUT_DRAFT_KEY, JSON.stringify(draftToSave));
+    } catch {
+      // 無痕模式等情況存不了就算了，只是回來要重填
+    }
     window.location.href = `/api/checkout/convenience-store/start?cartHash=${encodeURIComponent(stockCartHash)}`;
   }
 
