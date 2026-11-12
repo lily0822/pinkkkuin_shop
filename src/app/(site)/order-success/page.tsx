@@ -195,7 +195,7 @@ export default async function OrderSuccessPage({
               <div className="flex justify-between gap-4"><span>應付金額</span><span className="font-black text-penguin-pink-dark">{formatPrice(Math.round(Number(paymentOrder?.total || 0)))}</span></div>
               {atmDeadline ? <div className="flex justify-between gap-4"><span>繳費期限</span><span className="font-black text-penguin-gray">{atmDeadline}</span></div> : null}
             </div>
-            <p className="mt-3 text-xs font-bold leading-5 text-gray-500">轉帳金額必須與應付金額相同，逾期未繳款訂單會自動取消。同一份資訊也已寄到你的 Email。</p>
+            <p className="mt-3 text-xs font-bold leading-5 text-gray-500">轉帳金額必須與應付金額相同，逾期未繳款訂單會自動取消。轉帳資訊也會寄一份到你的 Email。</p>
           </div>
         ) : null}
         {needsCardPayment || needsAtmAccount ? (
@@ -207,6 +207,8 @@ export default async function OrderSuccessPage({
               {needsCardPayment ? "前往付款" : "取得轉帳帳號"}
             </a>
           </div>
+        ) : atmAccount ? (
+          <p className="mt-5 text-sm font-bold leading-6 text-gray-500">轉帳完成後系統會自動確認付款，確認後我們會盡快安排出貨。</p>
         ) : orderPaid ? (
           <p className="mt-5 text-sm font-bold leading-6 text-emerald-600">付款完成！我們會盡快安排出貨。</p>
         ) : orderCancelled ? (
