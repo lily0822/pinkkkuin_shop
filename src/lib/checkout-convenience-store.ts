@@ -164,13 +164,18 @@ function isSecureRequest(request: NextRequest) {
 }
 
 function cookieHeader(name: string, value: string, request: NextRequest, maxAgeSeconds: number) {
+  // 綠界地圖選完店後，是從 ecpay 網域用「跨站 POST」把使用者導回我們的
+  // callback。SameSite=Lax 的 cookie 在跨站 POST 不會送出，callback 讀不到
+  // pending cookie 就會判定「門市選擇失敗」；而且跨站 POST 回應也不能寫入
+  // Lax cookie。所以 HTTPS 下用 SameSite=None（必須搭配 Secure）。
+  const secure = isSecureRequest(request);
   const parts = [
     `${name}=${value}`,
     "Path=/",
     "HttpOnly",
-    "SameSite=Lax",
+    secure ? "SameSite=None" : "SameSite=Lax",
     `Max-Age=${maxAgeSeconds}`,
-    isSecureRequest(request) ? "Secure" : "",
+    secure ? "Secure" : "",
   ].filter(Boolean);
   return parts.join("; ");
 }
