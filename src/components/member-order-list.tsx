@@ -53,6 +53,20 @@ const orderTypeLabel: Record<string, string> = {
   preorder: "預購",
 };
 
+// 預購／連線下單分頁的「訂單狀態」欄用這組細項狀態；現貨分頁維持只顯示
+// 已下單／已取消（見下面 StatusBadge 呼叫處的 productType 判斷），兩者
+// 共用同一個 StatusBadge 配色規則（status.ts 定義的已出貨/已完成綠、
+// 待處理/新訂單灰、其他偏紅粉）。
+const orderStatusLabel: Record<string, string> = {
+  new: "新訂單",
+  pending: "待處理",
+  paid: "已付款",
+  processing: "處理中",
+  shipped: "已出貨",
+  completed: "已完成",
+  cancelled: "已取消",
+};
+
 const paymentStatusLabel: Record<string, string> = {
   pending: "待付款",
   paid: "已付款",
@@ -181,7 +195,11 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                     <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-gray">{dateText(order.createdAt)}</td>
                     <td className="px-2 py-3.5 text-center">
                       <div className="flex flex-col items-center gap-2">
-                        <StatusBadge theme={theme} status label={isCancelled ? "已取消" : "已下單"} />
+                        {order.productType === "stock" ? (
+                          <StatusBadge theme={theme} status label={isCancelled ? "已取消" : "已下單"} />
+                        ) : (
+                          <StatusBadge theme={theme} status label={orderStatusLabel[order.status] || order.status} />
+                        )}
                         {needsPayment ? (
                           <a
                             href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId || "")}`}
