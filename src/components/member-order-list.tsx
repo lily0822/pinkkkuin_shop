@@ -264,7 +264,7 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                   {isOpen ? (
                     <tr>
                       <td colSpan={fullSpan} className="px-2 pb-4">
-                        <div className="grid border-t border-dashed border-penguin-peach pt-3 md:grid-cols-4">
+                        <div className="grid border-t border-dashed border-gray-300 pt-3 md:grid-cols-4">
                           <div className="min-w-0 pb-4 md:col-span-3 md:pb-0 md:pr-6">
                             {items.length ? (
                               <div className="overflow-x-auto">
@@ -310,7 +310,7 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                               <p className="py-4 text-center text-sm font-bold text-gray-500">目前沒有商品明細。</p>
                             )}
                           </div>
-                          <dl className="grid content-start gap-2 border-t border-penguin-peach pt-4 text-sm font-bold text-penguin-gray md:border-l md:border-t-0 md:pl-6 md:pt-1">
+                          <dl className="grid content-start gap-2 border-t border-gray-300 pt-4 text-sm font-bold text-penguin-gray md:border-l md:border-t-0 md:pl-6 md:pt-1">
                             <div className="flex justify-between gap-3"><dt>商品小計</dt><dd>{moneyPlain(order.subtotal)}</dd></div>
                             <div className="flex justify-between gap-3"><dt>運費</dt><dd>{moneyPlain(order.shippingFee)}</dd></div>
                             <div className="flex justify-between gap-3"><dt>優惠</dt><dd>-{moneyPlain(order.discountAmount)}</dd></div>
