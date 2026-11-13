@@ -3,35 +3,28 @@
 -- ⚠️ 只貼到 Staging 的 Supabase SQL Editor。這支檔案不會被任何程式自動執行。
 -- 不要貼到 Production。
 --
--- 這 6 筆跟 202611120002 清掉的 PKS2026111100001 情況不一樣：使用者回報
--- 「所有相關訂單都已取消」。依現有的取消流程（客人自行取消
--- cancel_unpaid_order_by_customer、逾期自動取消 expire_unpaid_orders），
--- 訂單變成 cancelled 的同一個交易裡就已經把庫存加回去了——所以這支檔案
--- 刻意「不」重複加回庫存，只刪資料列。如果重複加回庫存，會讓庫存數字
--- 比正確值多出一份。
+-- 這 6 筆的實際狀態（2026-11-13 從 Staging 讀到）：
+--   PKS2026111200002  已付款      花小兔／豹紋款 x1   庫存還佔著
+--   PKS2026111200003  已付款      維尼楓葉／特殊款 x1 庫存還佔著
+--   PKS2026111200004  已付款      花小兔／豹紋款 x1   庫存還佔著
+--   PKS2026111200005  待付款(ATM) 花小兔／豹紋款 x1   庫存還佔著
+--   PKS26111200006    已取消      維尼楓葉／預設款 x1 取消時庫存已還原
+--   PKS26111200007    已取消      維尼楓葉／預設款 x1 取消時庫存已還原
 --
--- 安全檢查（兩層）：
---   1) 這 6 個 order_no 必須剛好對到 6 筆、且每一筆都是
---      source='shop_frontend' 且 status='cancelled'——不是的話整個中止，
---      不會刪到還沒取消、庫存還沒還原的訂單。
---   2) 刪除前另外印出「維尼楓葉／預設款」目前的庫存數字給你核對是否是 2
---      （使用者提供的現況）。這一步只印出來給你看，不會因為數字不是 2
---      就自動中止——因為這支檔案的安全邊界只保證「這 6 筆訂單是已取消
---      才刪」，不是幫你判斷「全站庫存對不對」這個更大的問題（同一款商品
---      可能還有其他不相關的真實訂單在動它）。如果下面印出來的數字不是
---      2，先停下來人工確認原因，不要急著往下貼交易區塊。
+-- 所以做法是：
+--   1) 只對「不是已取消」的 4 筆（002～005）把庫存加回去；
+--      已取消的 006、007 不重複加回（取消流程已經還原過）。
+--   2) 再刪除全部 6 筆（ecpay_payment_attempts 會跟著 on delete cascade 一起刪）。
 --
--- 這份清單只收了使用者這次點名的 6 筆。本機檔案（AI_HANDOFF.md、
--- supabase/manual-fixes/ 其他檔案）搜過一輪，没有找到其他遺漏的測試
--- order_no 記錄；但這次沒有資料庫讀取權限，無法直接查 Staging 現況
--- 確認真的沒有別的測試單，如果之後還有新的測試單，需要另外處理。
+-- 安全檢查（在交易裡，不符合就整個中止、什麼都不動）：
+--   * 這 6 個 order_no 必須剛好對到 6 筆，且都是 source='shop_frontend'。
+--   * 其中 status<>'cancelled' 的必須剛好是 4 筆（002～005）。
 
 -- 1) 環境檢查（確認是 Staging）
 select current_database() as database_name, now() as checked_at;
 
--- 2) 刪除前預覽：這 6 筆訂單目前的狀態
-select id, order_no, customer_name, order_type, subtotal, shipping_fee, total,
-       payment_status, shipping_status, status, cancel_reason, source, created_at
+-- 2) 刪除前預覽：訂單狀態
+select order_no, status, payment_status, shipping_status, source, total, cancel_reason
   from orders
  where order_no = any(array[
    'PKS2026111200002', 'PKS2026111200003', 'PKS2026111200004',
@@ -39,43 +32,70 @@ select id, order_no, customer_name, order_type, subtotal, shipping_fee, total,
  ])
  order by order_no;
 
-select o.order_no, oi.product_name, oi.variant_id, oi.product_id, oi.quantity, oi.unit_price
-  from order_items oi
-  join orders o on o.id = oi.order_id
- where o.order_no = any(array[
-   'PKS2026111200002', 'PKS2026111200003', 'PKS2026111200004',
-   'PKS2026111200005', 'PKS26111200006', 'PKS26111200007'
- ])
- order by o.order_no;
-
--- 2b) 唯讀核對：目前「維尼楓葉／預設款」的庫存（只是印出來給你核對，
--- 不會因為不是 2 就中止下面的刪除）
+-- 2b) 刪除前預覽：受影響款式目前的庫存
+--     預期之後：花小兔／豹紋款 +3、維尼楓葉／特殊款 +1、維尼楓葉／預設款不變
 select p.name as product_name, v.spec as variant_spec, v.stock_quantity
   from product_variants v
   join products p on p.id = v.product_id
- where p.name = '維尼楓葉'
-   and v.spec = '預設款';
+ where (p.name = '花小兔' and v.spec = '豹紋款')
+    or (p.name = '維尼楓葉' and v.spec in ('特殊款', '預設款'))
+ order by p.name, v.spec;
 
--- 3) 刪除（不動庫存——這 6 筆已經是 cancelled，庫存已經在取消時還原過）
+-- 3) 還原庫存 + 刪除（同一個交易）
 begin;
 
 do $$
 declare
-  match_count integer;
+  total_count integer;
+  uncancelled_count integer;
 begin
-  select count(*) into match_count
+  select count(*),
+         count(*) filter (where status <> 'cancelled')
+    into total_count, uncancelled_count
     from orders
    where order_no = any(array[
      'PKS2026111200002', 'PKS2026111200003', 'PKS2026111200004',
      'PKS2026111200005', 'PKS26111200006', 'PKS26111200007'
    ])
-     and source = 'shop_frontend'
-     and status = 'cancelled';
+     and source = 'shop_frontend';
 
-  if match_count <> 6 then
-    raise exception '安全檢查沒通過（符合「source=shop_frontend 且 status=cancelled」條件的訂單筆數是 %，預期剛好 6），中止，請人工確認後再試。', match_count;
+  if total_count <> 6 or uncancelled_count <> 4 then
+    raise exception '安全檢查沒通過（shop_frontend 訂單共 % 筆、其中未取消 % 筆，預期 6 筆與 4 筆），中止，請人工確認後再試。', total_count, uncancelled_count;
   end if;
 end $$;
+
+-- 只還原「未取消」訂單的庫存
+update product_variants v
+   set stock_quantity = v.stock_quantity + s.qty
+  from (
+    select oi.variant_id, sum(oi.quantity) as qty
+      from order_items oi
+      join orders o on o.id = oi.order_id
+     where o.order_no = any(array[
+             'PKS2026111200002', 'PKS2026111200003', 'PKS2026111200004',
+             'PKS2026111200005', 'PKS26111200006', 'PKS26111200007'
+           ])
+       and o.status <> 'cancelled'
+       and oi.variant_id is not null
+     group by oi.variant_id
+  ) s
+ where v.id = s.variant_id;
+
+update products p
+   set stock_quantity = p.stock_quantity + s.qty
+  from (
+    select oi.product_id, sum(oi.quantity) as qty
+      from order_items oi
+      join orders o on o.id = oi.order_id
+     where o.order_no = any(array[
+             'PKS2026111200002', 'PKS2026111200003', 'PKS2026111200004',
+             'PKS2026111200005', 'PKS26111200006', 'PKS26111200007'
+           ])
+       and o.status <> 'cancelled'
+       and oi.variant_id is null
+     group by oi.product_id
+  ) s
+ where p.id = s.product_id;
 
 delete from order_items
  where order_id in (
@@ -101,9 +121,10 @@ select count(*) as remaining_rows
    'PKS2026111200005', 'PKS26111200006', 'PKS26111200007'
  ]);
 
--- 5) 再印一次「維尼楓葉／預設款」庫存，確認這支檔案沒有動到它
+-- 5) 確認庫存（花小兔／豹紋款比刪除前多 3、維尼楓葉／特殊款多 1、預設款不變）
 select p.name as product_name, v.spec as variant_spec, v.stock_quantity
   from product_variants v
   join products p on p.id = v.product_id
- where p.name = '維尼楓葉'
-   and v.spec = '預設款';
+ where (p.name = '花小兔' and v.spec = '豹紋款')
+    or (p.name = '維尼楓葉' and v.spec in ('特殊款', '預設款'))
+ order by p.name, v.spec;
