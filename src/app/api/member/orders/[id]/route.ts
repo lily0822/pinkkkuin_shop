@@ -109,11 +109,19 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const orderItems = Array.isArray(data.order_items) ? (data.order_items as Array<Record<string, unknown>>) : [];
     const productIds = Array.from(new Set(orderItems.map((item) => String(item.product_id || "")).filter(Boolean)));
     if (productIds.length) {
-      const { data: imageRows } = await supabase
-        .from("product_images")
-        .select("product_id,variant_id,secure_url,sort_order,is_primary")
-        .in("product_id", productIds);
-      const sorted = (imageRows || [])
+      // 訂單已確認屬於這位會員；商品圖片是公開資料，改用伺服器端金鑰讀取，
+      // 不受會員身分的資料表權限影響。
+      const baseUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "");
+      const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+      let imageRows: Array<{ product_id: string; variant_id: string | null; secure_url: string; sort_order: number | null; is_primary: boolean | null }> = [];
+      if (baseUrl && serviceKey) {
+        const url = new URL(`${baseUrl}/rest/v1/product_images`);
+        url.searchParams.set("select", "product_id,variant_id,secure_url,sort_order,is_primary");
+        url.searchParams.set("product_id", `in.(${productIds.join(",")})`);
+        const response = await fetch(url, { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` }, cache: "no-store" });
+        if (response.ok) imageRows = await response.json();
+      }
+      const sorted = imageRows
         .filter((row) => row.secure_url)
         .sort((a, b) => Number(b.is_primary ? 1 : 0) - Number(a.is_primary ? 1 : 0) || Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
       for (const row of sorted) {
