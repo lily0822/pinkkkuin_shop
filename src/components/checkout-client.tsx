@@ -109,9 +109,9 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  // 被擋單時的提示位置先留著，這階段不會有任何地方把它設成非空字串，
-  // 純粹是 UI 佔位（階段2規格明確要求：先留位置，不實作判斷邏輯）。
-  const [blockedMessage] = useState("");
+  // 階段2留的 UI 佔位，階段A（黑名單）接上：伺服器判斷帳號/手機達到黑名單
+  // 門檻時回 403 + blocked:true，顯示在這裡而不是走下面一般的 submitError。
+  const [blockedMessage, setBlockedMessage] = useState("");
 
   // 運費只套用在「現貨」那一張單（拆單後預購不受影響），所以門檻判斷只
   // 看購物車裡現貨商品的小計，不含預購商品金額。這裡算出來的只是給
@@ -343,6 +343,7 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitError("");
+    setBlockedMessage("");
     if (!validate()) {
       // 驗證沒過：等錯誤訊息畫出來後，自動捲到第一個有問題的欄位
       setScrollToErrorTick((tick) => tick + 1);
@@ -361,10 +362,25 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
       const result = await response.json().catch(() => null) as {
         ok?: boolean;
         error?: string;
+        blocked?: boolean;
         checkoutGroupId?: string | null;
         orders?: Array<{ orderNo?: string; orderType?: string; total?: number; shippingFee?: number; paymentStatus?: string; shippingStatus?: string }>;
         order?: { orderNo?: string; orderType?: string; total?: number; shippingFee?: number; paymentStatus?: string; shippingStatus?: string };
       } | null;
+
+      // 未登入（session 在填表期間過期等情況）：導去登入頁，登入後回結帳頁；
+      // 購物車放在 localStorage，不受這次請求失敗影響。
+      if (response.status === 401) {
+        window.location.href = `/login?next=${encodeURIComponent("/checkout")}`;
+        return;
+      }
+      // 黑名單擋單：顯示在表單上方的專用提示，不是一般的送出失敗訊息。
+      if (response.status === 403 && result?.blocked) {
+        setBlockedMessage(result.error || "此訂單無法成立，請聯繫客服。");
+        setSubmitting(false);
+        return;
+      }
+
       const createdOrders = Array.isArray(result?.orders) && result.orders.length
         ? result.orders
         : result?.order

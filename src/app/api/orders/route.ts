@@ -4,6 +4,7 @@ import { sendOrderCreatedLineNotification } from "@/lib/line/admin-notifications
 import { sendMemberLineOrderNotification } from "@/lib/line/member-notifications";
 import { isMemberDisabled } from "@/lib/member/status";
 import { appendSupabaseCookies, createSupabaseRouteClient } from "@/lib/supabase/route";
+import { isStorefrontCustomerBlacklisted } from "@/lib/blacklist";
 import {
   CREDIT_CARD_DATA_ERROR,
   containsCreditCardNumber,
@@ -263,6 +264,17 @@ export async function POST(request: NextRequest) {
   const cookieResponse = NextResponse.json({ ok: true });
   const supabase = createSupabaseRouteClient(request, cookieResponse);
 
+  // 不開放訪客結帳：未登入一律擋在這裡，不能只靠前端（結帳頁本身也會在
+  // Server Component 擋，見 src/app/(site)/checkout/page.tsx）。前端收到
+  // 401 會導去登入頁，購物車是 localStorage，不受這次請求失敗影響。
+  const { data: userData } = await supabase.auth.getUser();
+  if (!userData.user) {
+    return appendSupabaseCookies(jsonError("請先登入會員後再結帳。", 401), cookieResponse);
+  }
+  if (await isMemberDisabled(supabase, userData.user.id)) {
+    return appendSupabaseCookies(jsonError("會員帳號目前已停用，請聯繫客服。", 403), cookieResponse);
+  }
+
   let body: CheckoutPayload;
   try {
     body = await request.json();
@@ -273,6 +285,20 @@ export async function POST(request: NextRequest) {
   const payload = normalizePayload(body);
   const validationError = validatePayload(payload);
   if (validationError) return jsonError(validationError);
+
+  // 黑名單：帳號（登入會員 email）或手機（結帳表單填的客人手機）任一符合
+  // 門檻就擋，不建立訂單、不扣庫存。門檻讀後台設定，不寫死。
+  const blacklisted = await isStorefrontCustomerBlacklisted({
+    account: userData.user.email,
+    phone: payload.customer.phone,
+  });
+  if (blacklisted) {
+    return appendSupabaseCookies(
+      NextResponse.json({ ok: false, error: "此訂單無法成立，請聯繫客服。", blocked: true }, { status: 403 }),
+      cookieResponse,
+    );
+  }
+
   try {
     const compositionError = await validateItemComposition(payload, supabaseUrl, supabaseKey);
     if (compositionError) return jsonError(compositionError);
@@ -289,14 +315,6 @@ export async function POST(request: NextRequest) {
       convenienceStoreName: resolved.store.storeName,
       convenienceStoreAddress: resolved.store.storeAddress,
     });
-  }
-
-  const { data: userData } = await supabase.auth.getUser();
-  if (userData.user && await isMemberDisabled(supabase, userData.user.id)) {
-    return appendSupabaseCookies(
-      jsonError("會員帳號目前已停用，請登出後以訪客身分結帳或聯繫客服。", 403),
-      cookieResponse,
-    );
   }
 
   // 下單只能走伺服器：create_storefront_order 只開放 service_role 執行
