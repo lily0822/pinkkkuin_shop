@@ -100,7 +100,7 @@ function StatusBadge({ theme, label, status }: { theme: OrderListTheme; label: s
         ? "bg-gray-200"
         : "bg-[#FFB8C6]";
   return (
-    <span className={`inline-flex w-fit rounded-full px-3 py-1 ${status ? "text-sm" : "text-xs"} font-black text-[#111] ${color}`}>
+    <span className={`inline-flex w-fit rounded-full px-3 py-1 ${status ? "text-sm" : "text-xs"} font-black text-penguin-gray ${color}`}>
       {label || "-"}
     </span>
   );
@@ -185,7 +185,7 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                           <a
                             href={`/order-success?orderNos=${encodeURIComponent(order.orderNo)}&checkoutGroupId=${encodeURIComponent(order.checkoutGroupId || "")}`}
                             onClick={(event) => event.stopPropagation()}
-                            className="inline-flex w-fit items-center rounded-full border-2 border-[#E8455F] bg-[#FFB8C6] px-3 py-0.5 text-sm font-black !text-[#111]"
+                            className="inline-flex w-fit items-center rounded-full border-2 border-[#E8455F] bg-[#FFB8C6] px-3 py-0.5 text-sm font-black !text-penguin-gray"
                           >
                             {order.paymentMethod === "atm" ? "點我轉帳" : "點我付款"}
                           </a>

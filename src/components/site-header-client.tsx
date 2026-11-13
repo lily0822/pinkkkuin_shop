@@ -182,7 +182,7 @@ export function SiteHeaderClient({ brand, announcements = [], navigationItems = 
                 <Link href="/member" className={`hidden md:flex ${headerActionButtonBase} border-penguin-peach bg-white text-penguin-gray hover:bg-penguin-pink-light`}>
                   <UserRound size={15} strokeWidth={2} />
                   <span className={headerActionTextClass} style={headerActionTextStyle}>
-                    會員
+                    會員專區
                   </span>
                 </Link>
                 <button type="button" onClick={logoutMember} className={`hidden md:flex ${headerActionButtonBase} border-gray-200 bg-white text-penguin-gray hover:bg-gray-50`}>
