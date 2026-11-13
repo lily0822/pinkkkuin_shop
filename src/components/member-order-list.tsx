@@ -250,41 +250,39 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                           <div className="min-w-0 pb-4 md:col-span-3 md:pb-0 md:pr-6">
                             {items.length ? (
                               <div className="overflow-x-auto">
-                                <table className="w-full min-w-[460px] border-collapse text-sm text-penguin-gray">
+                                <table className="w-full min-w-[520px] border-collapse text-sm text-penguin-gray">
                                   <thead>
-                                    <tr className="bg-gray-100 text-sm font-bold text-gray-600">
-                                      <th className="px-3 py-2.5 text-left">商品</th>
-                                      <th className="w-24 px-2 py-2.5 text-center">單價</th>
-                                      <th className="w-20 px-2 py-2.5 text-center">數量</th>
-                                      <th className="w-24 px-2 py-2.5 text-center">總計</th>
+                                    <tr className="border-b border-penguin-peach text-xs font-black text-gray-500">
+                                      <th className="w-16 px-2 py-2 text-left">商品圖</th>
+                                      <th className="px-2 py-2 text-left">商品名稱</th>
+                                      <th className="px-2 py-2 text-center">規格</th>
+                                      <th className="px-2 py-2 text-center">數量</th>
+                                      <th className="px-2 py-2 text-right">單價</th>
+                                      <th className="px-2 py-2 text-right">總計</th>
                                     </tr>
                                   </thead>
                                   <tbody>
                                     {items.map((item) => (
-                                      <tr key={item.id} className="border-b border-penguin-peach last:border-b-0">
-                                        <td className="px-3 py-3">
-                                          <div className="flex items-center gap-3">
-                                            {item.imageUrl ? (
-                                              // eslint-disable-next-line @next/next/no-img-element
-                                              <img
-                                                src={item.imageUrl}
-                                                alt={item.productName}
-                                                className="h-14 w-14 flex-shrink-0 rounded-[10px] border border-penguin-peach object-cover"
-                                              />
-                                            ) : (
-                                              <div className="flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-[10px] border border-penguin-peach bg-penguin-peach-light">
-                                                <PackageSearch size={22} className="text-gray-400" />
-                                              </div>
-                                            )}
-                                            <div className="min-w-0">
-                                              <p className="font-black">{item.productName}</p>
-                                              {item.variantSpec ? <p className="mt-0.5 text-xs font-bold text-gray-500">{item.variantSpec}</p> : null}
+                                      <tr key={item.id} className="border-b border-dashed border-penguin-peach last:border-b-0">
+                                        <td className="px-2 py-2.5">
+                                          {item.imageUrl ? (
+                                            // eslint-disable-next-line @next/next/no-img-element
+                                            <img
+                                              src={item.imageUrl}
+                                              alt={item.productName}
+                                              className="h-12 w-12 rounded-[10px] border border-penguin-peach object-cover"
+                                            />
+                                          ) : (
+                                            <div className="flex h-12 w-12 items-center justify-center rounded-[10px] border border-penguin-peach bg-penguin-peach-light">
+                                              <PackageSearch size={20} className="text-gray-400" />
                                             </div>
-                                          </div>
+                                          )}
                                         </td>
-                                        <td className="whitespace-nowrap px-2 py-3 text-center font-bold">{moneyPlain(item.unitPrice)}</td>
-                                        <td className="px-2 py-3 text-center font-bold">{item.quantity}</td>
-                                        <td className="whitespace-nowrap px-2 py-3 text-center font-black">{moneyPlain(item.subtotal)}</td>
+                                        <td className="px-2 py-2.5 font-black">{item.productName}</td>
+                                        <td className="px-2 py-2.5 text-center font-bold">{item.variantSpec || "-"}</td>
+                                        <td className="px-2 py-2.5 text-center font-bold">{item.quantity}</td>
+                                        <td className="whitespace-nowrap px-2 py-2.5 text-right font-bold">{moneyPlain(item.unitPrice)}</td>
+                                        <td className="whitespace-nowrap px-2 py-2.5 text-right font-black">{moneyPlain(item.subtotal)}</td>
                                       </tr>
                                     ))}
                                   </tbody>
