@@ -16,7 +16,7 @@ function isUuid(value: string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
-function mapOrderDetail(row: Record<string, unknown>) {
+function mapOrderDetail(row: Record<string, unknown>, images: Map<string, string> = new Map()) {
   const items = Array.isArray(row.order_items) ? row.order_items : [];
   return {
     id: String(row.id || ""),
@@ -40,6 +40,7 @@ function mapOrderDetail(row: Record<string, unknown>) {
         unitPrice: Number(record.unit_price || 0),
         quantity: Number(record.quantity || 0),
         subtotal: Number(record.subtotal || 0),
+        imageUrl: images.get(`${record.product_id || ""}|${record.variant_id || ""}`) || images.get(`${record.product_id || ""}|`) || "",
       };
     }),
   };
@@ -85,7 +86,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
         product_type,
         unit_price,
         quantity,
-        subtotal
+        subtotal,
+        product_id,
+        variant_id
       )
     `)
     .eq("user_id", user.id);
@@ -100,8 +103,30 @@ export async function GET(request: NextRequest, context: RouteContext) {
     return appendSupabaseCookies(authJsonError("找不到訂單。", 404), cookieResponse);
   }
 
+  // 補上商品圖片（規格專屬圖優先，否則商品主圖）；讀不到就不顯示圖片，不影響明細。
+  const images = new Map<string, string>();
+  try {
+    const orderItems = Array.isArray(data.order_items) ? (data.order_items as Array<Record<string, unknown>>) : [];
+    const productIds = Array.from(new Set(orderItems.map((item) => String(item.product_id || "")).filter(Boolean)));
+    if (productIds.length) {
+      const { data: imageRows } = await supabase
+        .from("product_images")
+        .select("product_id,variant_id,secure_url,sort_order,is_primary")
+        .in("product_id", productIds);
+      const sorted = (imageRows || [])
+        .filter((row) => row.secure_url)
+        .sort((a, b) => Number(b.is_primary ? 1 : 0) - Number(a.is_primary ? 1 : 0) || Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
+      for (const row of sorted) {
+        const key = `${row.product_id}|${row.variant_id || ""}`;
+        if (!images.has(key)) images.set(key, String(row.secure_url));
+      }
+    }
+  } catch {
+    // 圖片只是輔助資訊，失敗就略過
+  }
+
   return appendSupabaseCookies(
-    NextResponse.json({ ok: true, order: mapOrderDetail(data) }),
+    NextResponse.json({ ok: true, order: mapOrderDetail(data, images) }),
     cookieResponse,
   );
 }

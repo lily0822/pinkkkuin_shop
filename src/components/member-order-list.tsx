@@ -12,6 +12,7 @@ export type MemberOrderItem = {
   unitPrice: number;
   quantity: number;
   subtotal: number;
+  imageUrl?: string;
 };
 
 export type MemberOrder = {
@@ -245,36 +246,55 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                   {isOpen ? (
                     <tr>
                       <td colSpan={fullSpan} className="px-2 pb-4">
-                        <div className="border-t border-dashed border-penguin-peach pt-1">
-                          {items.length ? (
-                            items.map((item) => (
-                              <div
-                                key={item.id}
-                                className="flex items-center gap-3 border-b border-dashed border-penguin-peach py-3 last:border-b-0"
-                              >
-                                <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-[10px] border border-penguin-peach bg-penguin-peach-light">
-                                  <PackageSearch size={20} className="text-penguin-pink-dark" />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <p className="font-black text-penguin-gray">
-                                    {item.productName}
-                                    {item.variantSpec ? <span className="text-gray-500">（{item.variantSpec}）</span> : null}
-                                  </p>
-                                  <p className="mt-0.5 text-xs font-bold text-gray-500">
-                                    {(orderTypeLabel[item.productType] || item.productType || "商品")} · {money(item.unitPrice)} × {item.quantity}
-                                  </p>
-                                </div>
-                                <p className="flex-shrink-0 font-black text-penguin-pink-dark">{money(item.subtotal)}</p>
+                        <div className="grid border-t border-dashed border-penguin-peach pt-3 md:grid-cols-4">
+                          <div className="min-w-0 pb-4 md:col-span-3 md:pb-0 md:pr-6">
+                            {items.length ? (
+                              <div className="overflow-x-auto">
+                                <table className="w-full min-w-[420px] border-collapse text-sm text-penguin-gray">
+                                  <thead>
+                                    <tr className="border-b border-penguin-peach text-xs font-black text-gray-500">
+                                      <th className="w-16 px-2 py-2 text-left">商品圖</th>
+                                      <th className="px-2 py-2 text-left">商品名稱</th>
+                                      <th className="px-2 py-2 text-center">規格</th>
+                                      <th className="px-2 py-2 text-center">數量</th>
+                                      <th className="px-2 py-2 text-right">單價</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {items.map((item) => (
+                                      <tr key={item.id} className="border-b border-dashed border-penguin-peach last:border-b-0">
+                                        <td className="px-2 py-2.5">
+                                          {item.imageUrl ? (
+                                            // eslint-disable-next-line @next/next/no-img-element
+                                            <img
+                                              src={item.imageUrl}
+                                              alt={item.productName}
+                                              className="h-12 w-12 rounded-[10px] border border-penguin-peach object-cover"
+                                            />
+                                          ) : (
+                                            <div className="flex h-12 w-12 items-center justify-center rounded-[10px] border border-penguin-peach bg-penguin-peach-light">
+                                              <PackageSearch size={20} className="text-gray-400" />
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className="px-2 py-2.5 font-black">{item.productName}</td>
+                                        <td className="px-2 py-2.5 text-center font-bold">{item.variantSpec || "-"}</td>
+                                        <td className="px-2 py-2.5 text-center font-bold">{item.quantity}</td>
+                                        <td className="whitespace-nowrap px-2 py-2.5 text-right font-bold">{moneyPlain(item.unitPrice)}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
                               </div>
-                            ))
-                          ) : (
-                            <p className="py-4 text-center text-sm font-bold text-gray-500">目前沒有商品明細。</p>
-                          )}
-                          <dl className="mt-3 grid gap-2 text-sm font-bold text-penguin-gray sm:ml-auto sm:max-w-xs">
-                            <div className="flex justify-between"><dt>商品小計</dt><dd>{money(order.subtotal)}</dd></div>
-                            <div className="flex justify-between"><dt>運費</dt><dd>{money(order.shippingFee)}</dd></div>
-                            <div className="flex justify-between"><dt>優惠</dt><dd>-{money(order.discountAmount)}</dd></div>
-                            <div className="flex justify-between border-t border-penguin-peach pt-2 text-base font-black text-penguin-pink-dark"><dt>總計</dt><dd>{money(order.total)}</dd></div>
+                            ) : (
+                              <p className="py-4 text-center text-sm font-bold text-gray-500">目前沒有商品明細。</p>
+                            )}
+                          </div>
+                          <dl className="grid content-start gap-2 border-t border-penguin-peach pt-4 text-sm font-bold text-penguin-gray md:border-l md:border-t-0 md:pl-6 md:pt-1">
+                            <div className="flex justify-between gap-3"><dt>商品小計</dt><dd>{moneyPlain(order.subtotal)}</dd></div>
+                            <div className="flex justify-between gap-3"><dt>運費</dt><dd>{moneyPlain(order.shippingFee)}</dd></div>
+                            <div className="flex justify-between gap-3"><dt>優惠</dt><dd>-{moneyPlain(order.discountAmount)}</dd></div>
+                            <div className="flex justify-between gap-3 border-t border-penguin-peach pt-2 text-base font-black"><dt>總計</dt><dd>{moneyPlain(order.total)}</dd></div>
                           </dl>
                         </div>
                       </td>
