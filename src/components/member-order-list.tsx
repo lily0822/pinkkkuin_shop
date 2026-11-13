@@ -171,10 +171,10 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                 (order.paymentMethod === "credit_card" || order.paymentMethod === "atm");
               const fullSpan = 7;
               return (
-                <tbody key={order.id} className="border-b border-penguin-pink/70">
+                <tbody key={order.id} className={`border-b border-penguin-pink/70 ${isOpen ? "bg-[#fff9df]" : ""}`}>
                   <tr
                     onClick={() => toggleOrder(order)}
-                    className="cursor-pointer align-middle hover:bg-penguin-peach-light/40"
+                    className="cursor-pointer align-middle hover:bg-[#fff9df]"
                   >
                     <td className="px-2 py-3.5 font-black text-penguin-gray">{order.orderNo}</td>
                     <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-gray">{moneyPlain(order.total)}</td>
