@@ -188,7 +188,7 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                 <tbody key={order.id} className={`border-b border-penguin-pink/70 ${isOpen ? "bg-[#fff9df]" : ""}`}>
                   <tr
                     onClick={() => toggleOrder(order)}
-                    className="cursor-pointer align-middle hover:bg-[#fff9df]"
+                    className={`cursor-pointer align-middle ${isOpen ? "bg-[#fff1bf]" : "hover:bg-[#fff9df]"}`}
                   >
                     <td className="px-2 py-3.5 font-black text-penguin-gray">{order.orderNo}</td>
                     <td className="whitespace-nowrap px-2 py-3.5 text-center text-sm font-black text-penguin-gray">{moneyPlain(order.total)}</td>
@@ -264,19 +264,19 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                   {isOpen ? (
                     <tr>
                       <td colSpan={fullSpan} className="px-2 pb-4">
-                        <div className="grid border-t border-dashed border-gray-300 pt-3 md:grid-cols-4">
-                          <div className="min-w-0 pb-4 md:col-span-3 md:pb-0 md:pr-6">
+                        <div className="grid border-t border-dashed border-gray-300 pt-3 md:grid-cols-[minmax(0,1fr)_230px]">
+                          <div className="min-w-0 pb-4 md:pb-0 md:pr-6">
                             {items.length ? (
                               <div className="overflow-x-auto">
                                 <table className="w-full min-w-[520px] border-collapse text-sm text-penguin-gray">
                                   <thead>
                                     <tr className="border-b border-penguin-peach text-xs font-black text-gray-500">
-                                      <th className="w-16 px-2 py-2 text-left">商品圖</th>
-                                      <th className="px-2 py-2 text-left">商品名稱</th>
+                                      <th className="w-16 px-2 py-2 text-center">商品圖</th>
+                                      <th className="px-2 py-2 text-center">商品名稱</th>
                                       <th className="px-2 py-2 text-center">規格</th>
                                       <th className="px-2 py-2 text-center">數量</th>
-                                      <th className="px-2 py-2 text-right">單價</th>
-                                      <th className="px-2 py-2 text-right">總計</th>
+                                      <th className="px-2 py-2 text-center">單價</th>
+                                      <th className="px-2 py-2 text-center">總計</th>
                                     </tr>
                                   </thead>
                                   <tbody>
@@ -288,19 +288,19 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                                             <img
                                               src={item.imageUrl}
                                               alt={item.productName}
-                                              className="h-12 w-12 rounded-[10px] border border-penguin-peach object-cover"
+                                              className="mx-auto h-12 w-12 rounded-[10px] border border-penguin-peach object-cover"
                                             />
                                           ) : (
-                                            <div className="flex h-12 w-12 items-center justify-center rounded-[10px] border border-penguin-peach bg-penguin-peach-light">
+                                            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-[10px] border border-penguin-peach bg-penguin-peach-light">
                                               <PackageSearch size={20} className="text-gray-400" />
                                             </div>
                                           )}
                                         </td>
-                                        <td className="px-2 py-2.5 font-black">{item.productName}</td>
+                                        <td className="px-2 py-2.5 text-center font-black">{item.productName}</td>
                                         <td className="px-2 py-2.5 text-center font-bold">{item.variantSpec || "-"}</td>
                                         <td className="px-2 py-2.5 text-center font-bold">{item.quantity}</td>
-                                        <td className="whitespace-nowrap px-2 py-2.5 text-right font-bold">{moneyPlain(item.unitPrice)}</td>
-                                        <td className="whitespace-nowrap px-2 py-2.5 text-right font-black">{moneyPlain(item.subtotal)}</td>
+                                        <td className="whitespace-nowrap px-2 py-2.5 text-center font-bold">{moneyPlain(item.unitPrice)}</td>
+                                        <td className="whitespace-nowrap px-2 py-2.5 text-center font-black">{moneyPlain(item.subtotal)}</td>
                                       </tr>
                                     ))}
                                   </tbody>
