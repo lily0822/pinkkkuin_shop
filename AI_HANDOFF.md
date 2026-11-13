@@ -1832,486 +1832,82 @@ First step of a multi-phase plan to make the backend feel more like a standalone
 ### 驗證
 `npx tsc --noEmit`/`npx eslint`/`npm run build` 全部乾淨（詳見下方 Verification log）。已部署到 `pinkkkuin-staging.vercel.app`（程式碼優化 + 函式區域 `hnd1` 都已套用）。`X-Vercel-Id` 回應標頭確認多個端點（首頁/`in_stock`/`preorder`/API）都真的跑在 `hnd1`。登入/登出/會員三個頁面/預購門禁三種狀態（匿名/已登入未綁定/已登入已綁定，未綁定狀態用臨時建立、測完刪除的測試帳號驗證）/後台存檔後前台立即更新（實際改過又復原一次首頁 `<meta name="description">`，存檔後下一個請求立刻看到新內容，不是等 45 秒）/LINE webhook 簽章驗證（無簽章 POST 回 401）都用真實請求對 Staging 測過，行為正常。購物車邏輯完全是前端 localStorage，這輪沒有動任何相關程式碼，不受影響。測試用的 session/後台 cookie、臨時測試帳號、scratch 腳本用完都已清除/刪除，零殘留。
 
-## 金流＋物流整合 階段 3 第 1 項：下單只能走伺服器（2026-11-12，Staging 已驗收；Production 尚未套用）
+## 金流＋物流整合（目前狀態，只涵蓋前台購物網站「現貨」訂單；社群訂單/預購/LINE 面交流程不受影響，取代原本以「階段 1」「階段 1+2」「階段 3 第 1 項」分開記錄的寫法——下面是壓縮後的目前狀態，不是逐輪流程記錄）
 
-- `/api/orders` 改用 `SUPABASE_SERVICE_ROLE_KEY` 呼叫 `create_storefront_order`，建單後由伺服器補寫 `orders.user_id`
-  （trigger 在 service_role 下抓不到 auth.uid()）。commit 366898a。
-- `supabase/manual-fixes/202611120001_checkout_server_only.sql`：收回 anon/authenticated 執行權，只留 service_role。
-  **已套用 Staging 並驗證**（anon=false, authenticated=false, service_role=true）；Production 未套用，
-  要跟 202611110001（已同步改成 service_role only）一起、先部署程式再貼 SQL。
-- 7-11 選店修正：驗證 cookie 改 `SameSite=None; Secure`（綠界跨站 POST 導回，Lax 會讀不到）commit 24be42c；
-  選店前把表單暫存 sessionStorage、導回後還原（疑似卡號欄位不存）commit 5f7ac62。
-- Staging 驗收單 PKS2026111200001 已用 202611120002 清除（remaining_rows=0，庫存已還原）。
-- Production：2026-11-12 只上了聯絡頁「社群按鈕不顯示 @帳號」（基準 84c9beb + 該檔案），階段 1/2/3 都不在 Production。
-- 下一步：綠界付款串接（AioCheckOut、付款通知、ATM 逾期取消），只做 Staging。
+整體規劃 6 階段（運費/移除宅配 → 超商選店 → 綠界付款 → 後台物流單 → 退款/黑名單 → 全流程測試），每階段只部署 Staging、使用者驗收後才進下一階段。**目前已完成並部署 Staging：階段 1、2、3 全部（含階段 3 的「下單只能走伺服器」「綠界付款串接」兩個子項）。階段 4（後台物流單/標籤/狀態通知）、5（退款/黑名單）尚未開始。沒有任何部分部署到 Production。**
 
-## 金流＋物流整合 階段 1+2：運費/移除宅配 + 7-11 超商取貨（已部署 Staging，待使用者驗收）
+### 下單規則（現貨訂單）
 
-整體計畫分 6 階段，每階段只部署 Staging、使用者驗收後才進下一階段。
-階段 1（含補修 A/B/C/D）已驗收通過，詳見下方第一段；階段 2（7-11 選店
-+ 開放超商取貨給現貨訂單）這輪完成，詳見「階段 2」小節。
+- 宅配永久關閉；新訂單一律拒絕 `home_delivery`，舊訂單資料與各處顯示（會員訂單/後台/Email/LINE 通知）不受影響。
+- 面交（LINE 面交）只給預購用；現貨購物車不能選面交。
+- 現貨購物車只能選「7-11 超商取貨」；現貨與預購不能同一次結帳混買（偵測到就擋下並提示分開結帳）。
+- 運費：後台「運營管理 > 運費設定」頁（運費金額/免運門檻/啟用免運開關，沿用 `schedule_settings` type-as-key 模式，`type='storefront-shipping'`），伺服器端 `create_storefront_order` 依現貨那一張單自己的商品小計重新計算，不信任前端送來的金額；讀不到設定時退回預設值（運費 60、不免運）並記 warning log，不讓結帳失敗。
+- 7-11 選店：綠界電子地圖 API（`src/app/api/checkout/convenience-store/{start,callback,selection}`），選店結果用簽章 httpOnly cookie 保存（不是伺服器端暫存表），`cartHash` 偵測購物車換過要求重選；下單時伺服器只採用 cookie 裡的門市資料，前端完全沒有門市輸入欄位可以竄改。⚠️ 電子地圖的 `ServerReplyURL` 回傳沒有官方簽章可驗證來源，只能靠一次性 nonce + `LogisticsSubType`/`CVSStoreID` 比對，不是密碼學等級驗證。
+- 收件人姓名/手機依綠界 C2C 物流規則驗證（姓名 4~10 字元，純英文 4~10/中文全形 2~5，不可含數字空白特殊符號；手機 09 開頭 10 碼）。查不到的細節：「4~10 字」是字元數還是 byte 數、完整禁用符號清單、`ReceiverName` 請求/回應欄位文件內部長度標示不一致（String(10) vs String(60)）——都還需要使用者之後跟綠界確認。
+- 購物須知必勾選才能送出（伺服器端也擋，不只前端）；出貨天數文案已改成不承諾具體天數：「付款完成後，我們會盡快安排出貨。」
+- 下單改由伺服器用 `SUPABASE_SERVICE_ROLE_KEY` 呼叫 `create_storefront_order`（不再透過前端 anon session），建單後用新的 `link_storefront_orders_to_user` 函式補寫 `orders.user_id`（因為 `orders` 的 trigger 在 service_role 底下抓不到 `auth.uid()`）；`create_storefront_order` 的 `anon`/`authenticated` 執行權已收回，只留 `service_role`。
+- 結帳頁按送出時若欄位有錯，會自動捲到第一個錯誤欄位並聚焦。
+- 選 7-11 門市前會把結帳表單暫存到 `sessionStorage`，導去綠界地圖再導回後還原（修正過一個疑似卡號欄位不存在的問題）；選店驗證 cookie 用 `SameSite=None; Secure`（Lax 在綠界跨站 POST 導回時讀不到）。
+- **安全規則（`AGENTS.md` 新增）**：網站絕對不接收、儲存、記錄或轉送信用卡資料；信用卡一律導向綠界付款頁，任何文字欄位都不能要求或接受卡號（commit `1053d9d` 開始落實，`checkout-client.tsx`/`checkout.ts`/`/api/orders` 都加了對應檢查）。
 
-整體計畫分 6 階段（運費/移除宅配 → 超商選店 → 綠界付款 → 後台物流單 → 退款/黑名單 → 全流程測試），每階段只部署
-Staging、使用者驗收後才進下一階段。這輪只做階段 1，範圍限定在前台購物網站「現貨」訂單；社群訂單、預購、
-LINE 面交流程（面交勾選確認等）完全沒有動其他邏輯，只有下面 A 這條「誰能選面交」的條件被翻轉。
+### 綠界付款串接（信用卡 / ATM）
 
-### 基礎部分
+- **信用卡**：`/api/payments/ecpay/start` 建立付款嘗試（`ecpay_register_attempt`）後整頁導去綠界 `AioCheckOut`（`src/lib/ecpay/payment.ts` 產生自動送出表單，本站完全不接觸卡號——`CheckMacValue` 已對過綠界官方範例）；付完後綠界以 **跨站 POST** 把瀏覽器導回 `/api/payments/ecpay/result`（`OrderResultURL`），這個路由**只負責決定導去哪一頁**（303 redirect 到 `/order-success`），不寫入付款結果；真正的付款結果永遠以 `ReturnURL`（`/api/payments/ecpay/notify`）這條綠界伺服器對伺服器的背景通知為準，驗簽後呼叫 `ecpay_apply_payment`，回 `1|OK` 告知綠界收到。
+- **ATM**：選 ATM 後也會導去綠界頁面取號，`PaymentInfoURL`（`/api/payments/ecpay/payment-info`）收到虛擬帳號通知後呼叫 `ecpay_store_payment_info` 把銀行代碼/帳號/繳費期限寫回訂單，並寄一封 Email（`src/lib/email/atm-payment-info.ts`）。
+- **冪等**：`ecpay_apply_payment` 用 `ecpay_payment_attempts` 表（每次付款嘗試一筆，`merchant_trade_no` 唯一）判斷，同一筆通知重送不會重複處理；金額跟訂單 `total` 不一致時標記 `payment_anomaly='amount_mismatch'`，不會默默接受錯誤金額。
+- **逾期自動取消**（`expire_unpaid_orders`，SQL 檔內建議用 `pg_cron` 每 5 分鐘跑一次）：信用卡下單 30 分鐘沒付款、ATM 還沒拿到虛擬帳號 30 分鐘、ATM 已拿到虛擬帳號則下單日第 2 天 23:59 +60 分鐘緩衝，都會自動取消並把庫存加回；客人正在綠界付款頁（25 分鐘內剛送出付款嘗試）的單不會被取消，避免跟使用者正在操作的流程打架。款項在訂單被取消「之後」才入帳的極少數時間差情況：訂單保持已取消，標記 `payment_anomaly='paid_after_cancel'`，需要人工退款，不會被吞掉。
+- **重新付款**：ATM 已取號不能重新選別的付款方式；信用卡/ATM 未取號的待付款訂單，會員訂單頁有「重新付款」/「點我轉帳」入口。
+- **客人自行取消未付款訂單**（`cancel_unpaid_order_by_customer`，見 `supabase/manual-fixes/202611120005_customer_cancel_unpaid_order.sql`）：信用卡待付款、ATM 還沒取號的單可以自己取消（取消會立刻放回庫存，`cancel_reason='customer_cancelled'`）；ATM 已取號的單**不開放**自助取消（避免取消後客人又轉帳導致要人工退款），只能等 2 天逾期自動取消或聯繫客服由後台取消；已付款/已取消/預購單/非前台來源的單一律不能用這支函式取消。憑證是「訂單編號 + 結帳批次 ID」。
+- **後台顯示付款資訊**：後台訂單 API/頁面新增顯示付款時間、綠界交易編號、付款方式明細、ATM 銀行代碼/虛擬帳號、付款異常標記（`payment_anomaly`）。
+- **訂單編號改短年份**：`PKS2026111200005` 這種格式改成 `PKS26111200005`（年份 4 碼→2 碼），現貨 `PKS`/預購 `PKP` 共用同一支產生函式；只影響「之後新產生」的編號，舊格式訂單不受影響，兩種格式長度/內容不同不會衝突；已確認沒有任何程式依賴舊的編號長度。
+- **環境變數（只列名稱）**：`ECPAY_PAYMENT_MERCHANT_ID`、`ECPAY_PAYMENT_HASH_KEY`、`ECPAY_PAYMENT_HASH_IV`、`ECPAY_PAYMENT_ENV`；沒設定時 Staging 會退回綠界官方公開的測試環境帳號（非機密，開發者文件公開提供），Production 沒設定就是沒設定、不會退回測試帳號。`ECPAY_LOGISTICS_*`（物流/選店用）是否跟這組付款金鑰共用，官方文件查無明確定論，上線前需要使用者跟綠界確認。
 
-- **後台新增「運費設定」頁**（運營管理 > 運費設定）：運費金額／免運門檻／啟用免運開關三個欄位，沿用
-  `schedule_settings` 既有的 type-as-key 模式（`type='storefront-shipping'`），不是走 Apps Script，是比照
-  `site-feature-flags`/`schedule-settings` 既有的「前台 Next.js API 直接讀寫 Supabase」模式，新增
-  `src/lib/shipping-settings.ts`（讀寫+驗證）、`src/app/api/backend/shipping-settings/route.ts`（GET/POST，
-  沿用既有 backend-auth/rate-limit 機制）。驗證：不可為負數/不可為空/需為整數，後台 UI 跟 API 兩層都擋，失敗
-  會顯示錯誤 toast，不會假裝成功。
-- **伺服器端運費計算**：改寫 Supabase RPC `create_storefront_order`（SQL 檔案見下方「待套用」），依
-  `schedule_settings type='storefront-shipping'` 的設定，用「現貨那一張單自己的商品小計」判斷免運門檻；
-  預購訂單運費維持現狀固定 0，不受這個設定影響。前端送出的任何運費/金額欄位本來就不會被 API 路由
-  (`src/app/api/orders/route.ts`) 轉送進 RPC payload（`normalizePayload` 本來就沒有讀 `amounts` 欄位），
-  所以「不信任前端金額」這條在架構上一直是真的，這輪只是讓 RPC 自己算出非 0 的正確值。讀不到/格式不對的
-  設定會 `raise warning`（寫進 Postgres log）並退回預設值（運費 60、不免運），不會讓結帳失敗。
-- **移除宅配**：結帳頁（`checkout-client.tsx`）拿掉「宅配」選項按鈕跟對應的地址/郵遞區號輸入區塊；
-  `src/app/api/orders/route.ts` 跟 RPC 兩層都會直接拒絕 `shipping.method === 'home_delivery'` 的新訂單。
-  **這層路由級的檔已經可以在 Staging 上直接驗證通過**（不需要等 SQL 套用），已用真實 curl 請求確認：帶
-  `home_delivery` 的新訂單會被 `/api/orders` 直接擋下並回「宅配目前暫不提供，請選擇其他配送方式。」，不會
-  碰到資料庫。既有舊訂單的 `home_delivery` 資料與各處顯示（會員訂單、後台訂單、Email、LINE 通知）完全沒有
-  改動任何相關程式碼，只是「新建訂單」那一刻的驗證變嚴格。
-- **結帳頁運費預覽**：小計下方顯示運費，未達免運門檻時顯示「再買 NT$X 即可免運」；這個數字只是用
-  `src/lib/shipping-fee.ts` 的 `computeShippingFee()` 算的前端預覽（跟伺服器端用同一套公式，但只是給使用者
-  看的，不是送出時真正採用的金額）。
+### 「我的訂單」（會員中心）改版
 
-### 補修 A：面交規則翻轉（使用者看完階段 1 報告後確認）
+改成表格呈現（編號/金額/下單時間/付款/出貨），欄位置中、表頭粉紅底字較大；現貨訂單只顯示付款與出貨兩個狀態標籤（已出貨綠/等待灰/其他偏紅粉）；已取消的訂單只顯示一個「已取消」標籤，付款/出貨欄顯示淺色 X；取消後畫面立刻更新成已取消，不用重新整理；「點我轉帳」按鈕移到訂單編號後面，文字強制白色（避免全域連結樣式蓋掉）；展開明細改成商品表格（商品圖/名稱/規格/數量/單價/總計），商品圖改用伺服器端讀取，金額不再用粉紅色、不顯示 NT 字樣；展開的那一列整筆顯示淺黃底色；登入後頭部按鈕正確顯示「會員專區」。
 
-基礎部分交出時發現面交的開放條件跟使用者要的「面交只給預購，現貨沒有面交選項」字面相反（原本是「沒有
-預購才能選」），使用者確認後翻轉：
+### 後台小調整
 
-- `checkout-client.tsx`：`meetupAvailable` 改成「購物車裡沒有任何現貨商品」才可選；現貨購物車的面交選項
-  改成停用，文字改成「現貨商品不提供面交。」。
-- 現貨購物車：配送方式只剩 7-11 超商取貨（階段 2 才開放，這階段維持停用）——**現貨訂單這階段確定送不出
-  單，這是使用者已確認的預期行為**，不是 bug。
-- `/api/orders/route.ts`：原本的 `validateMeetupItems()` 擴充改名成 `validateItemComposition()`，
-  `shipping.method === 'meetup'` 且購物車含現貨商品時拒絕，回「現貨商品不提供面交。」。
-- SQL 檔案（`202611110001_storefront_shipping_fee_and_remove_home_delivery.sql`）同步加上
-  `shipping->>'method' = 'meetup' and has_stock` 的 `raise exception`，沿用 `has_stock`/`has_preorder`
-  這兩個既有變數（在商品驗證迴圈裡已經算好），不用重新掃一次 items。
-- 面交其他流程（LINE 面交確認勾選、`meetupConfirmed`）完全沒有改動。
+- 後台按鈕文字「查看明細」改成「明細」（commit `80d5f2a`）。
+- 複製按鈕（ATM 轉帳帳號/銀行代碼等）改成只顯示圖示，複製後變打勾，文字黑色、底色綠色。
+- 訂單成功頁：線上付款訂單的運費/總額/取貨門市改讀資料庫真實值（綠界導回網址不會帶這些）；ATM 卡片文字改綠色，銀行代碼/帳號加一鍵複製；ATM 已取號時文案微調（Email 改成「也會寄一份」、補轉帳後說明）。
 
-### 補修 B：現貨與預購不能混買（使用者確認）
+### SQL 檔案現況（⚠️ 都只套用到 Staging，Production 尚未套用，需要使用者手動貼，照順序處理）
 
-- `checkout-client.tsx`：結帳頁加紅字提示「現貨與預購請分開結帳，請回購物車只選取其中一種。」並停用送出鈕
-  （`disabled={submitting || hasMixedCart}`）。
-- `cart-confirmation-client.tsx`（購物車頁）：加同一行提示，沒有重做版面，也沒有擋「前往結帳」連結
-  本身——到結帳頁會再擋一次並停用送出鈕。
-- `/api/orders/route.ts`：`validateItemComposition()` 偵測到同一次請求同時有 `stock` 與 `preorder`，拒絕並
-  回「現貨與預購請分開結帳。」。
-- SQL 檔案同步加上 `has_stock and has_preorder` 的 `raise exception`。現有的「依類型拆單」`foreach` 迴圈
-  保留不動——加了這條擋之後實際上永遠只會有一種類型非空，但拆單邏輯本身沒問題，之後若政策改回允許混買
-  也不用重寫。
+全部在 `supabase/manual-fixes/`，都是「只產生檔案、不會自動套用」：
 
-### SQL 檔案現況（⚠️ 都還沒套用到 Staging Supabase，需要使用者手動貼）
+1. `202611110001_storefront_shipping_fee_and_remove_home_delivery.sql`——累積版：運費計算、拒絕 `home_delivery`、面交只給預購、現貨與預購不能混買、開放 7-11 超商取貨、convenience_store 只給現貨。**已套用 Staging。**
+2. `202611110002_cleanup_test_order_PKS2026111100001.sql`——清掉階段 1 測試單，跟其他檔案無依賴。
+3. `202611110003_lock_down_function_grants.sql`——35 個 `SECURITY DEFINER` 函式收斂權限（見下方「Supabase 函式權限」小節）。**已套用 Staging 與 Production。**
+4. `202611110004_create_delete_community_order.sql`——`delete_community_order` 有保護版（見下方小節）。**已套用 Staging；Production 原本沒有這支函式，尚未套用。**
+5. `202611110005_cleanup_test_community_order.sql`——清社群訂單測試資料。
+6. `202611120001_checkout_server_only.sql`——`create_storefront_order` 收回 `anon`/`authenticated` 執行權，只留 `service_role`。**已套用並驗證 Staging**（`anon=false, authenticated=false, service_role=true`）；Production 未套用，要跟 1 一起、先部署程式再貼 SQL。
+7. `202611120002_cleanup_test_order_PKS2026111200001.sql`——已套用 Staging，`remaining_rows=0`，庫存已還原。
+8. `202611120003_ecpay_payment.sql`——付款欄位、`ecpay_payment_attempts` 表（已開 RLS、不開放任何前台權限）、5 個 `service_role`-only 函式、`pg_cron` 逾期取消排程。**尚未套用任何環境**，需要使用者貼到 Staging；貼之前要在 Supabase Dashboard -> Database -> Extensions 確認 `pg_cron` 已啟用，沒開的話檔案最後那段排程會報錯（前面的函式/表仍會成功建立）。
+9. `202611120004_order_no_short_year.sql`——訂單編號年份改短。**尚未套用**。
+10. `202611120005_customer_cancel_unpaid_order.sql`——客人自行取消未付款訂單函式。**尚未套用**。
+11. `202611120006_cleanup_staging_test_orders_batch.sql`——這次新產生，清掉 `PKS2026111200002/003/004/005`、`PKS26111200006/007` 六筆 Staging 測試單（不動庫存，見檔頭說明：這 6 筆已經是 `cancelled`，取消流程本身已經還原過庫存）。**尚未套用**。
 
-1. `supabase/manual-fixes/202611110001_storefront_shipping_fee_and_remove_home_delivery.sql`——
-   運費計算 + 拒絕 home_delivery + 補修 A/B 的兩條新驗證，**全部在同一支檔案裡，使用者只需要貼一次**。
-   維持原本的 `security definer`/`search_path`/`grants` 不變。
-2. `supabase/manual-fixes/202611110002_cleanup_test_order_PKS2026111100001.sql`——清掉階段 1 測試時留下
-   的 `PKS2026111100001`（見下方「這輪／之前測試產生的訂單」）。**這支跟第 1 支沒有依賴關係，先貼哪個
-   都可以**；但因為它只刪一筆指定 `order_no` 的資料，建議在第 1 支套用、進入下一輪實際下單測試之前先貼
-   掉，保持 Staging `orders` 表乾淨，比較好分辨之後新測出來的訂單。
-3. **`202611110002_security_definer_grants_draft.sql`（不是這輪產生的，不要跟上面兩支搞混）**：這份檔案
-   在這輪做到一半時出現在 `supabase/manual-fixes/` 目錄裡，內容是另一個「SECURITY DEFINER 函式權限收斂」
-   盤點任務的草稿（看起來是另一個並行工作留下的），跟這輪金流物流階段 1 完全無關，這輪沒有讀取、修改或
-   依賴這支檔案的任何內容，維持 untracked 原樣沒有加進任何 commit。單純因為檔名開頭數字跟這輪的清理
-   SQL（`202611110002_cleanup_...`）剛好同一天撞號，才在這裡提醒一下避免搞混，兩支檔案實際內容完全獨立。
+**Production 更版上線的建議順序（需要使用者明確說「可以更版正式」且綠界審核通過才開始）**：先部署程式，再依序貼 `202611110001`、`202611120003`、`0004`、`0005`、`202611120001`（跟 `916812e` 之後的 handoff 筆記一致：下單只能走伺服器那條要最後貼，確保程式已經不再用 anon session 直接呼叫才收權限）；確認 `pg_cron` 已在 Production 啟用；Vercel Production 環境變數由使用者自己輸入 `ECPAY_PAYMENT_MERCHANT_ID`/`HASH_KEY`/`HASH_IV`/`ECPAY_PAYMENT_ENV=production`；確認寄信設定後做一筆小額真實測試。
 
-**套用前（目前 Staging 的實際狀態）**：`create_storefront_order` 還是沒有這些檢查的舊版本——運費恆為 0、
-`home_delivery` 不會在 RPC 層被擋、混合購物車跟「面交+現貨」也不會被 RPC 擋（但 `/api/orders` 這層的路由
-級檔案已經先擋住 home_delivery/混合購物車/面交+現貨 這三種情況了，所以實際結果一樣是訂單建不成，只是擋
-的位置在 API 路由而不是 RPC）。套用後 RPC 本身也會擋，形成兩層防護。
+### Supabase 函式權限（35 個 `SECURITY DEFINER` 函式收斂 + `delete_community_order` 補建）
 
-### 驗收測試對照（Staging，用 TEST 資料；套用 SQL 前無法驗證的項目已明確標註，不是假裝測過）
+唯讀盤點發現 Production Security Advisor 標出的 35 個函式其實都能被 `anon`/`authenticated` 直接呼叫——Supabase 建函式時除了 `public` 以外，預設**另外**把 EXECUTE 授權給這兩個角色，過去 migration 只寫 `revoke ... from public` 完全沒收到。
 
-1. ~~運費 60、門檻 1000：999→60、1000→0~~ **套用 SQL 前無法驗證**。而且就算套用後，也**沒有任何方式能
-   用真正「送出訂單」的流程測這一條**：現貨訂單這階段的三種配送方式（宅配/超商取貨/面交）全部都會被擋
-   （宅配永久關閉、超商取貨階段 2 才開放、面交補修 A 之後現貨不能選），不管呼叫方是前台 UI 還是直接呼叫
-   RPC 都一樣會先被配送方式那一關擋下來，連不到運費計算那段邏輯。能驗證的只有「讀 schedule_settings 設定
-   值→用同一套公式手動推算 60/0」這種邏輯層面的驗證，不是一筆真正建立成功、`shipping_fee` 欄位是
-   60/0 的訂單——這點已經跟上面「補修 A」段的說明一起列成風險，需要使用者決定要不要在階段 2（超商取貨
-   開放）之後才真正補測這一條，或是用其他方式（例如一支只給開發測試用、不接 UI 的獨立驗證 RPC）另外處理。
-2. ~~關閉免運開關：任何金額都收 60~~ 同上，**套用 SQL 前無法驗證**，套用後也受限於同一個「現貨送不出單」
-   的結構性限制。
-3. 預購商品 + 面交：可建單，運費 0——**邏輯層面成立**（預購運費這輪完全沒有改動，維持固定 0；補修 A
-   之後預購購物車的 `meetupAvailable` 會是 true），但因為 SQL 還沒套用，這輪沒有重新跑一次實際建單
-   （階段 1 原始報告已經用舊規則跑過一次「預購/面交」組合，行為是對的；補修 A 之後的新規則邏輯推導一致，
-   沒有另外重複建一筆新訂單去測，避免又產生不必要的 TEST 資料）。
-4. 現貨商品 + 面交：被拒絕——**已驗證**。用真實現貨商品 id 對 `/api/orders` 發送 `shipping.method:
-   "meetup"` 的請求，回「現貨商品不提供面交。」，沒有碰到資料庫（這條在 API 路由層就擋下來了，不需要
-   等 SQL 套用）。
-5. 現貨＋預購同一請求：被拒絕——**已驗證**。這條同樣在 `/api/orders` 路由層的 `validateItemComposition()`
-   就會擋下，回「現貨與預購請分開結帳。」，不需要等 SQL 套用。
-6. home_delivery：被拒絕——**已驗證**（階段 1 原始報告測過，這輪沒有改動這部分邏輯，維持有效）。
-7. 運費設定讀取失敗退回預設值 60，結帳不壞——**沒有實際模擬**（SQL 還沒套用，RPC 根本還沒走到讀取運費
-   設定那段邏輯；這條要等 SQL 套用後才能真正測，而且受限於第 1 條說的「現貨送不出單」限制，可能只能測
-   「讀取失敗時 warning log 有沒有正確寫出來」，測不到「結帳不壞」這個完整流程）。
-8. 結帳頁混買提示與購物車提示顯示正確——**程式碼層面已確認**（JSX 條件渲染/`disabled` 綁定都檢查過邏輯
-   正確），但沒有啟動瀏覽器實際操作畫面截圖驗證，純粹是程式碼審閱，不是畫面層面的驗證。
-9. `npm run build` 通過：**已驗證**。
+- **已完成並驗證（Staging + Production 都已套用）**：`202611110003_lock_down_function_grants.sql`——32 個函式收到只留 `service_role`，2 個（`add_to_preorder_list`/`create_preorder_registration`，函式內已用 `auth.uid()` 自我限制範圍）收到 `authenticated`+`service_role`，1 個（`create_storefront_order`）當時刻意保留 `anon`+`authenticated`（階段 3「下單只能走伺服器」之後，`create_storefront_order` 的 `anon`/`authenticated` 權限已經在 `202611120001` 收回，只是那支 SQL 還沒套用到 Production，見上方 SQL 清單）。Production 驗證結果：Security Advisor 0 錯誤、6 警告（原本 72）。
+- **新規則**：`AGENTS.md` Development Workflow 第 12 條——今後任何新 `public` schema 函式，建立時就要 `revoke ... from public, anon, authenticated`，不能只 revoke from public。這次新增的 `ecpay_*`/`link_storefront_orders_to_user`/`cancel_unpaid_order_by_customer` 等函式都已經照這條規則寫。
+- **`delete_community_order(uuid)` 補建（有保護版）**：Staging 原本有一支沒有任何保護的舊版（直接刪、不檢查歷史），Production 完全沒有這支函式。已改寫成會先檢查 `community_remittance_submission_orders`/`community_remittance_submissions`/`community_payment_refunds`/`community_shipment_requests`/`community_meetup_requests` 這 5 張表有沒有這筆訂單的紀錄，有就 `raise exception 'order_has_history'`、不刪任何東西；都沒有才真的刪。API 層（`route.ts` 的 `DELETE`）錯誤訊息含 `order_has_history` 時回 409 +「這筆訂單已有匯款、退款、出貨或面交紀錄，不能刪除。」。**前端目前沒有任何入口會呼叫這支整筆刪除 API**，409 訊息目前沒有按鈕會觸發，是已知缺口不是這次要補的範圍。**另一個刻意沒處理的同款風險**：`delete_community_order_item`（刪除最後一項商品時會連帶刪掉整筆 `community_orders`）完全沒有這層歷史紀錄保護，而且前端真的有按鈕會呼叫它，風險比上面那支更高，留給使用者決定要不要排進之後的輪次。
+- SQL：`202611110004_create_delete_community_order.sql`（已套用 Staging，Production 尚未套用）。清理測試資料：`202611110005_cleanup_test_community_order.sql`。
 
-**JS class/顏色字串改動清單**：這輪（含補修）都是功能開發不是外觀改版，沒有「只改 class/顏色字串」這類
-項目——全部改動都是邏輯分支、JSX 區塊、SQL 驗證條件，不是純外觀代換。
+### 待查問題：已登入時右上角仍顯示「登入」按鈕（2026-11-13，調查中，尚未重現、尚未修復）
 
-### 這輪／之前測試產生的訂單（含 order_no，供使用者對照清理 SQL）
+使用者回報已登入時右上角仍看到「登入」按鈕（應該顯示「會員專區」＋「登出」）。登入狀態是在 `src/components/site-header.tsx`（Server Component）用 `getCachedAuthUser()`（`src/lib/supabase/server.ts`）讀 Supabase session 算出 `isMemberLoggedIn`，傳給 `SiteHeaderClient`。排查過的方向：
 
-- `PKS2026111100001`：階段 1 原始報告測試時建立（customer 姓名欄位因字元編碼問題變成亂碼，見下方風險），
-  商品 `TEST LINE FLEX IMAGE STOCK` 用面交下單，`stock_quantity` 已手動復原成原值 2，訂單本身還留著。
-  清理 SQL：`supabase/manual-fixes/202611110002_cleanup_test_order_PKS2026111100001.sql`。
-- 補修 A/B 這輪**沒有再建立新的測試訂單**（4、5、6 三條驗收項目都在 API 路由層被擋下，請求沒有碰到
-  資料庫，不會產生任何訂單列；3 項沒有重新建單，見上方說明），所以目前只有這一張需要清理。
-
-### 其他這輪發現、沒有解決的風險/疑問（留給使用者決定）
-
-- **現貨訂單這階段無法用任何方式完整測試運費計算**（見上方驗收測試第 1 條）：宅配永久關閉、超商取貨要等
-  階段 2、面交補修 A 之後現貨不能選——三種配送方式都會在到達運費計算邏輯之前先被擋下來。這不是 bug，是
-  目前已確認規則疊加後的結構性結果，但代表「現貨運費算得對不對」這件事，要等階段 2 開放超商取貨之後才能
-  用真正的下單流程驗證，階段 1/1 補修只能驗證到「邏輯對照設定值手動算過一致」這個程度。
-- **測試用的 `customer_name` 欄位發現資料損壞**：階段 1 原始報告建立 `PKS2026111100001` 時，透過 Bash
-  heredoc 送出的中文字「TEST使用者」實際寫進資料庫的是亂碼（含 U+FFFD 替代字元），不是乾淨的中文字串。
-  這不是這支應用程式的 bug（既有的 `/api/orders` 本身用 UTF-8 處理請求 body 沒有問題），單純是這輪用
-  curl 搭配 bash heredoc 送中文測試資料時的編碼疏失，之後如果還要用 curl/bash 送中文測試資料，建議改用
-  檔案（`curl -d @payload.json`，檔案本身存成 UTF-8）取代直接內嵌在命令列字串裡，避免同樣的編碼問題再發生。
-  清理 SQL 的安全鎖因此改用 `customer_name LIKE 'TEST%'` + phone + email 三個條件鎖定，不是比對這個已經
-  不準的中文字串本身。
-- `supabase/manual-fixes/` 目錄本身原本是 untracked（其他既存的 00~04/`v2_*` 系列 SQL 檔案維持 untracked
-  沒有被這輪動到），這輪新增並 `git add` 了兩個檔案（見上方檔名），其餘既存檔案（含上面提到跟這輪無關的
-  `202611110002_security_definer_grants_draft.sql`）沒有被加進任何 commit。
-
-**commit**：
-- 後台子模組：`3c1814d` → `03cb271`（已 push 到 `backend-staging`，新增運費設定頁；補修 A/B/C/D 完全沒有
-  改動後台，子模組這輪沒有再動）。
-- 主專案（依時間序）：
-  `de68466`（子模組指標）、`e7486d7`（結帳頁/API/新 lib 檔案）、`7fe6451`（階段 1 原始 SQL 檔案）、
-  `e3b826f`（AI_HANDOFF.md，階段 1 原始報告）、
-  `52e52b6`（補修 A+B：面交翻轉 + 混合購物車擋下，前端 + API）、
-  `17f111b`（補修 C：SQL 檔案加入 A/B 的伺服器端驗證，尚未套用）、
-  `dd7cf43`（新增清理 `PKS2026111100001` 的 SQL，尚未套用）、
-  加上這份 `AI_HANDOFF.md` 更新本身的 commit。
-
-**Staging 網址**：`https://pinkkkuin-staging.vercel.app`，`/`、`/checkout`、`/backend` 皆 200；`/checkout`
-頁面已確認不再出現「宅配」文字；已用真實 curl 請求驗證 home_delivery/面交+現貨/現貨+預購混合 三種情況都
-在 `/api/orders` 被正確擋下。
-
-依使用者指示，階段 1（含這次補修）做完就停在這裡，等使用者套用上面兩支 SQL 並驗收之後才會開始階段 2。
-
-### 階段 2：7-11 選店（綠界電子地圖）+ 開放超商取貨給現貨訂單（this round）
-
-範圍：只做「電子地圖」選店 API（純選門市，不建立物流訂單、不產生物流單號——
-那是階段 4 的事），讓現貨訂單終於可以選 7-11 超商取貨並建單成功；現貨結帳頁
-依使用者這輪的規格整個改版（取貨方式/付款方式/購物須知）。
-
-- **新增** `src/lib/ecpay/logistics-config.ts`：讀
-  `ECPAY_LOGISTICS_MERCHANT_ID`/`HASH_KEY`/`HASH_IV`/`ENV` 四個環境變數名稱
-  （只讀名稱，值由使用者在 Vercel 自己設定，agent 沒有也不會設值）。電子
-  地圖 API 本身請求/回應都沒有 CheckMacValue 欄位，`HASH_KEY`/`HASH_IV`
-  這階段讀出來但沒有用到，保留給階段 4「建立物流訂單」用。
-- **新增** `src/lib/checkout-convenience-store.ts`：7-11 選店結果用簽章
-  httpOnly cookie 保存（HMAC-SHA256，跟 `backend-auth.ts` 的
-  `BACKEND_SESSION_COOKIE` 同一套模式），不是開暫存表——理由：電子地圖本來
-  就是「使用者的瀏覽器」被導去 ECPay 選店、再導回我們網站，整個流程天生
-  就要靠瀏覽器 cookie 搭橋，開表也省不掉這個 cookie；且不用額外清理過期
-  暫存列，cookie 的 `Max-Age` 到就自動失效。`cartHash`（現貨商品
-  id+數量排序後的 sha256）用來偵測「購物車換過了」，換購物車/登出/逾時
-  三種情況都會讓選店結果失效（分別靠：cartHash 比對不符、
-  `/api/auth/logout` 主動清 cookie、cookie 本身的 `Max-Age`）。
-  **檔頭詳細寫了一個風險**：綠界電子地圖的 `ServerReplyURL` 回傳完全沒有
-  `CheckMacValue` 或任何官方簽章可以驗證「這真的是 ECPay 送回來的」，能做
-  的驗證只有比對我們自己發的一次性 nonce（`ExtraData` 原樣回傳）+
-  `LogisticsSubType` 是 `UNIMARTC2C` + `CVSStoreID` 有值，不是密碼學等級
-  的來源驗證——這點需要使用者知道並決定要不要接受。
-- **新增** `src/app/api/checkout/convenience-store/{start,callback,selection}/route.ts`：
-  `start`（使用者按「選擇門市」時打，回一個自動送出表單導去 ECPay 電子
-  地圖的 HTML 頁，同時設 pending cookie）、`callback`（電子地圖的
-  `ServerReplyURL`，驗證上面那幾項後把門市存進簽章 cookie，302 導回
-  `/checkout`）、`selection`（GET 給結帳頁顯示目前選了哪個門市，帶
-  `cartHash` 比對購物車有沒有換過；DELETE 給「更換門市」按鈕用）。
-- **`src/app/api/orders/route.ts`**：移除「超商取貨尚未開放」的擋下；新增
-  `resolveConvenienceStore()`——完全只看伺服器端那個簽章 cookie 取得門市
-  資料，**完全不採用前端送來的任何門市欄位**（前端 UI 本身也沒有門市輸入
-  欄位，不會送這些資料），cookie 不存在/過期/`cartHash` 不符都會擋下並要求
-  重選；`validateMeetupItems()` 擴充成 `validateItemComposition()`，新增
-  convenience_store+預購的對稱擋下（跟補修 A 的「面交+現貨」同一套邏輯，
-  一支函式一次查完商品類型）；新增付款方式（現貨訂單必須是 `credit_card`
-  或 `atm`）、購物須知勾選（現貨訂單必須 `shoppingNoticeAgreed=true`）、
-  收件人姓名/手機綠界規則三項伺服器端驗證。
-- **`src/app/api/auth/logout/route.ts`**：登出同時清掉 pending／selected
-  兩個選店 cookie，避免共用裝置下一個人接著用到舊門市。
-- **`src/components/checkout-client.tsx`**：依購物車種類分兩條完全獨立的
-  路徑——現貨購物車走新改版（聯絡資料→收件資料→取貨方式→付款方式→備註→
-  購物須知，欄位順序照使用者規格）；取貨方式區塊顯示「尚未選擇/已選擇」
-  門市＋選店/更換門市按鈕；付款方式是信用卡/ATM 兩個選項卡＋對應說明文字
-  （這階段兩者都只先建待付款訂單，不會真的跳去付款，使用者已確認是預期
-  行為）；購物須知必勾選才能送出；頁面最上方加了「此訂單無法成立」提示的
-  UI 佔位（`blockedMessage`，這階段永遠是空字串，不會觸發，純粹是規格要求
-  先留位置）。**預購購物車完全沒有改動**，維持階段 1 補修 A/B 之後的原樣
-  （只有面交，配送方式/付款方式區塊的 JSX 逐行比對過跟改版前一致）。
-- **`src/lib/checkout.ts`**：新增 `validateEcpayReceiverName`/
-  `validateEcpayReceiverPhone`（綠界 C2C 物流收件人姓名/手機規則，姓名
-  4~10 字元、中文 2~5/英文 4~10、不可含數字/空白/特殊符號，手機 09 開頭
-  10 碼——跟原本 `isTaiwanMobile` 規則剛好一樣）、`computeStockCartHashClient`
-  （瀏覽器端用 Web Crypto 算現貨購物車 hash，演算法跟伺服器端
-  `computeStockCartHash` 完全一致）、`PaymentMethod` 新增
-  `credit_card`/`atm`、`CheckoutForm` 新增 `shoppingNoticeAgreed`。
-- **`src/app/(site)/order-success/page.tsx`**：新增運費與取貨門市顯示
-  （`storeName`/`storeId`/`storeAddress` 由結帳頁送出成功後透過網址參數
-  帶過去，不是重新查資料庫）；付款狀態文字一律顯示實際狀態（`pending`→
-  「待付款」），沒有任何地方會顯示「已付款」除非 `paymentStatus` 真的是
-  `paid`（這階段建立的訂單一律是 `pending`，不會誤導使用者）。
-
-**SQL 檔案現況（⚠️ 還沒套用到 Staging Supabase，需要使用者手動貼）**：
-`supabase/manual-fixes/202611110001_storefront_shipping_fee_and_remove_home_delivery.sql`
-這支檔案是**累積版**——階段1、階段1補修A/B、這次階段2的改動全部疊在同一支
-檔案裡，不是三份要分開貼的檔案。不管之前有沒有貼過舊版，現在只需要把這支
-檔案的「完整內容」整段貼到 Staging 的 SQL Editor 執行一次（`create or
-replace function` 會整個覆蓋掉舊版本），就會是涵蓋全部規則的最新狀態。
-這次新增的部分：移除「超商取貨尚未開放」的整段拒絕；新增
-convenience_store+預購的對稱擋下；grants 補上 `service_role` 可執行
-（`anon`/`authenticated` 可執行、`public` 不可執行維持不變——這跟另一條
-並行工作 `202611110003_lock_down_function_grants.sql` 訂的最終狀態是同一個
-結果，兩支檔案不管哪個先貼、貼幾次都不會互相打架，收斂到的 grants 一樣）。
-
-**環境變數（只列名稱，不涉及值，需要使用者自己在 Vercel 設定）**：
-`ECPAY_LOGISTICS_MERCHANT_ID`、`ECPAY_LOGISTICS_HASH_KEY`、
-`ECPAY_LOGISTICS_HASH_IV`、`ECPAY_LOGISTICS_ENV`（Staging 填 `staging`）。
-目前 Staging 還沒設定這幾個變數，`/api/checkout/convenience-store/start`
-會回「超商選店功能尚未設定完成」（已驗證這個優雅降級行為正常，不會讓
-結帳頁整頁掛掉）。設定後，根據官方文件「測試環境(stage)為固定門市，不會
-跳出電子地圖」，流程會自動回傳一個固定的測試門市，不需要真的有人去點
-地圖畫面，Staging 上就能測完整個選店到建單的流程。
-
-**物流金鑰是否與金流共用**：查無明確、現行的官方文件直接說兩者一定共用
-或一定分開；舊的第三方資料（約7年前）顯示測試環境的範例特店用同一組
-HashKey/HashIV 服務信用卡/ATM/物流，但那不是官方文件、也是舊資料。另一個
-並行進行的 ECPay 研究任務（`docs/ecpay-integration-notes.md`，純文件調查，
-沒有碰程式碼）針對同一個問題獨立得出一致的結論：「文件未明確，需向綠界
-客服確認」。這點會影響階段3/4要不要讓 `ECPAY_LOGISTICS_*` 跟階段3的
-`ECPAY_*`（金流）環境變數合併，目前先假設兩者可能不同、各自一組，上線前
-請使用者跟綠界客服或商家後台核對一次。
-
-**綠界C2C物流收件人姓名/手機驗證規則（查到的具體內容）**：姓名規則來自
-綠界「建立物流訂單」/「開啟物流選擇頁」API 文件：4~10 字元，純英文(半形)
-需 4~10 個字、含中文/全形字元需 2~5 個字，不可包含數字、特殊符號或空白。
-手機規則：只允許數字、10 碼、必須以 09 開頭（跟原本結帳頁就有的手機格式
-規則一樣，沒有變嚴）。**查不到的部分，明確列出需要使用者確認**：(1)
-「4~10字」是以字元數還是 byte 數計算，官方文件沒有寫清楚；(2) 完整的禁用
-特殊符號清單，官方文件部分版本只用圖片列出、沒有文字版可引用，目前
-`validateEcpayReceiverName` 用的是常見半形符號的保守猜測（`ECPAY_NAME_
-FORBIDDEN_SYMBOLS` 這個正規表示式），不是對照官方完整清單；(3) 另一個並行
-的 ECPay 研究任務還額外發現「`ReceiverName` 請求欄位標示 String(10)，但
-同一頁的回應欄位卻標示 String(60)」這個文件內部長度不一致的地方，這點
-也需要使用者之後確認。
-
-**選店結果保存機制：為什麼選簽章 cookie 不是伺服器端暫存表**：見上面
-`checkout-convenience-store.ts` 那一條的說明——核心理由是電子地圖流程本來
-就需要瀏覽器 cookie 搭橋（ECPay 選完店是導回使用者瀏覽器、不是伺服器對
-伺服器呼叫我們），開一張暫存表並不會省掉這個 cookie，只是多一個要清理
-過期列的地方；用跟後台 session 同一套簽章 cookie 機制風險可控、不是新發明
-的做法。
-
-**付款完成後出貨天數：原本選的是「先用佔位文字」，使用者這輪驗收時改成
-不寫天數**：購物須知原本寫固定文字「付款完成後約 3 個工作天內出貨」，
-後來使用者要求改掉，現在是「付款完成後，我們會盡快安排出貨。」，不承諾
-具體天數（見下方「文字修正」小節）。沒有做成後台可設定。理由：這輪範圍
-已經很大（結帳頁整個改版+選店流程+伺服器驗證+SQL），後台可設定需要再
-新增一個類似「運費設定」的設定頁與讀寫路由，會讓這輪範圍再擴大一截；
-之後如果使用者想要後台可設定，可以沿用運費設定頁已經建立的
-`schedule_settings` type-as-key 模式直接加一個新 type，不需要另外設計
-資料儲存方式。
-
-**待付款訂單佔用庫存的清理方式**：這階段建立的現貨訂單狀態固定是
-`pending`（付款待處理），`payment_method` 欄位記錄 `credit_card`/`atm`；
-`create_storefront_order` 建單時就會扣減對應的 `stock_quantity`/
-`preorder_quota`（沿用既有「下單即扣庫存」的行為，逾期釋放是階段3才做的
-邏輯，這階段還沒有任何自動釋放機制）。如果 Staging 測試後想清掉某筆
-待付款訂單並歸還庫存，目前沒有現成的「取消訂單歸還庫存」API，需要手動：
-(1) 用 Supabase Dashboard 把該筆 `orders.status`/`payment_status` 改成
-`cancelled`/`failed`（如果需要用狀態值標記，不影響庫存本身）；(2) 另外
-手動把對應 `products`/`product_variants` 的 `stock_quantity` 加回扣掉的
-數量（SQL 範例：
-`update products set stock_quantity = stock_quantity + N where id = '...'`，
-`N` 是該筆訂單扣掉的數量）；(3) 視情況刪除 `order_items`/`orders` 這兩筆
-（照這輪沿用的做法，刪除前用 `order_no`/`customer_name`/`phone`/`email`
-四個條件一起鎖定，避免刪錯）。目前 `orders`/`order_items` 沒有授予
-`service_role` DELETE 權限（跟階段1報告記錄過的限制一樣），需要用
-Supabase Dashboard 的 table editor 手動刪，或等並行的權限收斂工作補上
-刪除授權。
-
-**驗收測試對照（Staging，用 TEST 資料；沒辦法驗證的項目明確標註，不是
-假裝測過）**：
-1. ~~運費 60/門檻1000 數字判斷（999→60、1000→0）~~ **這階段仍無法用真正
-   持久化的訂單驗證**：雖然 convenience_store 已經開放，但 Staging 還沒
-   設定 `ECPAY_LOGISTICS_MERCHANT_ID`，`/api/checkout/convenience-store/
-   start` 會直接回 503，走不完整個選店流程，所以還是拿不到一個真正通過
-   `resolveConvenienceStore()` 的訂單。等使用者設定好這四個環境變數
-   （Staging 填測試環境的值）並套用 SQL 之後，才能真正測到這一條。
-2. ~~關閉免運開關：任何金額都收 60~~ 同上，原因一樣。
-3. 已驗證：`/api/checkout/convenience-store/selection`（沒有 cookie 時
-   回 `{store:null}`）、`/api/checkout/convenience-store/start`
-   （環境變數沒設定時優雅降級回 503，不會讓結帳頁掛掉）。
-4. 已驗證：竄改測試——convenience_store 訂單在沒有選店 cookie 時，不管
-   前端送了什麼，一律被 `resolveConvenienceStore()` 擋下回「請重新選擇
-   7-11 門市。」；前端本身也完全沒有門市輸入欄位可以竄改。
-5. 已驗證：現貨+面交（回「現貨商品不提供面交。」）、現貨+預購混合
-   （回「現貨與預購請分開結帳。」）、宅配（回「宅配目前暫不提供，請選擇
-   其他配送方式。」）三條舊規則都還擋著，用真實商品 id 重新測過一次，
-   沒有因為這輪的改動被破壞；另外新增驗證：convenience_store+預購
-   （回「預購商品不提供 7-11 超商取貨。」）、convenience_store 缺付款
-   方式（回「請選擇付款方式。」）、convenience_store 未勾購物須知
-   （回「請先閱讀並勾選同意購物須知。」），全部用真實商品 id 測過，
-   過程沒有產生任何新訂單（都在送進資料庫前被擋下）。
-6. 預購購物車的結帳流程：**沒有重新建一筆新訂單去測**（避免再產生不必要
-   的 TEST 資料），改用程式碼比對確認 JSX 逐行跟改版前一致，邏輯本身
-   延續階段1補修已經驗證過的行為。
-7. 未勾選購物須知不能送出：**已驗證**（見上方第5點，伺服器端也擋，不是
-   只有前端 UI 擋）。
-8. 手機版面：**沒有瀏覽器，純 CSS 推導**。新增的區塊（取貨方式卡片、
-   付款方式卡片、購物須知區塊）都用跟既有區塊一樣的
-   `grid gap-3 sm:grid-cols-2`／`space-y-*` 響應式寫法，沒有新增任何
-   固定寬度；門市資訊文字較長時用 `break-words`/一般文字排版（沒有特別
-   截斷），理論上不會爆版，但沒有實機截圖確認。
-9. `npm run build` 通過：**已驗證**（全部改動完成後重新跑過，乾淨通過）。
-
-**這輪沒有產生任何新的持久化 TEST 訂單**（所有測試請求都在
-`validatePayload`/`validateItemComposition`/`resolveConvenienceStore` 任一
-關卡被擋下，沒有一筆走到 `supabase.rpc('create_storefront_order', ...)`），
-所以沒有新的 order_no 需要清理；階段1報告記錄的 `PKS2026111100001` 清理SQL
-仍然有效、還沒被使用者套用。
-
-**commit**（主專案；這輪完全沒有碰 `.backend-product-publish` 子模組）：
-`a603a7f`（7-11選店伺服器端基礎設施：logistics-config/checkout-
-convenience-store/三支API路由/orders路由改動/logout）、`39c4d77`
-（現貨結帳頁改版）、`06a3d3e`（SQL累積版新增階段2改動）。
-
-**Staging 網址**：`https://pinkkkuin-staging.vercel.app`（對應
-`pinkkkuin-shop-pflbimwfd-lilys-projects-2a8e834c.vercel.app`），`/`、
-`/checkout`、`/cart` 皆 200。
-
-依使用者指示，階段 2 做完就停在這裡，等使用者設定 ECPay 物流環境變數、
-套用累積版 SQL 並驗收之後才會開始階段 3。
-
-### 文字修正：購物須知出貨天數改成不寫天數（this round）
-
-使用者驗收階段 2 後要求：購物須知裡「付款完成後約 3 個工作天內出貨。」
-改成不承諾具體天數的「付款完成後，我們會盡快安排出貨。」。全專案搜尋
-「3 個工作天」「3個工作天」「個工作天內出貨」這三個字串，只有
-`src/components/checkout-client.tsx` 一處命中並改掉。其餘搜到的「個
-工作天」字眼（`src/lib/products.ts`/`src/lib/site.ts` 的「預購商品約
-15 到 30 個工作天寄回」、`.backend-product-publish/lily-backend.html`
-的示範現貨商品「1-2 個工作天出貨」、`docs/ecpay-integration-notes.md`
-的「撥款…第幾個工作天」）都不符合使用者指定的三個字串、語意也是別的
-事情（預購從日本寄回的實際天數、後台示範資料、綠界撥款週期），刻意
-沒有動，只在回報裡列出讓使用者確認範圍有沒有抓對。
-
-## Supabase 函式權限盤點 + `delete_community_order` 補建（有保護版）（2026-11-11，已部署 Staging，待使用者套用 SQL 並驗收）
-
-唯讀盤點發現 Production Security Advisor 標出的 35 個 `public` schema `SECURITY
-DEFINER` 函式其實都能被 `anon`/`authenticated` 直接呼叫——Supabase 建函式時除
-了 `public` 以外，預設**另外**把 EXECUTE 授權給這兩個角色，不是 `public` 的子
-集，過去 migration 裡只寫 `revoke ... from public` 完全沒收到。使用者已在
-Production 用唯讀查詢證實這份 35 個函式清單。
-
-- **收斂 SQL（可執行，尚未在任何環境套用）**：
-  `supabase/manual-fixes/202611110003_lock_down_function_grants.sql`——32 個
-  函式收到只留 `service_role`，2 個（`add_to_preorder_list`/
-  `create_preorder_registration`，函式內已用 `auth.uid()` 自我限制範圍）收到
-  `authenticated`+`service_role`，1 個（`create_storefront_order`，客人結帳不
-  一定登入）刻意保留 `anon`+`authenticated`。檔案本身帶環境檢查、修正前/後
-  驗證查詢、整段註解的還原區塊。內部呼叫鏈（`create_storefront_order`/
-  `create_preorder_registration` 內部呼叫 `next_storefront_order_no`；
-  `submit_livestream_order` 內部呼叫 `increment_livestream_product_number`）
-  不受影響——SECURITY DEFINER 函式內部呼叫時 `current_user` 是函式擁有者本
-  人，擁有者對自己的函式永遠隱含有 EXECUTE 權限。
-- **新規則**：`AGENTS.md` Development Workflow 補了第 12 條——今後任何新
-  `public` schema 函式，建立時就要 `revoke ... from public, anon,
-  authenticated`，不能只 revoke from public；Important Current Risks 也補了
-  一條記錄這次的發現，指向上面那支 SQL 檔案。
-- **`delete_community_order(uuid)` 補建**：盤點時發現
-  `src/app/api/backend/community/orders/route.ts` 會呼叫這支函式，但整個
-  repo 找不到定義——後來確認 Staging 有一支**沒有任何保護**的舊版（直接刪，
-  不檢查任何歷史紀錄）、Production 完全沒有。使用者看過孤兒資料風險（見下
-  方）後要求改成有保護版本：刪除前先檢查
-  `community_remittance_submission_orders`/`community_remittance_submissions`/
-  `community_payment_refunds`/`community_shipment_requests`/
-  `community_meetup_requests` 這 5 張表有沒有這筆訂單的紀錄，有就
-  `raise exception 'order_has_history'`、不刪任何東西；都沒有才真的刪
-  （`community_order_items` 明細用明確的 `delete` 清，不是單靠
-  `ON DELETE CASCADE`——兩種寫法結果一樣，選明確寫法只是讓函式自己講清楚刪
-  了什麼，不依賴讀者另外去查外鍵定義）。
-  - SQL（可執行，尚未套用）：
-    `supabase/manual-fixes/202611110004_create_delete_community_order.sql`。
-  - API 層：`route.ts` 的 `DELETE` 方法新增判斷，RPC 錯誤訊息含
-    `order_has_history` 時回 409 +「這筆訂單已有匯款、退款、出貨或面交紀
-    錄，不能刪除。」，其他錯誤維持 500。
-  - **前端目前沒有任何入口會呼叫這個整筆刪除 API**（找過 `lily-backend.html`
-    全部 `method: 'DELETE'` 呼叫點，只有 `deleteCommunityOrderItem`——刪單一
-    商品，打的是 `/api/backend/community/order-items/[id]`，不是這支）。這
-    代表 409 訊息目前沒有 UI 按鈕會觸發它，是個已知缺口，不是這輪要補的範
-    圍。既有的錯誤顯示機制（`showToast(error?.message || '...', 'error')`）
-    本身會原樣顯示 API 的 `error` 欄位，如果之後要補刪除整筆訂單的按鈕，不
-    需要額外處理顯示邏輯。
-  - **⚠️ 另一個既有、刻意沒處理的同款風險**：`delete_community_order_item`
-    （`202609220001_community_order_item_safe_delete.sql`，刪除最後一項商品
-    時會連帶刪掉整筆 `community_orders`）完全沒有這次加的歷史紀錄保護，前端
-    有真的按鈕會呼叫它（`deleteCommunityOrderItem`）。對一筆有匯款/退款/出
-    貨/面交歷史的訂單刪到最後一項商品，一樣會留下孤兒資料，而且是現在就能
-    被點到的路徑。這次沒有動它，留給使用者決定要不要排進下一輪補同款保護。
-  - **清理 SQL**：
-    `supabase/manual-fixes/202611110005_cleanup_test_community_order.sql`
-    （鎖定 `notebook_name='TEST記事本'` + `nickname='TEST客人'`）。
-  - 補充發現：`community_remittance_submission_orders`/
-    `community_remittance_submissions`/`community_payment_refunds`/
-    `community_shipment_requests`/`community_meetup_requests` 這 5 張「軟關
-    聯」表會被寫入的唯一入口（`submit_community_remittance`/
-    `submit_community_shipment_request`/`submit_community_meetup_request`
-    這三支 RPC）在目前的 `src/` 裡完全找不到任何呼叫點，疑似已經是死功能
-    （可能被 `submit_livestream_*` 系列取代）——這代表目前**沒有任何方式能
-    透過正常應用程式流程產生「有歷史紀錄」的測試訂單**，這次的保護邏輯因
-    此只驗證過程式碼/建置層面，沒有端對端測過「真的被擋下來」這條路徑，見
-    下方測試結果。
-
-**測試方式與結果**：
-- `npm run build` PASS；確認 Staging 部署後 `/`、`/backend`、
-  `/api/backend/community/orders`（GET）皆 200（第一次部署曾經 500——根因
-  是忘了額外匯出 `.backend-product-publish` 子模組，`git archive` 不會帶子
-  模組內容，`/backend` 路由在執行時直接讀那個檔案，重新匯出子模組後解
-  決）。
-- 用假的 UUID 直接 `curl -X DELETE` 打 Staging 的 API，確認回
-  `404 找不到這筆社群訂單。`，確認程式碼路徑在部署後正常運作。
-- **沒有自己在 Staging 建立測試訂單**，兩種情境（有歷史/沒歷史）都還沒有
-  被實際跑過：
-  - 「沒有歷史，可以刪除」這個情境，可以用後台「社群訂單匯入」功能匯入一
-    筆 `notebook_name=TEST記事本`、`nickname=TEST客人`、商品/數量/單價隨意
-    填（例如商品=TEST商品、數量=1、單價=100）的資料，匯入後直接對這筆訂單
-    呼叫整筆刪除 API（目前沒有按鈕，要用 curl 或之後補的按鈕），預期成功
-    （200）。
-  - 「有歷史，應該被擋下來」這個情境**目前沒有任何安全、不涉及直接寫資料
-    庫的方式可以準備測試資料**（上面提到的 3 支寫入 RPC 已經是死路）。要測
-    這條，只能請使用者自己到 Staging SQL Editor 手動在上面 5 張表之一插入
-    一筆引用剛剛那個 TEST 訂單 id 的資料，測完用
-    `202611110005_cleanup_test_community_order.sql` 清掉訂單本身（手動插的
-    那筆歷史資料需要另外清，這支清理 SQL 沒有處理那部分）。這件事這次故意
-    沒有自己動手（直接寫表資料跟「執行 SQL」是同一類風險，這輪的規則要我
-    不要碰），留給使用者決定要不要做。
-
-**commit**：
-- `0b2d331`（AGENTS.md 規則 + `202611110003`）、`4e1e40c`（`202611110004` 初版，
-  無保護）、`80843f2`（`202611110004` 改成有保護版 + API 409 處理 +
-  `202611110005` 清理 SQL）。
-- 這輪沒有改動 `.backend-product-publish` 子模組本身的任何內容；部署時仍
-  需要單獨匯出子模組（見上面 500 錯誤那段教訓）。
-
-**Staging 網址**：`https://pinkkkuin-staging.vercel.app`（這份報告部署的版本
-對應 `pinkkkuin-shop-mc5m8qnym-lilys-projects-2a8e834c.vercel.app`）。
-
-依使用者指示，SQL 本身沒有被執行過、沒有連線或修改任何資料庫（Staging 也沒
-有）；只有程式碼部分（API 的 409 判斷）部署到了 Staging。`202611110003`/
-`202611110004` 要先套用到 Staging 並驗證過，才考慮要不要搬到 Production。
+- 根目錄 `middleware.ts` 存在且 matcher 涵蓋幾乎所有路徑（只排除靜態資源），`src/lib/supabase/middleware.ts` 會在有 Supabase auth cookie 時呼叫 `supabase.auth.getUser()` 刷新 session 並正確寫回 cookie——這塊看起來正常，不是「完全沒有 middleware 刷新」這種缺口。
+- 密碼登入（`auth-form.tsx`）登入成功後有呼叫 `router.refresh()`，會強制重新抓 Server Component（含 header），避免 Next.js App Router 的 client-side router cache 顯示舊的（登入前的）header 畫面；LINE/Google OAuth 走 `/auth/callback` 這個 Route Handler，用 `NextResponse.redirect()` 做的是完整的瀏覽器導頁，不是 client-side 導頁，理論上也不會有 router cache 殘留登入前畫面的問題。
+- 綠界 `OrderResultURL`（`/api/payments/ecpay/result`）收到的是跨站 POST，但這個路由本身只負責 303 redirect 到 `/order-success`，redirect 之後瀏覽器對我們網域發出的是一般的頂層 GET 導頁，`SameSite=Lax` 的 auth cookie 在這種情況下應該正常送出——沒有找到跟之前 7-11 選店 cookie 那種「跨站 POST 讀不到 cookie」同類型的明顯問題。
+- **找到一個具體、尚未確認是否就是這次問題成因的嫌疑**：`src/components/checkout-client.tsx:413` 的 `router.push('/order-success?...')`（預購/面交購物車結帳成功後直接導去 `/order-success`，不會先經過綠界）是 **client-side 導頁，而且沒有呼叫 `router.refresh()`**——跟同一個專案裡另外兩處會改變登入狀態的地方（`auth-form.tsx` 登入後 `router.refresh()`、`member-sidebar.tsx` 登出後 `router.refresh()`）的寫法不一致。如果 root layout（包住 `SiteHeader` 的那層）的 RSC payload 曾經在使用者登入「之前」被瀏覽器 prefetch/cache 過（Next.js App Router 常見情境），這個 `router.push` 之後 Next.js 可能重用那份快取、讓 header 在這個頁面短暫顯示登入前的狀態，而不會重新跟伺服器要一份反映目前登入狀態的 header。
+- **這只是一個有合理機制可以解釋症狀、但還沒有實際重現驗證過的假設，不是確認的根因**，這次只調查、沒有修改任何程式碼。要往下確認，需要使用者提供：是哪一頁（特別是是否剛好是結帳成功後、或綠界付款後跳回的 `/order-success`）、電腦或手機、瀏覽器截圖；如果能補一句「是不是結帳送出、或從綠界頁面跳回之後馬上看到的」會最有幫助，可以直接對照上面這個嫌疑。如果確認就是這個原因，建議的修法是在那一行 `router.push` 旁邊比照另外兩處補一句 `router.refresh()`——但這次沒有主動加上去，等使用者確認重現方式後再處理。
 
 ## Verification
 
