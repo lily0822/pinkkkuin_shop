@@ -102,9 +102,10 @@ function dateText(value: string) {
   }).format(date);
 }
 
-// 狀態標籤配色：已出貨／已完成＝綠色；等待中的狀態＝灰色；其他＝偏紅的粉色
+// 狀態標籤配色：已出貨／已完成／已退款＝綠色；等待中的狀態＝灰色；其他
+// （包含「待退款」）＝偏紅的粉色
 const WAITING_LABELS = new Set(["待處理", "待付款", "新訂單"]);
-const DONE_LABELS = new Set(["已出貨", "已完成"]);
+const DONE_LABELS = new Set(["已出貨", "已完成", "已退款"]);
 
 function StatusBadge({ theme, label, status }: { theme: OrderListTheme; label: string; status?: boolean }) {
   const color = !status
@@ -177,7 +178,14 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
             {orders.map((order) => {
               const isOpen = openIds.has(order.id);
               const items = order.items || [];
-              const isCancelled = order.status === "cancelled" && order.paymentStatus !== "paid";
+              // 已付款但已取消＝待退款（不是單純的「已取消」，所以不能排除
+              // paymentStatus==='paid' 的情況——這條只看 orders.status）。
+              const isCancelled = order.status === "cancelled";
+              // 待退款＝衍生狀態（不是 paymentStatus 真的會存的值），跟
+              // lily-backend.html 的 storefrontPaymentDisplayStatus() 同一套規則。
+              const isAwaitingRefund = isCancelled && order.paymentStatus === "paid";
+              const paymentLabel = isAwaitingRefund ? "待退款" : (paymentStatusLabel[order.paymentStatus] || order.paymentStatus);
+              const showPaymentCross = isCancelled && !isAwaitingRefund && order.paymentStatus !== "refunded";
               const needsPayment =
                 order.paymentStatus === "pending" &&
                 order.status !== "cancelled" &&
@@ -211,44 +219,43 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                         ) : null}
                       </div>
                     </td>
-                    {isCancelled ? (
-                      <>
-                        <td className="px-2 py-3.5 text-center text-lg font-black text-gray-300">✕</td>
-                        <td className="px-2 py-3.5 text-center text-lg font-black text-gray-300">✕</td>
-                      </>
-                    ) : (
-                      <>
-                        <td className="px-2 py-3.5 text-center">
-                          <div className="flex flex-col items-center gap-2">
-                            <StatusBadge theme={theme} status label={paymentStatusLabel[order.paymentStatus] || order.paymentStatus} />
-                            {needsPayment ? (
-                              <>
-                                {!(order.paymentMethod === "atm" && order.atmAccountIssued) ? (
-                                  <span onClick={(event) => event.stopPropagation()}>
-                                    <CancelUnpaidOrderButton
-                                      orderNo={order.orderNo}
-                                      group={order.checkoutGroupId || ""}
-                                      onCancelled={() =>
-                                        setOrders((current) =>
-                                          current.map((item) =>
-                                            item.id === order.id
-                                              ? { ...item, status: "cancelled", paymentStatus: "failed", shippingStatus: "cancelled" }
-                                              : item,
-                                          ),
-                                        )
-                                      }
-                                    />
-                                  </span>
-                                ) : null}
-                              </>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td className="px-2 py-3.5 text-center">
-                          <StatusBadge theme={theme} status label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
-                        </td>
-                      </>
-                    )}
+                    <td className="px-2 py-3.5 text-center">
+                      {showPaymentCross ? (
+                        <span className="text-lg font-black text-gray-300">✕</span>
+                      ) : (
+                        <div className="flex flex-col items-center gap-2">
+                          <StatusBadge theme={theme} status label={paymentLabel} />
+                          {!isCancelled && needsPayment ? (
+                            <>
+                              {!(order.paymentMethod === "atm" && order.atmAccountIssued) ? (
+                                <span onClick={(event) => event.stopPropagation()}>
+                                  <CancelUnpaidOrderButton
+                                    orderNo={order.orderNo}
+                                    group={order.checkoutGroupId || ""}
+                                    onCancelled={() =>
+                                      setOrders((current) =>
+                                        current.map((item) =>
+                                          item.id === order.id
+                                            ? { ...item, status: "cancelled", paymentStatus: "failed", shippingStatus: "cancelled" }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </span>
+                              ) : null}
+                            </>
+                          ) : null}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-2 py-3.5 text-center">
+                      {isCancelled ? (
+                        <span className="text-lg font-black text-gray-300">✕</span>
+                      ) : (
+                        <StatusBadge theme={theme} status label={shippingStatusLabel[order.shippingStatus] || order.shippingStatus} />
+                      )}
+                    </td>
                     <td className="px-2 py-3.5 text-right">
                       {loadingId === order.id ? (
                         <Loader2 size={18} className="inline animate-spin text-penguin-pink-dark" aria-label="載入中" />

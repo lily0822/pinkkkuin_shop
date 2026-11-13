@@ -237,17 +237,25 @@ function buildOrderQueryUrl(supabaseUrl: string, requestUrl: string, selectQuery
     incoming.searchParams.get("status"),
     ALLOWED_ORDER_STATUSES,
   );
-  const paymentStatus = cleanEnumParam(
-    incoming.searchParams.get("payment_status"),
-    ALLOWED_PAYMENT_STATUSES,
-  );
+  // 「待退款」不是 payment_status 真的會存的值，是 status=cancelled 且
+  // payment_status=paid 這個組合的衍生狀態，所以篩選要用一組 eq 條件取代，
+  // 不能走一般的單欄 eq 比對。
+  const isAwaitingRefundFilter = cleanTextParam(incoming.searchParams.get("payment_status")).toLowerCase() === "awaiting_refund";
+  const paymentStatus = isAwaitingRefundFilter
+    ? ""
+    : cleanEnumParam(incoming.searchParams.get("payment_status"), ALLOWED_PAYMENT_STATUSES);
   const shippingStatus = cleanEnumParam(
     incoming.searchParams.get("shipping_status"),
     ALLOWED_SHIPPING_STATUSES,
   );
   if (orderType) url.searchParams.set("order_type", `eq.${orderType}`);
-  if (status) url.searchParams.set("status", `eq.${status}`);
-  if (paymentStatus) url.searchParams.set("payment_status", `eq.${paymentStatus}`);
+  if (isAwaitingRefundFilter) {
+    url.searchParams.set("status", "eq.cancelled");
+    url.searchParams.set("payment_status", "eq.paid");
+  } else {
+    if (status) url.searchParams.set("status", `eq.${status}`);
+    if (paymentStatus) url.searchParams.set("payment_status", `eq.${paymentStatus}`);
+  }
   if (shippingStatus) url.searchParams.set("shipping_status", `eq.${shippingStatus}`);
 
   return url;

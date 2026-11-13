@@ -114,7 +114,12 @@ export async function isStorefrontCustomerBlacklisted(input: {
     .from("storefront_blacklist_entries")
     .select("atm_expired_count, pickup_failed_count, manual_blocked")
     .in("identity_value", identityValues);
-  if (error || !data) return false;
+  if (error || !data) {
+    // 放行（fail open）的行為不變，但記下來，不然黑名單失效時完全查不到；
+    // 故意不印手機或帳號，只留錯誤訊息本身。
+    console.error("isStorefrontCustomerBlacklisted 查詢失敗", error?.message || "no data");
+    return false;
+  }
 
   return data.some(
     (row) =>
