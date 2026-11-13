@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, PackageSearch } from "lucide-react";
+import { ChevronDown, Loader2, PackageSearch } from "lucide-react";
 import { CancelUnpaidOrderButton } from "@/components/cancel-unpaid-order-button";
 
 export type MemberOrderItem = {
@@ -251,7 +251,7 @@ export function MemberOrderList({ orders: initialOrders, theme, emptyText }: Mem
                     )}
                     <td className="px-2 py-3.5 text-right">
                       {loadingId === order.id ? (
-                        <span className="text-xs text-gray-400">讀取中</span>
+                        <Loader2 size={18} className="inline animate-spin text-penguin-pink-dark" aria-label="載入中" />
                       ) : (
                         <ChevronDown
                           size={18}
