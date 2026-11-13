@@ -8,7 +8,13 @@ import {
   shouldRequireBackendAuth,
 } from "@/lib/backend-auth";
 import { backendRateLimit } from "@/lib/backend-security";
-import { getBlacklistThresholds, listBlacklistEntries, resetBlacklistEntry, saveBlacklistThresholds } from "@/lib/blacklist";
+import {
+  addManualBlacklistEntry,
+  getBlacklistThresholds,
+  listBlacklistEntries,
+  resetBlacklistEntry,
+  saveBlacklistThresholds,
+} from "@/lib/blacklist";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -58,7 +64,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let body: { action?: unknown; id?: unknown; atmExpiredThreshold?: unknown; pickupFailedThreshold?: unknown };
+  let body: {
+    action?: unknown;
+    id?: unknown;
+    name?: unknown;
+    phone?: unknown;
+    atmExpiredThreshold?: unknown;
+    pickupFailedThreshold?: unknown;
+  };
   try {
     body = await request.json();
   } catch {
@@ -68,6 +81,10 @@ export async function POST(request: NextRequest) {
   try {
     if (body.action === "reset") {
       await resetBlacklistEntry(String(body.id || ""));
+      return NextResponse.json({ ok: true });
+    }
+    if (body.action === "add-manual") {
+      await addManualBlacklistEntry({ name: body.name, phone: body.phone });
       return NextResponse.json({ ok: true });
     }
     if (body.action === "save-thresholds") {
