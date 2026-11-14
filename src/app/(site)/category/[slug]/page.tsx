@@ -6,7 +6,7 @@ import { ProductCatalog } from "@/components/product-catalog";
 import { SectionHeading } from "@/components/section-heading";
 import { getPreorderAccess } from "@/lib/member/preorder-access";
 import { ProductStatus, statusLabels } from "@/lib/products";
-import { getDisabledMessage, getSiteFeatureFlag, isEffectivelyEnabled, SiteFeatureFlag } from "@/lib/site-feature-flags";
+import { getDisabledMessage, getSiteFeatureFlag, isEffectivelyEnabled, isSiteFeatureEnabled, SiteFeatureFlag } from "@/lib/site-feature-flags";
 import { getPreorderCatalogData } from "@/lib/storefront-preorder";
 import { getPublicSchedules } from "@/lib/storefront-schedules";
 import { getStorefrontCategories, getStorefrontProducts } from "@/lib/storefront-products";
@@ -71,7 +71,15 @@ export default async function CategoryPage({ params }: { params: Promise<{ slug:
     );
   }
 
-  const products = await getStorefrontProducts();
+  // 一般分類頁（IP/系列分類等）本來沒有套用任何預購可見性判斷，現貨跟
+  // 預購商品只要同一個分類就會混在一起顯示；這次加上全站「預購」開關：
+  // 關閉時這裡也要把預購商品濾掉，否則分類頁仍然能看到預購商品，等於
+  // 開關沒有真的生效。(會員資格門禁 getPreorderAccess 只用在 /category/
+  // preorder 跟首頁/搜尋這幾個原本就有的位置，這裡不額外引入，避免動到
+  // 這次範圍外的既有行為。)
+  const preorderEnabled = await isSiteFeatureEnabled("preorder");
+  const allProducts = await getStorefrontProducts();
+  const products = preorderEnabled ? allProducts : allProducts.filter((product) => product.productType !== "preorder");
   const categories = await getStorefrontCategories();
   const isStatus = statusSlugs.includes(decodedSlug as ProductStatus);
   const isCategory = categories.includes(decodedSlug);

@@ -1528,6 +1528,8 @@ First step of a multi-phase plan to make the backend feel more like a standalone
 
 現貨/預購要拆成兩套完全獨立的購物流程，預購只對完成 LINE 綁定的人開放，入口收斂成「私訊 LINE 官方帳號」。這是橫跨資料庫/LINE 機器人/後台/前台的大需求，先做了一輪完整的跨領域調查＋風險評估（含實際對 Staging 做 `admin.createUser` 的可行性實測），拿到使用者確認後分成四期：**第一期（地基）→ 第二期（LINE 機器人）→ 第三期（前台門禁）→ 第四期（前台購物體驗）**。第一、二期已完成；第二期做完之後使用者又追加一輪「系列管理取代標籤批次機制 + 前台 `/category/preorder` 整頁改版」需求，把第二期的批次識別機制換成一張真正的表，並把原本規劃在第三/四期的部分前台工作提前、依照一份視覺範例 artifact 做掉（見下方「系列管理 + 前台改版」小節）。**目前狀態：地基/LINE 機器人/系列管理/`/category/preorder` 改版/第三期前台門禁/第四期（規格圖片 + 預購清單頁面 + 移除 `/products`）都已完成程式碼（見下方「第四期」小節）。第四期的預購清單 GET API 有一個新發現的 migration 待套用才能真正動起來，詳見該小節。**
 
+**2026-11-14 新增：全站「預購前台隱藏」開關。**使用者決定網站賣場只放現貨，預購改走官方 LINE 下單（但之後可能再開），於是沿用既有的「運營管理 > 網站功能開關 > 預購」這顆開關（`src/lib/site-feature-flags.ts` 的 `preorder` flag，本來就有、本來只擋 `/category/preorder` 跟商品詳情頁兩處）當唯一的全站總開關，擴大到涵蓋前台所有預購入口：頭部導覽「預購商品」連結 + 購物車抽屜/頭部的「預購清單」按鈕與徽章（`site-header.tsx`/`site-header-client.tsx`/`cart-provider.tsx` 都新增 `preorderEnabled` prop，從 `isSiteFeatureEnabled("preorder")` 算出）、首頁「預購新品」區塊、`/search` 搜尋結果、`/category/[slug]` 一般分類頁（原本完全沒有這層判斷，這次補上）、「我的訂單」的預購分頁（`member-orders-tabs.tsx`，只隱藏分頁按鈕，歷史訂單資料不動）、`/api/orders`（伺服器端擋預購單與面交，不是只靠前端隱藏）、`/api/member/preorder-list`（加入）跟 `/submit`（送出登記）這兩個會「新增/建立」的動作。**商品詳情頁其實原本就會擋**（`products/[id]/page.tsx` 的 `getBlockingFeatureFlag` 本來就會用 `product.productType` 當 key 去查對應開關，`preorder` 正好對得上，這次沒有改這支檔案）。**刻意沒有動**：官方 LINE 預購登記流程本身（`line_preorder_registration`／`preorder-magic-link`／`/api/line/*`）、預購資料表與 SQL 函式、後台的預購商品管理/預購訂單管理頁面、`/api/member/preorder-list` 的 GET（查看）跟 `[id]`（移除/調整既有項目）——開關關閉時既有清單項目還能看/能刪，只是不能再新增或送出。沒有新增 SQL、沒有改後台 HTML（開關本身的後台 UI 已經存在，沒有新增）。
+
 - **調查階段的關鍵發現**（決定了後面怎麼設計，不是憑空假設）：
   1. 這個系統從來沒有「純用 LINE 身份、完全不需要 email/密碼就能生出全新會員帳號」的機制——`/api/member/line/callback` 本身要求使用者已經用 email/Google 登入才能綁定。對 Staging 實測確認：`admin.createUser({})` 完全不給 email/phone 會被 GoTrue 擋（`validation_failed`），但給合成 placeholder email（`line-${lineUserId}@line.placeholder.invalid`）+ `email_confirm:true` 會成功，且後續 `generateLink({type:"magiclink"})` 一樣能正常拿到 `hashed_token`，跟現有 OAuth callback 的 session-minting 做法完全相容。這就是第二期 webhook「直接完成綁定」要用的手法。
   2. `create_storefront_order()` RPC 在應用層（不是資料表本身）硬擋沒填顧客姓名/手機/Email/收件人/配送方式——資料表這些欄位其實全部可留空，擋的是函式自己的 `raise exception`。確認需要另開一支簡化版 RPC，不能沿用。
@@ -1884,7 +1886,8 @@ First step of a multi-phase plan to make the backend feel more like a standalone
 - **Service Worker scope**：`sw.js` 本身在 `/backend/sw.js`，註冊時明確帶 `{scope:'/backend'}`，同時在 `next.config.ts` 加 `Service-Worker-Allowed: /backend` response header（只套用在 `/backend/sw.js` 這個路徑）——兩邊對齊，不依賴「SW 預設 scope＝所在目錄」這個規則本身夠不夠涵蓋沒有結尾斜線的 `/backend`，這點已經在 Staging 用 `curl` 查過 response header 確認存在（實際瀏覽器裡 scope 是否真的生效，仍需要使用者在手機上實測，見下方真機測試步驟）。
 - **環境變數（只列名稱）**：`VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT`。Staging 這組金鑰已經產生並寫入 Vercel Preview 環境（內容沒有出現在任何程式碼、commit 或這份文件裡）；Production 完全沒有設定，上線時由使用者自己產生一組不同的金鑰、自己設定到 Vercel Production 環境。
 - **資料表**：`admin_push_subscriptions`（`endpoint` unique、`p256dh`、`auth`、`user_agent`、`created_at`、`last_used_at`），已開 RLS、只 grant `service_role`，不需要任何 SQL 函式。**尚未套用到任何環境**（見下方 SQL 清單第 12 項）。
-- **還沒做的**：階段 D（包裹未取通知）、把 LINE 新訂單通知關掉（兩者都要等使用者手機實測推播確認收得到才會交辦）。
+- **2026-11-14 更新**：管理員新訂單 LINE 通知已經移除（`src/app/api/orders/route.ts` 不再呼叫 `sendOrderCreatedLineNotification`，確認過 grep 全專案只有這一個呼叫點；`src/lib/line/admin-notifications.ts` 檔案本身沒刪，取消訂單的 LINE 通知 `sendOrderCancelledLineNotification` 也沒有動；發給客人的會員 LINE 通知 `sendMemberLineOrderNotification` 也沒有動）。**⚠️ 這代表現在 Staging 新訂單唯一的管理員通知只剩手機推播**——上 Production 之前，VAPID 環境變數、`202611140002` SQL、使用者手機安裝並訂閱三者必須先就緒，不然 Production 新訂單會完全沒有任何管理員通知。
+- **還沒做的**：階段 D（包裹未取通知）。
 
 ### SQL 檔案現況（⚠️ 都只套用到 Staging，Production 尚未套用，需要使用者手動貼，照順序處理）
 

@@ -18,8 +18,17 @@ const tabThemes: Record<OrderTab, { label: string; activeBorder: string; activeB
 
 const tabOrder: OrderTab[] = ["stock", "preorder", "live"];
 
-export function MemberOrdersTabs({ initialOrders }: { initialOrders: MemberOrder[] }) {
+export function MemberOrdersTabs({
+  initialOrders,
+  preorderEnabled = true,
+}: {
+  initialOrders: MemberOrder[];
+  preorderEnabled?: boolean;
+}) {
   const [tab, setTab] = useState<OrderTab>("stock");
+  // 預購關閉時只隱藏分頁按鈕/內容，歷史訂單資料（preorderOrders）完全
+  // 不受影響，還是照樣從 initialOrders 算出來，只是沒有地方顯示它。
+  const visibleTabs = preorderEnabled ? tabOrder : tabOrder.filter((value) => value !== "preorder");
 
   const stockOrders = useMemo(() => initialOrders.filter((order) => order.productType === "stock"), [initialOrders]);
   const preorderOrders = useMemo(() => initialOrders.filter((order) => order.productType === "preorder"), [initialOrders]);
@@ -28,11 +37,11 @@ export function MemberOrdersTabs({ initialOrders }: { initialOrders: MemberOrder
     <section className="rounded-[24px] border-2 border-penguin-peach bg-white p-5 shadow-sm">
       <div>
         <h2 className="text-xl font-black text-penguin-gray">我的訂單</h2>
-        <p className="text-sm font-bold text-gray-500">現貨、預購、連線下單分開顯示。</p>
+        <p className="text-sm font-bold text-gray-500">現貨{preorderEnabled ? "、預購" : ""}、連線下單分開顯示。</p>
       </div>
 
       <div className="mt-5 flex gap-2 border-b-2 border-penguin-peach">
-        {tabOrder.map((value) => {
+        {visibleTabs.map((value) => {
           const theme = tabThemes[value];
           const isActive = tab === value;
           return (
@@ -61,7 +70,7 @@ export function MemberOrdersTabs({ initialOrders }: { initialOrders: MemberOrder
           // openIds/loadingId/error 這些內部 state 全部跟著重置，不會
           // 殘留到另一個分頁。
           <MemberOrderList key="stock" orders={stockOrders} theme={{ badgeBg: tabThemes.stock.badgeBg }} emptyText="目前還沒有現貨訂單。" />
-        ) : tab === "preorder" ? (
+        ) : tab === "preorder" && preorderEnabled ? (
           <MemberOrderList key="preorder" orders={preorderOrders} theme={{ badgeBg: tabThemes.preorder.badgeBg }} emptyText="目前還沒有預購訂單。" />
         ) : (
           // 連線下單用的是完全不同的元件類型（不是 MemberOrderList），

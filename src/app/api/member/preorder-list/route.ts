@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authJsonError, createSupabaseRouteClient } from "@/lib/supabase/route";
 import { isMemberDisabled } from "@/lib/member/status";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { isSiteFeatureEnabled } from "@/lib/site-feature-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -123,6 +124,13 @@ export async function POST(request: NextRequest) {
   const user = userData.user;
   if (userError || !user) return unauthorized();
   if (await isMemberDisabled(supabase, user.id)) return authJsonError("會員帳號目前已停用。", 403);
+
+  // 預購前台關閉時，伺服器端擋「加入」這個動作，不能只靠前端把入口藏
+  // 起來（商品頁/列表本身已經不會顯示預購商品，這裡是防呆，防止有人
+  // 繞過前端畫面直接打這支 API）。已經加入清單的既有項目不受影響。
+  if (!(await isSiteFeatureEnabled("preorder"))) {
+    return authJsonError("預購服務目前暫停，請稍後再試。", 403);
+  }
 
   let body: { productId?: unknown; variantId?: unknown; quantity?: unknown };
   try {

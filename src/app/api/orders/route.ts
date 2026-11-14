@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchEmailOrdersByOrderNos, sendOrderCreatedEmail } from "@/lib/email/order-notifications";
-import { sendOrderCreatedLineNotification } from "@/lib/line/admin-notifications";
 import { sendMemberLineOrderNotification } from "@/lib/line/member-notifications";
 import { sendAdminOrderCreatedPush } from "@/lib/push/order-notifications";
 import { isMemberDisabled } from "@/lib/member/status";
 import { appendSupabaseCookies, createSupabaseRouteClient } from "@/lib/supabase/route";
 import { isStorefrontCustomerBlacklisted } from "@/lib/blacklist";
+import { isSiteFeatureEnabled } from "@/lib/site-feature-flags";
 import {
   CREDIT_CARD_DATA_ERROR,
   containsCreditCardNumber,
@@ -233,6 +233,13 @@ async function validateItemComposition(payload: ReturnType<typeof normalizePaylo
   if (hasStock && hasPreorder) return "現貨與預購請分開結帳。";
   if (payload.shipping.method === "meetup" && hasStock) return "現貨商品不提供面交。";
   if (payload.shipping.method === "convenience_store" && hasPreorder) return "預購商品不提供 7-11 超商取貨。";
+
+  // 預購前台暫時關閉（運營管理 > 網站功能開關 > 預購）時，伺服器端也要擋，
+  // 不能只靠前端把商品/入口藏起來——面交只給預購用，所以關掉預購同時
+  // 也會擋掉面交（有面交就一定有預購商品，上面的規則已經保證這點）。
+  if (hasPreorder && !(await isSiteFeatureEnabled("preorder"))) {
+    return "預購服務目前暫停，請稍後再試。";
+  }
   return "";
 }
 
@@ -384,8 +391,10 @@ export async function POST(request: NextRequest) {
     orders.map((order) => order.orderNo || "").filter(Boolean),
   );
   await sendOrderCreatedEmail(emailOrders);
-  await sendOrderCreatedLineNotification(emailOrders);
   await sendMemberLineOrderNotification("order_created", emailOrders);
+  // 管理員新訂單通知改用階段C的手機推播取代（原本這裡還有一行
+  // sendOrderCreatedLineNotification，吃 LINE 額度，已移除；sendMemberLineOrderNotification
+  // 是發給客人的會員LINE通知，跟這個是兩件事，沒有動）。
   await sendAdminOrderCreatedPush(emailOrders);
 
   return appendSupabaseCookies(

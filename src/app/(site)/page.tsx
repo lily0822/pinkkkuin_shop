@@ -4,6 +4,7 @@ import { HomeBannerCarousel } from "@/components/home-banner-carousel";
 import { ProductCard } from "@/components/product-card";
 import { getAppearanceSettings, type HomepageSection } from "@/lib/appearance-settings";
 import { getPreorderAccess } from "@/lib/member/preorder-access";
+import { isSiteFeatureEnabled } from "@/lib/site-feature-flags";
 import { getStorefrontProducts } from "@/lib/storefront-products";
 import type { Product } from "@/lib/products";
 
@@ -93,10 +94,11 @@ function renderConfiguredSection({ section, products }: SectionRendererProps) {
 }
 
 export default async function HomePage() {
-  const [appearance, allProducts, preorderAccess] = await Promise.all([
+  const [appearance, allProducts, preorderAccess, preorderEnabled] = await Promise.all([
     getAppearanceSettings(),
     getStorefrontProducts(),
     getPreorderAccess(),
+    isSiteFeatureEnabled("preorder"),
   ]);
 
   // 第三期前台門禁：沒有資格的訪客，預購商品從一開始就不會進到任何
@@ -104,7 +106,11 @@ export default async function HomePage() {
   // 原本是不分現貨/預購、直接顯示最新一批商品，如果剛好有預購商品
   // 排進最新上架，沒有這一步會照樣洩漏。在這裡統一過濾一次，之後所有
   // 區塊共用同一份「看得到的商品」清單，不會有任何區塊漏掉這道門禁。
-  const products = preorderAccess.hasAccess ? allProducts : allProducts.filter((product) => product.productType !== "preorder");
+  // 這次加上全站「預購」開關：開關關閉時無論會員資格如何，一律當成
+  // 看不到預購商品（跟門禁用 && 合併，兩個條件都要成立才顯示）。
+  const products = preorderEnabled && preorderAccess.hasAccess
+    ? allProducts
+    : allProducts.filter((product) => product.productType !== "preorder");
 
   return (
     <main className="space-y-10 py-6">

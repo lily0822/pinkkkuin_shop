@@ -2,7 +2,7 @@ import { FeatureDisabledNotice } from "@/components/feature-disabled-notice";
 import { ProductCatalog } from "@/components/product-catalog";
 import { SectionHeading } from "@/components/section-heading";
 import { getPreorderAccess } from "@/lib/member/preorder-access";
-import { getDisabledMessage, getSiteFeatureFlag, isEffectivelyEnabled } from "@/lib/site-feature-flags";
+import { getDisabledMessage, getSiteFeatureFlag, isEffectivelyEnabled, isSiteFeatureEnabled } from "@/lib/site-feature-flags";
 import { getStorefrontProducts } from "@/lib/storefront-products";
 
 // 預購獨立流程 第三期：獨立的搜尋結果頁，故意沒有放進導覽選單
@@ -28,8 +28,14 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
   // component）之前就先把預購商品濾掉——沒有資格的訪客，搜尋結果裡
   // 從一開始就不會有任何預購商品的資料進到這支 server component 要
   // 傳出去的 props 裡，不是搜出來再靠前端判斷隱藏。
-  const [access, allProducts] = await Promise.all([getPreorderAccess(), getStorefrontProducts()]);
-  const products = access.hasAccess ? allProducts : allProducts.filter((product) => product.productType !== "preorder");
+  const [access, allProducts, preorderEnabled] = await Promise.all([
+    getPreorderAccess(),
+    getStorefrontProducts(),
+    isSiteFeatureEnabled("preorder"),
+  ]);
+  const products = preorderEnabled && access.hasAccess
+    ? allProducts
+    : allProducts.filter((product) => product.productType !== "preorder");
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">

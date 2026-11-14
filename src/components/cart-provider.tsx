@@ -129,7 +129,13 @@ function normalizeSavedItems(value: unknown): { items: CartItem[]; hadPreorder: 
 const PREORDER_MIGRATION_NOTICE_KEY = "pinkkkuin_cart_preorder_migration_notice_shown";
 const DESKTOP_MEDIA_QUERY = "(min-width: 768px)";
 
-export function CartProvider({ children }: { children: React.ReactNode }) {
+export function CartProvider({
+  children,
+  preorderEnabled = true,
+}: {
+  children: React.ReactNode;
+  preorderEnabled?: boolean;
+}) {
   const [items, setItems] = useState<CartItem[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<DrawerTab>("cart");
@@ -471,23 +477,25 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
                 </span>
               ) : null}
             </button>
-            <button
-              type="button"
-              onClick={() => toggleTab("preorder")}
-              style={{ writingMode: "vertical-rl", textOrientation: "upright", letterSpacing: "0.12em" }}
-              className={`relative flex h-[150px] items-center justify-center rounded-l-[14px] border-4 border-r-0 text-sm font-black text-[#3a4150] ${
-                activeTab === "preorder"
-                  ? `w-[46px] ${drawerTheme.tabActiveBg} ${drawerTheme.tabActiveBorder}`
-                  : `w-[42px] mr-1 opacity-90 bg-[#fff9df] border-[#f6e9ab]`
-              }`}
-            >
-              預購清單
-              {preorderList.count > 0 ? (
-                <span className="absolute -left-2 -top-2 grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[10px] text-white" style={{ writingMode: "horizontal-tb" }}>
-                  {preorderList.count}
-                </span>
-              ) : null}
-            </button>
+            {preorderEnabled ? (
+              <button
+                type="button"
+                onClick={() => toggleTab("preorder")}
+                style={{ writingMode: "vertical-rl", textOrientation: "upright", letterSpacing: "0.12em" }}
+                className={`relative flex h-[150px] items-center justify-center rounded-l-[14px] border-4 border-r-0 text-sm font-black text-[#3a4150] ${
+                  activeTab === "preorder"
+                    ? `w-[46px] ${drawerTheme.tabActiveBg} ${drawerTheme.tabActiveBorder}`
+                    : `w-[42px] mr-1 opacity-90 bg-[#fff9df] border-[#f6e9ab]`
+                }`}
+              >
+                預購清單
+                {preorderList.count > 0 ? (
+                  <span className="absolute -left-2 -top-2 grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[10px] text-white" style={{ writingMode: "horizontal-tb" }}>
+                    {preorderList.count}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
           </div>
 
           {/* 手機：維持原本橫向切換分頁（上方整排兩顆），桌機改用左側
@@ -502,15 +510,17 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
             >
               購物車 ({count})
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("preorder")}
-              className={`flex-1 py-3 text-center text-sm font-black text-[#111] transition ${
-                activeTab === "preorder" ? `border-b-[3px] ${drawerTheme.border} ${drawerTheme.headerBg}` : "bg-white"
-              }`}
-            >
-              預購清單 ({preorderList.count})
-            </button>
+            {preorderEnabled ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab("preorder")}
+                className={`flex-1 py-3 text-center text-sm font-black text-[#111] transition ${
+                  activeTab === "preorder" ? `border-b-[3px] ${drawerTheme.border} ${drawerTheme.headerBg}` : "bg-white"
+                }`}
+              >
+                預購清單 ({preorderList.count})
+              </button>
+            ) : null}
           </div>
 
           {/* aside 沒有 overflow-hidden（標籤 wrapper 要留在 aside 的
@@ -545,7 +555,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
             </button>
           </div>
 
-          {activeTab === "preorder" ? (
+          {activeTab === "preorder" && preorderEnabled ? (
             <>
               <div className="flex-1 overflow-y-auto p-4">
                 {preorderList.accessState === "loading" ? (

@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { MemberOrdersTabs } from "@/components/member-orders-tabs";
 import type { MemberOrder } from "@/components/member-order-list";
 import { getCachedAuthUser } from "@/lib/supabase/server";
+import { isSiteFeatureEnabled } from "@/lib/site-feature-flags";
 
 function mapMemberOrder(row: Record<string, unknown>): MemberOrder {
   return {
@@ -25,12 +26,17 @@ export default async function MemberOrdersPage() {
     redirect(`/login?next=${encodeURIComponent("/member/orders")}`);
   }
 
-  const { data: orders } = await supabase
-    .from("orders")
-    .select("id,order_no,order_type,created_at,total,status,payment_status,shipping_status,payment_method,checkout_group_id,atm_virtual_account")
-    .eq("user_id", data.user.id)
-    .order("created_at", { ascending: false })
-    .limit(50);
+  const [{ data: orders }, preorderEnabled] = await Promise.all([
+    supabase
+      .from("orders")
+      .select("id,order_no,order_type,created_at,total,status,payment_status,shipping_status,payment_method,checkout_group_id,atm_virtual_account")
+      .eq("user_id", data.user.id)
+      .order("created_at", { ascending: false })
+      .limit(50),
+    isSiteFeatureEnabled("preorder"),
+  ]);
 
-  return <MemberOrdersTabs initialOrders={(orders || []).map(mapMemberOrder)} />;
+  // 預購前台關閉時只隱藏「預購」分頁本身，不動歷史訂單資料——
+  // initialOrders 原樣全部傳下去，MemberOrdersTabs 只是不顯示那個分頁按鈕。
+  return <MemberOrdersTabs initialOrders={(orders || []).map(mapMemberOrder)} preorderEnabled={preorderEnabled} />;
 }

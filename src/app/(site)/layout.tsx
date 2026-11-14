@@ -4,6 +4,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { StagingBadge } from "@/components/staging-badge";
 import { getPreorderAccess } from "@/lib/member/preorder-access";
+import { isSiteFeatureEnabled } from "@/lib/site-feature-flags";
 
 // 原本在根版面（src/app/layout.tsx）上——搬到這裡是因為 force-dynamic
 // 的理由（getPreorderAccess() 需要每次請求都重新驗證）只跟網站本體有
@@ -20,11 +21,14 @@ export default async function SiteLayout({
   // 請求」那一輪）——用的是 cache() 包過的 getPreorderAccess()，跟
   // site-header.tsx/首頁/分類頁/商品詳情頁各自呼叫的是同一份快取結果，
   // 不會變成這個請求多一次重複的驗證/查詢。
-  const preorderAccess = await getPreorderAccess();
+  const [preorderAccess, preorderEnabled] = await Promise.all([
+    getPreorderAccess(),
+    isSiteFeatureEnabled("preorder"),
+  ]);
 
   return (
     <PreorderListProvider initialAccess={preorderAccess}>
-      <CartProvider>
+      <CartProvider preorderEnabled={preorderEnabled}>
         <StagingBadge />
         <SiteHeader />
         {children}

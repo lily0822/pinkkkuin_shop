@@ -14,6 +14,7 @@ type SiteHeaderClientProps = {
   announcements?: SiteAnnouncement[];
   navigationItems?: SiteNavigationItem[];
   isMemberLoggedIn?: boolean;
+  preorderEnabled?: boolean;
 };
 
 const FALLBACK_NAVIGATION_ITEMS: SiteNavigationItem[] = [
@@ -59,7 +60,13 @@ function isNavigationItemActive(item: SiteNavigationItem, pathname: string) {
   return itemPath.startsWith("/category/") && currentPath.startsWith(`${itemPath}/`);
 }
 
-export function SiteHeaderClient({ brand, announcements = [], navigationItems = FALLBACK_NAVIGATION_ITEMS, isMemberLoggedIn = false }: SiteHeaderClientProps) {
+export function SiteHeaderClient({
+  brand,
+  announcements = [],
+  navigationItems = FALLBACK_NAVIGATION_ITEMS,
+  isMemberLoggedIn = false,
+  preorderEnabled = true,
+}: SiteHeaderClientProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const router = useRouter();
@@ -211,25 +218,29 @@ export function SiteHeaderClient({ brand, announcements = [], navigationItems = 
                 刪除，確認過這是唯一連去那個頁面的入口，拿掉後頁面仍可透過
                 直接網址訪問。這顆按鈕現在開共用抽屜（預購清單分頁），不再
                 導去 /preorder-list 頁面——那個頁面已經整個移除。 */}
-            <button type="button" onClick={cart.openPreorderList} aria-label="預購清單" className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 border-[#f0dc8f] bg-[#fff9df] text-penguin-gray md:hidden">
-              <ClipboardList size={15} strokeWidth={2} />
-              {preorderList.count > 0 ? (
-                <span className="absolute -right-2 -top-2 grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[10px] text-white">
-                  {preorderList.count}
-                </span>
-              ) : null}
-            </button>
-            <button type="button" onClick={cart.togglePreorderList} className={`hidden md:flex ${headerActionButtonBase} border-[#f0dc8f] bg-[#fff9df] text-penguin-gray hover:bg-[#fff2c4]`}>
-              <ClipboardList size={15} strokeWidth={2} />
-              <span className={headerActionTextClass} style={headerActionTextStyle}>
-                預購清單
-              </span>
-              {preorderList.count > 0 ? (
-                <span className="absolute -right-2 -top-2 grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[10px] text-white">
-                  {preorderList.count}
-                </span>
-              ) : null}
-            </button>
+            {preorderEnabled ? (
+              <>
+                <button type="button" onClick={cart.openPreorderList} aria-label="預購清單" className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 border-[#f0dc8f] bg-[#fff9df] text-penguin-gray md:hidden">
+                  <ClipboardList size={15} strokeWidth={2} />
+                  {preorderList.count > 0 ? (
+                    <span className="absolute -right-2 -top-2 grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[10px] text-white">
+                      {preorderList.count}
+                    </span>
+                  ) : null}
+                </button>
+                <button type="button" onClick={cart.togglePreorderList} className={`hidden md:flex ${headerActionButtonBase} border-[#f0dc8f] bg-[#fff9df] text-penguin-gray hover:bg-[#fff2c4]`}>
+                  <ClipboardList size={15} strokeWidth={2} />
+                  <span className={headerActionTextClass} style={headerActionTextStyle}>
+                    預購清單
+                  </span>
+                  {preorderList.count > 0 ? (
+                    <span className="absolute -right-2 -top-2 grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[10px] text-white">
+                      {preorderList.count}
+                    </span>
+                  ) : null}
+                </button>
+              </>
+            ) : null}
             <button type="button" onClick={cart.openCart} aria-label="購物車" className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 md:hidden ${cartButtonVariant}`}>
               <ShoppingBasket size={15} strokeWidth={2} />
               {cart.count > 0 ? (
