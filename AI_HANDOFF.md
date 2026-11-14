@@ -1872,6 +1872,20 @@ First step of a multi-phase plan to make the backend feel more like a standalone
 - 複製按鈕（ATM 轉帳帳號/銀行代碼等）改成只顯示圖示，複製後變打勾，文字黑色、底色綠色。
 - 訂單成功頁：線上付款訂單的運費/總額/取貨門市改讀資料庫真實值（綠界導回網址不會帶這些）；ATM 卡片文字改綠色，銀行代碼/帳號加一鍵複製；ATM 已取號時文案微調（Email 改成「也會寄一份」、補轉帳後說明）。
 
+### 後台手機推播通知（PWA，目前狀態）
+
+後台（`/backend`）已經是可安裝的 PWA（`public/backend/manifest.json`/`sw.js`/`icons/`，更早一輪就做好，這輪只改了名稱改成「小企鵝後台」）；這輪新增 Web Push，新訂單／取消訂單會推播到已訂閱的手機，**LINE 通知維持不動**（`sendOrderCreatedLineNotification` 原樣保留，等使用者手機確認推播真的收得到之後，才會另外交辦把 LINE 關掉）。
+
+- **通知時機跟內容**：新訂單（`src/app/api/orders/route.ts`）、客人自助取消（`src/app/api/orders/cancel/route.ts`）、後台取消（`src/app/api/backend/orders/[id]/route.ts`）三處各自呼叫 `sendAdminOrderCreatedPush`/`sendAdminOrderCancelledPush`（`src/lib/push/order-notifications.ts`）。取消的訂單如果 `payment_status='paid'`，標題會變成「訂單取消，需要退款 {訂單編號}」。內文只放商品名稱/規格/數量/金額/付款方式，不放姓名/手機/Email/地址/門市（推播內容會經過瀏覽器廠商的推播伺服器中轉）。商品超過 8 項只列前 8 項＋「…還有 N 項」（Android 通知本身展開也有行數上限）。系統逾時自動取消（`pg_cron` 的 `expire_unpaid_orders`）不發推播。
+- **底層發送**：`src/lib/push/send.ts` 的 `sendAdminPush()`，對 `admin_push_subscriptions` 表裡每一筆訂閱呼叫 `web-push` 套件送出；收到 404/410（訂閱已失效）就刪掉那一筆，不當成錯誤。發送失敗整個吞掉只 `console.error`（不印 endpoint 或金鑰），絕對不會讓下單/取消失敗。三個呼叫點都是 `await` 之後才回應（跟現有 LINE/Email 通知同一個模式），不是用 `next/server` 的 `after()`——這支專案原本的通知函式就是這樣處理 Vercel serverless 的，這次沿用同一套，沒有另外引入新機制。
+- **同類通知合併**：新訂單用 `tag:'order-created'`、取消用 `tag:'order-cancelled'`，Notification API 預設同 tag 會直接取代舊通知且不重新震動（`renotify` 預設 false），短時間大量新訂單不會狂震；震動模式在 `public/backend/sw.js` 的 `push` 事件裡依 `type` 判斷，新訂單長震動、取消短震動。通知只有一個按鈕「查看訂單」，點擊（或點通知本身）都會開 `/backend?order={訂單編號}`。
+- **深層連結**：`lily-backend.html` 的 `openOrderDeepLinkIfRequested()`（`DOMContentLoaded` 時執行）讀 `?order=` 參數，切到「訂單管理」分頁、把搜尋框設成那個訂單編號、查完後找到就自動展開明細並捲過去；查無這筆（或輪詢 3 秒內沒查到）就停在訂單管理分頁、保留搜尋字，不會卡住或報錯。
+- **訂閱管理 UI**：運營管理 > 網站功能開關頁最下面新增「手機通知」卡片（開啟手機通知/傳送測試通知/關閉通知三顆按鈕＋狀態文字）；不支援 Service Worker/Push/Notification 的瀏覽器（含大部分 iOS 瀏覽器）會顯示說明文字並停用按鈕，不會壞掉。API：`src/app/api/backend/push/route.ts`（GET 回 `vapidPublicKey`/訂閱數；POST `action` 為 `subscribe`/`unsubscribe`/`test`），guard/rate limit 跟 `blacklist/route.ts` 同一套。
+- **Service Worker scope**：`sw.js` 本身在 `/backend/sw.js`，註冊時明確帶 `{scope:'/backend'}`，同時在 `next.config.ts` 加 `Service-Worker-Allowed: /backend` response header（只套用在 `/backend/sw.js` 這個路徑）——兩邊對齊，不依賴「SW 預設 scope＝所在目錄」這個規則本身夠不夠涵蓋沒有結尾斜線的 `/backend`，這點已經在 Staging 用 `curl` 查過 response header 確認存在（實際瀏覽器裡 scope 是否真的生效，仍需要使用者在手機上實測，見下方真機測試步驟）。
+- **環境變數（只列名稱）**：`VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT`。Staging 這組金鑰已經產生並寫入 Vercel Preview 環境（內容沒有出現在任何程式碼、commit 或這份文件裡）；Production 完全沒有設定，上線時由使用者自己產生一組不同的金鑰、自己設定到 Vercel Production 環境。
+- **資料表**：`admin_push_subscriptions`（`endpoint` unique、`p256dh`、`auth`、`user_agent`、`created_at`、`last_used_at`），已開 RLS、只 grant `service_role`，不需要任何 SQL 函式。**尚未套用到任何環境**（見下方 SQL 清單第 12 項）。
+- **還沒做的**：階段 D（包裹未取通知）、把 LINE 新訂單通知關掉（兩者都要等使用者手機實測推播確認收得到才會交辦）。
+
 ### SQL 檔案現況（⚠️ 都只套用到 Staging，Production 尚未套用，需要使用者手動貼，照順序處理）
 
 全部在 `supabase/manual-fixes/`，都是「只產生檔案、不會自動套用」：
@@ -1887,6 +1901,7 @@ First step of a multi-phase plan to make the backend feel more like a standalone
 9. `202611120004_order_no_short_year.sql`——訂單編號年份改短。**尚未套用**。
 10. `202611120005_customer_cancel_unpaid_order.sql`——客人自行取消未付款訂單函式。**尚未套用**。
 11. `202611120006_cleanup_staging_test_orders_batch.sql`——這次新產生，清掉 `PKS2026111200002/003/004/005`、`PKS26111200006/007` 六筆 Staging 測試單（不動庫存，見檔頭說明：這 6 筆已經是 `cancelled`，取消流程本身已經還原過庫存）。**尚未套用**。
+12. `202611140002_admin_push_subscriptions.sql`——後台手機推播訂閱表 `admin_push_subscriptions`（已開 RLS、只 grant `service_role`，不需要 SQL 函式）。**尚未套用任何環境**，貼了之後才能真的訂閱/收到推播，貼之前程式已經可以正常運作（讀不到表只是查詢失敗、行為上等同沒有人訂閱）。
 
 **Production 更版上線的建議順序（需要使用者明確說「可以更版正式」且綠界審核通過才開始）**：先部署程式，再依序貼 `202611110001`、`202611120003`、`0004`、`0005`、`202611120001`（跟 `916812e` 之後的 handoff 筆記一致：下單只能走伺服器那條要最後貼，確保程式已經不再用 anon session 直接呼叫才收權限）；確認 `pg_cron` 已在 Production 啟用；Vercel Production 環境變數由使用者自己輸入 `ECPAY_PAYMENT_MERCHANT_ID`/`HASH_KEY`/`HASH_IV`/`ECPAY_PAYMENT_ENV=production`；確認寄信設定後做一筆小額真實測試。
 

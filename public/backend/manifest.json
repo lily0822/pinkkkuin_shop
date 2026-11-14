@@ -1,6 +1,6 @@
 {
-  "name": "Pinkkkuin 後台管理",
-  "short_name": "Pinkkkuin 後台",
+  "name": "小企鵝後台",
+  "short_name": "小企鵝後台",
   "start_url": "/backend",
   "scope": "/backend",
   "display": "standalone",

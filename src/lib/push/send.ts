@@ -1,0 +1,65 @@
+import "server-only";
+
+import { ensureWebPushConfigured, webpush } from "./config";
+import {
+  listAdminPushSubscriptions,
+  removeAdminPushSubscriptionByEndpoint,
+  touchAdminPushSubscription,
+} from "./subscriptions";
+
+export type AdminPushPayload = {
+  type: string;
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+};
+
+// 失效訂閱（瀏覽器端已經取消訂閱、或裝置太久沒上線）送出時推播服務會回
+// 404／410，收到就直接刪掉那筆訂閱，不當成真正的錯誤。
+const STALE_STATUS_CODES = new Set([404, 410]);
+
+// 發送失敗絕對不能影響下單/取消流程：整個函式自己吞所有錯誤，只
+// console.error（不印 endpoint／金鑰），永遠不 throw。呼叫端直接
+// await 這支函式（跟現有 LINE 通知 sendOrderCreatedLineNotification 的
+// 處理方式一樣），在同一個 serverless function 的回應送出前就等它做完，
+// 不需要另外用 next/server 的 after()。
+export async function sendAdminPush(payload: AdminPushPayload): Promise<{ sent: number; removed: number }> {
+  let sent = 0;
+  let removed = 0;
+  try {
+    if (!ensureWebPushConfigured()) {
+      console.error("sendAdminPush：VAPID 環境變數未設定，略過發送");
+      return { sent, removed };
+    }
+
+    const subscriptions = await listAdminPushSubscriptions();
+    if (!subscriptions.length) return { sent, removed };
+
+    const message = JSON.stringify(payload);
+
+    await Promise.all(
+      subscriptions.map(async (subscription) => {
+        try {
+          await webpush.sendNotification(
+            { endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } },
+            message,
+          );
+          sent += 1;
+          await touchAdminPushSubscription(subscription.id).catch(() => {});
+        } catch (error) {
+          const statusCode = (error as { statusCode?: number } | null)?.statusCode;
+          if (statusCode && STALE_STATUS_CODES.has(statusCode)) {
+            await removeAdminPushSubscriptionByEndpoint(subscription.endpoint).catch(() => {});
+            removed += 1;
+            return;
+          }
+          console.error("sendAdminPush：單筆發送失敗", statusCode || (error instanceof Error ? error.message : "unknown"));
+        }
+      }),
+    );
+  } catch (error) {
+    console.error("sendAdminPush：發送流程失敗", error instanceof Error ? error.message : "unknown");
+  }
+  return { sent, removed };
+}

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { fetchEmailOrderById, sendOrderCancelledEmail } from "@/lib/email/order-notifications";
 import { sendOrderCancelledLineNotification } from "@/lib/line/admin-notifications";
 import { sendMemberLineOrderNotification } from "@/lib/line/member-notifications";
+import { sendAdminOrderCancelledPush } from "@/lib/push/order-notifications";
 import {
   backendAuthJsonError,
   getBackendRuntime,
@@ -115,6 +116,7 @@ export async function PATCH(
     await sendOrderCancelledEmail(emailOrder);
     await sendOrderCancelledLineNotification(emailOrder);
     await sendMemberLineOrderNotification("order_cancelled", emailOrder);
+    await sendAdminOrderCancelledPush(emailOrder, "backend");
     return NextResponse.json({ ok: true, order: rpc.result });
   }
 

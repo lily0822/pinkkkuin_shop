@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { fetchEmailOrdersByOrderNos, sendOrderCreatedEmail } from "@/lib/email/order-notifications";
 import { sendOrderCreatedLineNotification } from "@/lib/line/admin-notifications";
 import { sendMemberLineOrderNotification } from "@/lib/line/member-notifications";
+import { sendAdminOrderCreatedPush } from "@/lib/push/order-notifications";
 import { isMemberDisabled } from "@/lib/member/status";
 import { appendSupabaseCookies, createSupabaseRouteClient } from "@/lib/supabase/route";
 import { isStorefrontCustomerBlacklisted } from "@/lib/blacklist";
@@ -385,6 +386,7 @@ export async function POST(request: NextRequest) {
   await sendOrderCreatedEmail(emailOrders);
   await sendOrderCreatedLineNotification(emailOrders);
   await sendMemberLineOrderNotification("order_created", emailOrders);
+  await sendAdminOrderCreatedPush(emailOrders);
 
   return appendSupabaseCookies(
     NextResponse.json({

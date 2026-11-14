@@ -1,5 +1,5 @@
-// 後台 PWA 化第一階段：最小可用的 service worker，純粹是為了讓瀏覽器
-// 偵測到有 SW 註冊、進而顯示「加入主畫面」的安裝提示。
+// 後台 PWA：負責安裝提示（install/activate）+ 接收 Web Push 並顯示通知
+// （push/notificationclick，階段C新增，見下方）。
 //
 // 刻意不做任何快取（沒有 fetch 事件監聽、沒有 cache storage）——後台是
 // 管理工具，每次都要抓到最新資料，不適合離線快取，避免管理員看到舊資料。
@@ -12,4 +12,51 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
+});
+
+// 階段C：新訂單／取消訂單的手機推播。payload 是伺服器端 sendAdminPush()
+// 送出的 JSON 字串（見 src/lib/push/send.ts），只有 type/title/body/url/tag
+// 五個欄位，不含任何個資。同一個 type 共用同一個 tag，瀏覽器收到同 tag
+// 的新通知預設會「取代」舊的而不會重新震動（Notification 的 renotify
+// 預設是 false），短時間大量新訂單不會狂震；新訂單用長一點的震動模式、
+// 取消用短震動，用 type 分辨，不用另外讀 tag。
+self.addEventListener("push", (event) => {
+  let payload = { title: "小企鵝後台", body: "", url: "/backend", tag: "admin-generic", type: "generic" };
+  try {
+    if (event.data) payload = { ...payload, ...event.data.json() };
+  } catch {
+    // payload 不是預期的 JSON 格式就用上面的預設值顯示，不讓整個 push 事件失敗
+  }
+
+  const isOrderCreated = payload.type === "order_created";
+  const vibrate = isOrderCreated ? [200, 100, 200, 100, 200] : [120];
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title || "小企鵝後台", {
+      body: payload.body || "",
+      tag: payload.tag || "admin-generic",
+      vibrate,
+      data: { url: payload.url || "/backend" },
+      actions: [{ action: "view", title: "查看訂單" }],
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = event.notification.data?.url || "/backend";
+
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of windows) {
+        if (client.url.includes("/backend") && "focus" in client) {
+          await client.focus();
+          if ("navigate" in client) await client.navigate(targetUrl);
+          return;
+        }
+      }
+      await self.clients.openWindow(targetUrl);
+    })(),
+  );
 });

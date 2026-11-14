@@ -240,6 +240,7 @@ Read these before touching the related area:
 - `docs/module-accounting.md` - ledger/accounting areas
 - `docs/module-exchange-rates.md` - exchange-rate UI
 - `docs/module-legacy-portal.md` - legacy portal pages
+- `docs/module-admin-push-pwa.md` - backend PWA and Web Push admin notifications
 
 ## Deployment Guardrails
 

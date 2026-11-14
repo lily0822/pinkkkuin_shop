@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { PaymentDbError, paymentRpc } from "@/lib/ecpay/payment-db";
+import { fetchEmailOrdersByOrderNos } from "@/lib/email/order-notifications";
+import { sendAdminOrderCancelledPush } from "@/lib/push/order-notifications";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -28,6 +30,9 @@ export async function POST(request: NextRequest) {
     const status = error instanceof PaymentDbError && error.status === 400 ? 400 : 500;
     return jsonError(error instanceof Error ? error.message : "取消失敗，請稍後再試。", status);
   }
+
+  const [cancelledOrder] = await fetchEmailOrdersByOrderNos([orderNo]);
+  await sendAdminOrderCancelledPush(cancelledOrder || null, "customer");
 
   return NextResponse.json({ ok: true });
 }
