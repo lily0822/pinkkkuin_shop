@@ -74,6 +74,7 @@ export async function POST(request: NextRequest) {
     subscription?: PushSubscriptionInput;
     endpoint?: unknown;
     userAgent?: unknown;
+    variant?: unknown;
   };
   try {
     body = await request.json();
@@ -117,18 +118,46 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, ...result });
     }
 
-    // 診斷用：跟真實新訂單通知完全同格式（type/title/body 結構、tag 前綴）
-    // 送一則範例，不寫入任何訂單資料——用來分辨「新訂單格式本身在手機上
-    // 顯示有問題」還是「真的下單那條路徑哪裡漏送」。tag 帶時間戳，每次按
-    // 都是新通知，不會被同一個測試 tag 互相取代。
+    // 診斷用：三個變體，拆解「新訂單通知在手機上不顯示」可能是哪個因素
+    // 造成（type=order_created 本身／長震動／多行 body），不寫入任何
+    // 訂單資料。tag 都帶時間戳，每次按都是新通知，不會互相取代。
+    //   A：跟真實新訂單完全同格式（type order_created、多行 body）
+    //   B：同 A，但 type 改 order_cancelled（sw.js 用 type 判斷震動長短，
+    //      這個變體會改成短震動，其餘格式不變，用來排除「長震動」本身
+    //      是不是問題）
+    //   C：同 A，但 body 只有一行（用來排除「多行 body」是不是問題）
     if (body.action === "test-order") {
-      const result = await sendAdminPush({
-        type: "order_created",
-        title: "新訂單 PKSTEST",
-        body: "維尼楓葉（預設款） × 2\n花小兔 × 1\nNT$348　信用卡",
-        url: "/backend?order=PKSTEST",
-        tag: `order-created-PKSTEST-${Date.now()}`,
-      });
+      const variant = typeof body.variant === "string" ? body.variant.trim().toUpperCase() : "A";
+      const timestamp = Date.now();
+      const fullBody = "維尼楓葉（預設款） × 2\n花小兔 × 1\nNT$348　信用卡";
+      const singleLineBody = "NT$120　信用卡";
+
+      const payload =
+        variant === "B"
+          ? {
+              type: "order_cancelled",
+              title: "診斷B：新訂單（短震動）",
+              body: fullBody,
+              url: "/backend?order=DIAGB",
+              tag: `order-cancelled-DIAG-B-${timestamp}`,
+            }
+          : variant === "C"
+            ? {
+                type: "order_created",
+                title: "診斷C：新訂單（單行內容）",
+                body: singleLineBody,
+                url: "/backend?order=DIAGC",
+                tag: `order-created-DIAG-C-${timestamp}`,
+              }
+            : {
+                type: "order_created",
+                title: "診斷A：新訂單（完整格式）",
+                body: fullBody,
+                url: "/backend?order=DIAGA",
+                tag: `order-created-DIAG-A-${timestamp}`,
+              };
+
+      const result = await sendAdminPush(payload);
       return NextResponse.json({ ok: true, ...result });
     }
 

@@ -32,14 +32,25 @@ self.addEventListener("push", (event) => {
   const isOrderCreated = payload.type === "order_created";
   const vibrate = isOrderCreated ? [200, 100, 200, 100, 200] : [120];
 
+  // 診斷用防呆：如果帶 vibrate/actions/data 這些選項的 showNotification
+  // 在某些手機上失敗（例如系統對某個欄位格式挑剔），不要整個通知都不顯示
+  // ——retry 一次只帶 title/body 兩個最單純的欄位，盡量讓使用者至少看到
+  // 有通知進來。
   event.waitUntil(
-    self.registration.showNotification(payload.title || "小企鵝後台", {
-      body: payload.body || "",
-      tag: payload.tag || "admin-generic",
-      vibrate,
-      data: { url: payload.url || "/backend" },
-      actions: [{ action: "view", title: "查看訂單" }],
-    }),
+    self.registration
+      .showNotification(payload.title || "小企鵝後台", {
+        body: payload.body || "",
+        tag: payload.tag || "admin-generic",
+        vibrate,
+        data: { url: payload.url || "/backend" },
+        actions: [{ action: "view", title: "查看訂單" }],
+      })
+      .catch((error) => {
+        console.error("showNotification 失敗，退回最簡參數重試", error);
+        return self.registration.showNotification(payload.title || "小企鵝後台", {
+          body: payload.body || "",
+        });
+      }),
   );
 });
 

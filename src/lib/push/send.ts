@@ -70,9 +70,15 @@ export async function sendAdminPush(payload: AdminPushPayload): Promise<{ sent: 
   } catch (error) {
     console.error("sendAdminPush：發送流程失敗", error instanceof Error ? error.message : "unknown");
   }
-  // 精簡紀錄一行，不印 endpoint 或任何金鑰——只看得出這次是哪種通知、
-  // 對幾個訂閱發送、成功幾個、失敗幾個、清掉幾個失效訂閱，方便事後對照
-  // 「伺服器有沒有送」跟「手機有沒有顯示」是不是同一個問題。
-  console.log(`sendAdminPush type=${payload.type} subscriptions=${subscriptionCount} sent=${sent} failed=${failed} removed=${removed}`);
+  // 成功／失敗各自一行精簡紀錄，不印 endpoint 或任何金鑰——帶 type/tag
+  // 方便事後對照「這次按的是哪個診斷變體」跟「手機有沒有顯示」是不是
+  // 同一個問題；兩種都可能同時發生（例如兩個訂閱，一個成功一個失敗），
+  // 所以是各自獨立判斷要不要印，不是互斥的 if/else。
+  if (sent > 0) {
+    console.log(`sendAdminPush OK type=${payload.type} tag=${payload.tag} sent=${sent}/${subscriptionCount}`);
+  }
+  if (failed > 0 || removed > 0) {
+    console.error(`sendAdminPush FAIL type=${payload.type} tag=${payload.tag} failed=${failed} removed=${removed} total=${subscriptionCount}`);
+  }
   return { sent, removed };
 }
