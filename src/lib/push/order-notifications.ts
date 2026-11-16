@@ -41,12 +41,15 @@ export async function sendAdminOrderCreatedPush(orders: EmailOrder[]): Promise<v
     if (!order?.orderNo) continue;
     const lines = buildItemLines(order);
     lines.push(`${money(order.total)}　${paymentMethodLabel(order.paymentMethod)}`);
+    // tag 帶訂單編號：每張單各自顯示成一則獨立通知，不會被下一張新訂單
+    // 的通知互相取代（原本固定用 "order-created"，連續下單時後面的單
+    // 會直接蓋掉前面還沒看的那一則）。
     await sendAdminPush({
       type: "order_created",
       title: `新訂單 ${order.orderNo}`,
       body: lines.join("\n"),
       url: `/backend?order=${encodeURIComponent(order.orderNo)}`,
-      tag: "order-created",
+      tag: `order-created-${order.orderNo}`,
     });
   }
 }
@@ -65,6 +68,6 @@ export async function sendAdminOrderCancelledPush(
     title,
     body,
     url: `/backend?order=${encodeURIComponent(order.orderNo)}`,
-    tag: "order-cancelled",
+    tag: `order-cancelled-${order.orderNo}`,
   });
 }

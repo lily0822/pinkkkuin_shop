@@ -41,9 +41,14 @@ export async function sendAdminPush(payload: AdminPushPayload): Promise<{ sent: 
     await Promise.all(
       subscriptions.map(async (subscription) => {
         try {
+          // urgency: "high" 請推播服務（FCM 等）優先遞送，不要因為手機
+          // 休眠中被當成低優先延後；TTL 3600 秒＝如果裝置真的離線超過
+          // 1 小時才送達，這則通知就直接丟棄，不要等裝置恢復上線後才
+          // 補送一則「過期的新訂單」通知。
           await webpush.sendNotification(
             { endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } },
             message,
+            { urgency: "high", TTL: 3600 },
           );
           sent += 1;
           await touchAdminPushSubscription(subscription.id).catch(() => {});

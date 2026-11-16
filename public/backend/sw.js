@@ -16,10 +16,11 @@ self.addEventListener("activate", (event) => {
 
 // 階段C：新訂單／取消訂單的手機推播。payload 是伺服器端 sendAdminPush()
 // 送出的 JSON 字串（見 src/lib/push/send.ts），只有 type/title/body/url/tag
-// 五個欄位，不含任何個資。同一個 type 共用同一個 tag，瀏覽器收到同 tag
-// 的新通知預設會「取代」舊的而不會重新震動（Notification 的 renotify
-// 預設是 false），短時間大量新訂單不會狂震；新訂單用長一點的震動模式、
-// 取消用短震動，用 type 分辨，不用另外讀 tag。
+// 五個欄位，不含任何個資。tag 帶訂單編號（order-created-{訂單編號}／
+// order-cancelled-{訂單編號}，見 order-notifications.ts），每張訂單各自
+// 一個 tag，不會互相取代；沒有設定 renotify（預設 false），不同 tag
+// 本來就會各自顯示、各自震動一次，不需要另外開 renotify。新訂單用長一點
+// 的震動模式、取消用短震動，這個判斷看 type，不是看 tag。
 self.addEventListener("push", (event) => {
   let payload = { title: "小企鵝後台", body: "", url: "/backend", tag: "admin-generic", type: "generic" };
   try {
