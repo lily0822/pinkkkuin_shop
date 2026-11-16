@@ -117,6 +117,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, ...result });
     }
 
+    // 診斷用：跟真實新訂單通知完全同格式（type/title/body 結構、tag 前綴）
+    // 送一則範例，不寫入任何訂單資料——用來分辨「新訂單格式本身在手機上
+    // 顯示有問題」還是「真的下單那條路徑哪裡漏送」。tag 帶時間戳，每次按
+    // 都是新通知，不會被同一個測試 tag 互相取代。
+    if (body.action === "test-order") {
+      const result = await sendAdminPush({
+        type: "order_created",
+        title: "新訂單 PKSTEST",
+        body: "維尼楓葉（預設款） × 2\n花小兔 × 1\nNT$348　信用卡",
+        url: "/backend?order=PKSTEST",
+        tag: `order-created-PKSTEST-${Date.now()}`,
+      });
+      return NextResponse.json({ ok: true, ...result });
+    }
+
     return NextResponse.json({ ok: false, error: "未知的操作。" }, { status: 400 });
   } catch (error) {
     return NextResponse.json(

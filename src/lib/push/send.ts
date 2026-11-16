@@ -27,6 +27,8 @@ const STALE_STATUS_CODES = new Set([404, 410]);
 export async function sendAdminPush(payload: AdminPushPayload): Promise<{ sent: number; removed: number }> {
   let sent = 0;
   let removed = 0;
+  let failed = 0;
+  let subscriptionCount = 0;
   try {
     if (!ensureWebPushConfigured()) {
       console.error("sendAdminPush：VAPID 環境變數未設定，略過發送");
@@ -34,6 +36,7 @@ export async function sendAdminPush(payload: AdminPushPayload): Promise<{ sent: 
     }
 
     const subscriptions = await listAdminPushSubscriptions();
+    subscriptionCount = subscriptions.length;
     if (!subscriptions.length) return { sent, removed };
 
     const message = JSON.stringify(payload);
@@ -59,6 +62,7 @@ export async function sendAdminPush(payload: AdminPushPayload): Promise<{ sent: 
             removed += 1;
             return;
           }
+          failed += 1;
           console.error("sendAdminPush：單筆發送失敗", statusCode || (error instanceof Error ? error.message : "unknown"));
         }
       }),
@@ -66,5 +70,9 @@ export async function sendAdminPush(payload: AdminPushPayload): Promise<{ sent: 
   } catch (error) {
     console.error("sendAdminPush：發送流程失敗", error instanceof Error ? error.message : "unknown");
   }
+  // 精簡紀錄一行，不印 endpoint 或任何金鑰——只看得出這次是哪種通知、
+  // 對幾個訂閱發送、成功幾個、失敗幾個、清掉幾個失效訂閱，方便事後對照
+  // 「伺服器有沒有送」跟「手機有沒有顯示」是不是同一個問題。
+  console.log(`sendAdminPush type=${payload.type} subscriptions=${subscriptionCount} sent=${sent} failed=${failed} removed=${removed}`);
   return { sent, removed };
 }
