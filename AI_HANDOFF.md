@@ -1905,6 +1905,9 @@ First step of a multi-phase plan to make the backend feel more like a standalone
 10. `202611120005_customer_cancel_unpaid_order.sql`——客人自行取消未付款訂單函式。**尚未套用**。
 11. `202611120006_cleanup_staging_test_orders_batch.sql`——這次新產生，清掉 `PKS2026111200002/003/004/005`、`PKS26111200006/007` 六筆 Staging 測試單（不動庫存，見檔頭說明：這 6 筆已經是 `cancelled`，取消流程本身已經還原過庫存）。**尚未套用**。
 12. `202611140002_admin_push_subscriptions.sql`——後台手機推播訂閱表 `admin_push_subscriptions`（已開 RLS、只 grant `service_role`，不需要 SQL 函式）。**尚未套用任何環境**，貼了之後才能真的訂閱/收到推播，貼之前程式已經可以正常運作（讀不到表只是查詢失敗、行為上等同沒有人訂閱）。
+13. `202611120007_order_no_taipei_timezone.sql`——訂單編號改用台北時區判斷日期（`next_storefront_order_no` 原本用 UTC 當天，切換日期時可能跟實際台北日期差一天）。**Production 尚未套用**（2026-11-16 唯讀檢查結果）。
+14. `202611130001_storefront_blacklist.sql`——黑名單計次表 `storefront_blacklist_entries`（ATM 逾期累計，已開 RLS、只 grant `service_role`）。**Production 尚未套用**（2026-11-16 唯讀檢查結果）。
+15. `202611130002_blacklist_manual_block.sql`——黑名單表加 `manual_blocked`/`display_name` 兩欄，支援後台用手機號碼手動封鎖。**Production 尚未套用**（2026-11-16 唯讀檢查結果）。
 
 **Production 更版上線的建議順序（需要使用者明確說「可以更版正式」且綠界審核通過才開始）**：先部署程式，再依序貼 `202611110001`、`202611120003`、`0004`、`0005`、`202611120001`（跟 `916812e` 之後的 handoff 筆記一致：下單只能走伺服器那條要最後貼，確保程式已經不再用 anon session 直接呼叫才收權限）；確認 `pg_cron` 已在 Production 啟用；Vercel Production 環境變數由使用者自己輸入 `ECPAY_PAYMENT_MERCHANT_ID`/`HASH_KEY`/`HASH_IV`/`ECPAY_PAYMENT_ENV=production`；確認寄信設定後做一筆小額真實測試。
 
