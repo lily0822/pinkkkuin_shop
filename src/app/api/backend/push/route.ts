@@ -118,19 +118,25 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, ...result });
     }
 
-    // 診斷用：三個變體，拆解「新訂單通知在手機上不顯示」可能是哪個因素
-    // 造成（type=order_created 本身／長震動／多行 body），不寫入任何
-    // 訂單資料。tag 都帶時間戳，每次按都是新通知，不會互相取代。
+    // 診斷用：拆解「新訂單通知在手機上不顯示（只靜靜躺在通知列）」可能是
+    // 哪個因素造成，不寫入任何訂單資料。tag 都帶時間戳，每次按都是新
+    // 通知，不會互相取代。A/B/C 已經測過都會彈出，所以縮小範圍到 A 跟
+    // 真實通知僅剩的差別——標題/tag 含訂單編號、由下單觸發：
     //   A：跟真實新訂單完全同格式（type order_created、多行 body）
     //   B：同 A，但 type 改 order_cancelled（sw.js 用 type 判斷震動長短，
     //      這個變體會改成短震動，其餘格式不變，用來排除「長震動」本身
     //      是不是問題）
     //   C：同 A，但 body 只有一行（用來排除「多行 body」是不是問題）
+    //   D：標題改成跟真實新訂單完全一樣的格式「新訂單 {訂單編號}」
+    //      （用不存在的假單號），tag 也改用訂單編號當前綴——用來排除
+    //      「標題/tag 含訂單編號」這件事本身是不是問題
+    //   E：標題改成不含訂單編號的「新訂單」，其餘同 A——當 D 的對照組
     if (body.action === "test-order") {
       const variant = typeof body.variant === "string" ? body.variant.trim().toUpperCase() : "A";
       const timestamp = Date.now();
       const fullBody = "維尼楓葉（預設款） × 2\n花小兔 × 1\nNT$348　信用卡";
       const singleLineBody = "NT$120　信用卡";
+      const fakeOrderNo = "PKS26119999001";
 
       const payload =
         variant === "B"
@@ -149,13 +155,29 @@ export async function POST(request: NextRequest) {
                 url: "/backend?order=DIAGC",
                 tag: `order-created-DIAG-C-${timestamp}`,
               }
-            : {
-                type: "order_created",
-                title: "診斷A：新訂單（完整格式）",
-                body: fullBody,
-                url: "/backend?order=DIAGA",
-                tag: `order-created-DIAG-A-${timestamp}`,
-              };
+            : variant === "D"
+              ? {
+                  type: "order_created",
+                  title: `新訂單 ${fakeOrderNo}`,
+                  body: fullBody,
+                  url: `/backend?order=${fakeOrderNo}`,
+                  tag: `order-created-${fakeOrderNo}-${timestamp}`,
+                }
+              : variant === "E"
+                ? {
+                    type: "order_created",
+                    title: "新訂單",
+                    body: fullBody,
+                    url: "/backend?order=DIAGE",
+                    tag: `order-created-DIAG-E-${timestamp}`,
+                  }
+                : {
+                    type: "order_created",
+                    title: "診斷A：新訂單（完整格式）",
+                    body: fullBody,
+                    url: "/backend?order=DIAGA",
+                    tag: `order-created-DIAG-A-${timestamp}`,
+                  };
 
       const result = await sendAdminPush(payload);
       return NextResponse.json({ ok: true, ...result });
