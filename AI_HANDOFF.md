@@ -36,6 +36,17 @@
 
 ---
 
+## 一之二、後台手機版面精簡（只改後台，前台不動；階段一＋二已完成，階段三待排）
+
+目標：後台只有使用者一人用（Android 手機），要求手機畫面精簡、控件不要無意義地大。三階段計畫的前兩階段已完成，只改 `.backend-product-publish/lily-backend.html`，**前台/API/migration 完全沒有碰**，桌機（>720px）用 headless Chrome 截圖比對確認沒有任何變化。這次的子模組 commit（`1c2c0ba`）**只留在本機，沒有推送到任何遠端**（含 `backend-staging`）。
+
+- **階段一：兩張核心表格改手機卡片**——訂單管理表（`.storefront-order-table`）跟會員管理表（限定 `#section-backend-members` 這個區段，不影響共用同一 class 的其餘約 10 張表格）在 ≤720px 改成 CSS Grid 排版的直向卡片；訂單卡拿掉原本的 `position:sticky` 固定欄與橫向捲動，顧客姓名/手機/收件人/配送方式四欄不在卡片摘要顯示（本來就已經在既有「明細」展開列完整呈現，不是拿掉功能）。兩張表都只用 `nth-child` 定位既有 `<td>`，**沒有改動任何渲染 JS**（`renderStorefrontOrders()`/`renderBackendMembers()` 原封不動）。
+- **階段二：控件與間距全站精簡**——頂部工具列手機版一列最多 3 顆、文字不換行改 ellipsis；`.btn` 最小高度 36→32px；輸入框/下拉選單字體 16→14px、高度收到約 36px；篩選區內距/間距再收緊一輪；彈窗裡的短欄位（總帳表金額/支出收入、叫貨單日期/叫貨處/訂單編號/出貨單號、時程檔期/地點/起訖日期/攤位機票住宿費、批量新增商品的成本價/定價/庫存）手機改兩欄或三欄並排，長欄位（名稱/描述/IP與類別勾選/結單時間相關/圖片上傳）維持單欄——新增 `form-row-2col`/`form-row-3col`/`product-batch-field-wide` 這幾個標記 class 到既有 HTML，沒有改任何欄位收集邏輯；頂部列 62→52px、底部導覽 76→60px（合計 138→112px，底部導覽圖示維持寬度 ≥40px）；其餘約 30 張表格（共用 `.table-wrapper th/td`）只縮小儲存格內距，版面邏輯不變。
+- **驗證方式**：後台 inline `<script>` 4 個區塊全部 `node --check` 通過；3 個 `<style>` 區塊花括號配對正確；借用臨時安裝的 `playwright-core`（裝卸都 `--no-save`，`md5sum` 比對過 `package.json`/`package-lock.json` 前後一致）驅動系統 Chrome，把 `lily-backend.html` 用本機靜態伺服器開啟（不是 `file://`），在頁面全域作用域直接注入假資料呼叫 `renderStorefrontOrders()`/`renderBackendMembers()`（因為這兩個陣列是 `let` 宣告，不是 `window.xxx`，一開始用 `window.var=` 賦值踩了一次坑，改用 Playwright 的字串表達式模式才真的改到同一個全域綁定），對 390×844、360×800、桌機 1280×900 分別截圖比對，確認卡片版面、短欄位並排、工具列 3 欄 ellipsis、頂部列/底部導覽高度都如預期，且桌機截圖跟修改前逐張比對沒有變化。
+- **還沒做（階段三，留給使用者看過 Staging 後排優先序）**：其餘約 30 張表格逐頁精簡排版（這輪只做了拿掉固定欄+縮小內距，版面結構沒動）；手機實機（非模擬）截圖確認；`.status-pill` 重複定義等技術債。
+
+---
+
 ## 二、連線代購 LINE 下單系統（社群連線訂單）
 
 完整下單/查詢/取消/匯款/社群綁定/扭蛋照片等功能已分三個大階段＋多輪微調完成，**全部已部署 Staging**。核心能力：
