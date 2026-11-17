@@ -107,10 +107,22 @@
   1. Authentication → SMTP：換成自訂 SMTP（Resend）——內建信箱配額太小，測試會直接收到寄信失敗。
   2. Authentication → Email Templates：「Confirm signup」「Magic Link」都要加 `{{ .Token }}`，否則驗證碼不會出現在信裡。
   3. Email OTP 有效時間設 600 秒、最短重寄間隔設 60 秒。
-- **還沒做**：部署到 Staging（程式碼完成、`npm run build` 通過，本輪尚未執行 `vercel deploy`）；真實瀏覽器視覺確認（3 步精靈排版、密碼眼睛圖示、進度條）；等上面三項 Supabase 設定完成後的信件實際收發測試。
+- **已部署 Staging**（commit `a024369`，含上面的限流補丁）。真實瀏覽器視覺確認（3 步精靈排版、密碼眼睛圖示、進度條）、等上面三項 Supabase 設定完成後的信件實際收發測試，這兩項還沒做。
 
 ### 待查問題（調查中，尚未重現，尚未修復）
 已登入時右上角偶爾仍顯示「登入」而不是「會員專區」。排查方向詳見下方「問題追蹤」小節。
+
+---
+
+## 四之二、退換貨說明／隱私權政策公開頁面（已完成，部署狀態請查 Staging）
+
+背景：LINE Pay 業務要求網站先有這兩頁才提供串接資料。只新增前台兩個公開頁面＋加連結，不改資料庫、不改後台、不碰環境變數。
+
+- 新增 `/returns`（退換貨說明）、`/privacy`（隱私權政策），放在 `(site)` 路由群組，版型比照 `/guide`（`SectionHeading` + 卡片式段落），文字預設色 `text-penguin-gray`，底部顯示「最後更新：{日期}」。兩頁都不登入也能看，沒有被任何登入/補資料門禁擋住（確認過 `(site)/layout.tsx` 沒有全域門禁，門禁只掛在 `member/layout.tsx`/`checkout/page.tsx`）。
+- 聯絡資訊／商號／統編／最後更新日期集中在新檔案 `src/lib/policy-contact.ts`（`POLICY_CONTACT`/`POLICY_LAST_UPDATED`），不要散落在各頁面裡自己寫。`POLICY_CONTACT.lineUrl`（`@035siwqz`）是另一組客服專用 LINE 帳號，跟 `src/lib/site.ts` 的 `contactLinks.line`（行銷用的 `@pinkkkuin`）是不同帳號，兩者不要混用。**`POLICY_LAST_UPDATED` 目前填的是這輪部署當天（2026/11/17），正式上線前使用者需要自己更新成實際上線日期。**
+- 加的連結位置：全站頁尾（`site-footer.tsx`，新增兩個連結＋「鵝鵝商行　統編 00829757」）；結帳頁購物須知區塊的七天鑑賞期那行後面補「詳見退換貨說明」連結，送出按鈕下方新增一行「送出訂單即表示同意退換貨說明與隱私權政策」（兩者皆連結，新分頁開啟）；註冊精靈第 3 步原本的「同意服務條款與隱私權政策」改成「同意隱私權政策與退換貨說明」（這個網站目前沒有「服務條款」頁，所以文案裡拿掉這個詞，兩個連結新分頁開啟）；`/guide` 購物須知「瑕疵與退換貨」那列補「完整規則請見退換貨說明」連結。
+- 驗證：`npx tsc --noEmit`/`npm run build` 全部乾淨（`/returns`、`/privacy` 都出現在路由清單）；`npx eslint` 乾淨（`checkout-client.tsx` 僅有的錯誤是這次完全沒有碰到的既有 3 處 `react-hooks/set-state-in-effect`，用 `git diff` 比對過沒有動到那些行）。用臨時安裝的 `playwright-core`（裝卸都 `--no-save`，`md5sum` 比對過 `package.json`/`package-lock.json` 前後一致）對本機 production build 在 390px 與 1280px 寬度截圖確認兩頁排版、頁尾連結正常；另外抓編譯後的 client bundle 直接 grep 確認「退換貨說明」「送出訂單即表示同意」兩段新文字真的進了 checkout/signup 的 client bundle（這兩處是客戶端多步互動元件，靜態 curl 抓不到條件渲染後的內容，所以改用這個方式驗證，不是沒驗證）。
+- **還沒做**：部署到 Preview/Staging（程式碼完成、建置通過，尚未執行 `vercel deploy`）；手機實機視覺確認（這次是無頭瀏覽器截圖，不是真人拿手機看）。
 
 ---
 

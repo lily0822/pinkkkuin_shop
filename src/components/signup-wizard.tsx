@@ -392,7 +392,14 @@ export function SignupWizard() {
               {submitting ? "處理中..." : "完成註冊"}
             </button>
             <p className="mt-3 text-center text-xs font-bold text-gray-400">
-              按下完成即代表同意服務條款與隱私權政策
+              按下完成即代表同意
+              <Link href="/privacy" target="_blank" className="font-bold text-penguin-pink-dark underline">
+                隱私權政策
+              </Link>
+              與
+              <Link href="/returns" target="_blank" className="font-bold text-penguin-pink-dark underline">
+                退換貨說明
+              </Link>
             </p>
           </>
         ) : null}
