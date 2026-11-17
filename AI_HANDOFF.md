@@ -87,7 +87,8 @@
   - 新路由：`POST /api/auth/signup/{send-code,verify-code,set-password}`。「已註冊」判斷用 `admin.listUsers()` 分頁找 `email_confirmed_at` 有值的帳號（刻意不用 `generateLink` 做存在性檢查，因為那會吃掉同一封信的寄送頻率限制，導致後面真正寄信失敗）。
   - 中途放棄（驗證完 email 但沒設密碼，或沒填資料）不會變成卡死帳號：靠下面的「補資料門禁」統一接住，沒設密碼的人可以走既有「忘記密碼」流程恢復。
   - 新元件：`src/components/signup-wizard.tsx`、`src/app/(site)/complete-profile/page.tsx` + `complete-profile-form.tsx`。
-  - **舊的 email+密碼+連結註冊路由 `src/app/api/auth/signup/route.ts` 跟 `auth-form.tsx` 裡 `mode==="signup"` 的分支已經不再被任何畫面呼叫，刻意留著沒刪**，使用者之後可以決定要不要清掉。
+  - **舊的 email+密碼+連結註冊路由 `src/app/api/auth/signup/route.ts` 跟 `auth-form.tsx` 裡 `mode==="signup"` 的分支已經不再被任何畫面呼叫，刻意留著沒刪**，使用者之後可以決定要不要清掉。**⚠️ 上 Production 前必須先移除這個舊註冊入口**（使用者已確認這點，列為上線前的硬性待辦，不是可選項）。
+  - `POST /api/auth/signup/send-code` 已補上限流（沿用既有 `backend_hit_rate_limit` RPC，跟 `community/orders` 公開查詢同一套作法）：同 IP 10 分鐘內 20 次、同 email 10 分鐘內 5 次，超過回 429「請求太頻繁，請稍後再試。」。RPC 本身失敗時不擋（failsafe open，不讓限流基礎設施的問題擋住正常使用者）。
 - **手機格式統一**：新增 `src/lib/phone.ts`（`normalizeTaiwanMobile`/`isValidTaiwanMobile`，`+886`/`886`→`0`，驗證 `^09\d{8}$`），`src/lib/blacklist.ts` 的既有正規化函式改成委派給這支共用函式（維持原本的 export 名稱，呼叫端不用改）；`src/lib/member/validation.ts` 的手機驗證規則也換成這支——**這連帶影響既有的 `/member/account` 一般會員資料編輯頁**（原本是寬鬆的 8-20 字混合符號規則），這是本輪刻意的範圍決定，不是意外副作用。手機號碼不要求唯一。
 - **補資料門禁**：`src/lib/member/profile-completeness.ts` 的 `isMemberProfileComplete()`（純函式，檢查姓名非空 + 手機格式合法），同時掛在 `member/layout.tsx`、`checkout/page.tsx`、新的 `complete-profile/page.tsx`——Google/LINE 第一次登入、舊帳號缺資料、email 驗證碼註冊中途放棄，全部統一用這一道門禁接住，沒有另外寫「是否中途放棄」的特殊判斷。
 - **結帳自動帶入**：`checkout/page.tsx` 讀 `member_profiles` 的姓名/手機當 `CheckoutClient` 的預設值，客人可編輯；**結帳頁的編輯不會回寫 `member_profiles`**。Email 欄位行為不變。
