@@ -35,6 +35,15 @@ const initialForm: CheckoutForm = {
   note: "",
 };
 
+function buildInitialForm(initialCustomer?: { name: string; phone: string }): CheckoutForm {
+  if (!initialCustomer) return initialForm;
+  return {
+    ...initialForm,
+    customerName: initialCustomer.name || "",
+    customerPhone: initialCustomer.phone || "",
+  };
+}
+
 const CHECKOUT_DRAFT_KEY = "pinkkkuin_checkout_draft";
 
 type SelectedStoreInfo ={ storeId: string; storeName: string; storeAddress: string };
@@ -101,10 +110,20 @@ function TextInput({
   );
 }
 
-export function CheckoutClient({ shippingSettings }: { shippingSettings: ShippingSettings }) {
+export function CheckoutClient({
+  shippingSettings,
+  initialCustomer,
+}: {
+  shippingSettings: ShippingSettings;
+  // 結帳頁第一次載入時帶入 member_profiles 的姓名/手機，客人可以改，
+  // 改了也不會回寫會員資料——這裡只是拿來當 useState 的初始值，之後
+  // 送出訂單一律用 form 目前的值（看 handleSubmit 的 submitDraft），
+  // 跟會員資料表完全沒有再接觸。
+  initialCustomer?: { name: string; phone: string };
+}) {
   const router = useRouter();
   const { items, selectedItems, selectedLineCount, clearSelectedItems } = useCart();
-  const [form, setForm] = useState<CheckoutForm>(initialForm);
+  const [form, setForm] = useState<CheckoutForm>(() => buildInitialForm(initialCustomer));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);

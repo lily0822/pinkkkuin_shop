@@ -3,6 +3,7 @@ import "server-only";
 import { unstable_cache } from "next/cache";
 import { cache } from "react";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { normalizeTaiwanMobile } from "@/lib/phone";
 
 // 門檻設定沿用 schedule_settings type-as-key 模式（比照 shipping-settings.ts），
 // 不開新表存門檻；黑名單計次本身存在 storefront_blacklist_entries
@@ -70,15 +71,13 @@ export async function saveBlacklistThresholds(input: {
   return sanitized;
 }
 
-// 去空白/連字號，+886（或不帶+的886）開頭轉 0 開頭，只留數字——跟
-// 202611130001_storefront_blacklist.sql 裡 expire_unpaid_orders() 的 SQL 版本
-// 用同一套規則，兩邊算出來的 identity_value 才會一致、比對得上。
+// 共用規則移到 src/lib/phone.ts（註冊/結帳/補充資料頁也用同一套，避免
+// 兩邊規則兵分二路）；這裡保留原本的名字，只是改成轉呼叫共用函式，
+// 呼叫端（下面兩處）不用跟著改。202611130001_storefront_blacklist.sql
+// 裡 expire_unpaid_orders() 的 SQL 版本只去空白/連字號（沒有去括號），
+// 台灣手機號碼本來就不會帶括號，兩邊比對結果不會因此不一致。
 export function normalizePhoneForBlacklist(value: string | null | undefined): string {
-  let digits = String(value || "").trim().replace(/[\s-]/g, "");
-  if (!digits) return "";
-  if (digits.startsWith("+886")) digits = "0" + digits.slice(4);
-  else if (digits.startsWith("886")) digits = "0" + digits.slice(3);
-  return digits.replace(/[^\d]/g, "");
+  return normalizeTaiwanMobile(value);
 }
 
 export function normalizeAccountForBlacklist(value: string | null | undefined): string {

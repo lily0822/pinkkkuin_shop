@@ -1,3 +1,5 @@
+import { isValidTaiwanMobile, normalizeTaiwanMobile } from "@/lib/phone";
+
 export type MemberProfileInput = {
   displayName: string;
   phone: string;
@@ -21,17 +23,20 @@ function bool(value: unknown) {
   return value === true || value === "true" || value === 1 || value === "1";
 }
 
+// 手機正規化（去空格/連字號/括號，+886 或 886 開頭轉 0 開頭）跟驗證
+// （09 開頭共 10 碼）都共用 src/lib/phone.ts——會員註冊精靈/補充資料頁/
+// 這支既有的會員資料編輯都是同一套規則，不是只給新流程用的另一套。
+// 存進資料庫的一律是正規化後的值，不是使用者輸入的原始字串。
 export function normalizeProfileInput(input: Record<string, unknown>): MemberProfileInput {
   return {
     displayName: text(input.displayName),
-    phone: text(input.phone),
+    phone: normalizeTaiwanMobile(text(input.phone)),
   };
 }
 
 export function validateProfileInput(input: MemberProfileInput) {
   if (input.displayName.length > 40) return "顯示名稱最多 40 個字。";
-  if (input.phone && (input.phone.length < 8 || input.phone.length > 20)) return "電話長度不正確。";
-  if (input.phone && !/^[0-9+\-\s()]+$/.test(input.phone)) return "電話格式不正確。";
+  if (input.phone && !isValidTaiwanMobile(input.phone)) return "請填寫正確的台灣手機號碼（09 開頭共 10 碼）。";
   return "";
 }
 

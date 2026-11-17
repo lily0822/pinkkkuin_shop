@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { MemberSidebar } from "@/components/member-sidebar";
 import { getCachedAuthUser } from "@/lib/supabase/server";
+import { isMemberProfileComplete } from "@/lib/member/profile-completeness";
 import type { ReactNode } from "react";
 
 export default async function MemberLayout({ children }: { children: ReactNode }) {
@@ -12,9 +13,15 @@ export default async function MemberLayout({ children }: { children: ReactNode }
 
   const { data: profile } = await supabase
     .from("member_profiles")
-    .select("display_name")
+    .select("display_name,phone")
     .eq("user_id", data.user.id)
     .maybeSingle();
+
+  // 註冊精靈/Google/LINE 第一次登入／舊帳號缺資料，進會員中心前先補完
+  // 姓名跟手機——結帳也有同一道關卡（見 checkout/page.tsx）。
+  if (!isMemberProfileComplete({ displayName: profile?.display_name, phone: profile?.phone })) {
+    redirect(`/complete-profile?next=${encodeURIComponent("/member/orders")}`);
+  }
 
   const displayName = profile?.display_name || data.user.email || "會員";
 
