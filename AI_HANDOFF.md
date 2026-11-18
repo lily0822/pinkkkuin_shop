@@ -36,14 +36,19 @@
 
 ---
 
-## 一之二、後台手機版面精簡（只改後台，前台不動；階段一＋二已完成，階段三待排）
+## 一之二、後台手機版面精簡（只改後台，前台不動；第一輪＋第二輪已完成）
 
-目標：後台只有使用者一人用（Android 手機），要求手機畫面精簡、控件不要無意義地大。三階段計畫的前兩階段已完成，只改 `.backend-product-publish/lily-backend.html`，**前台/API/migration 完全沒有碰**，桌機（>720px）用 headless Chrome 截圖比對確認沒有任何變化。這次的子模組 commit（`1c2c0ba`）**只留在本機，沒有推送到任何遠端**（含 `backend-staging`）。
+目標：後台只有使用者一人用（Android 手機），要求手機畫面精簡、控件不要無意義地大。只改 `.backend-product-publish/lily-backend.html`，**前台/API 完全沒有碰**（第二輪黑名單部分額外改了 `src/lib/blacklist.ts`／`src/app/api/backend/blacklist/route.ts`／一支 SQL，見下方），桌機（>720px）用 headless Chrome 截圖比對確認除了明列的項目外沒有變化。子模組 commit（第一輪 `1c2c0ba`、第二輪 `372b88c`）**都只留在本機，沒有推送到任何遠端**（含 `backend-staging`）。
 
-- **階段一：兩張核心表格改手機卡片**——訂單管理表（`.storefront-order-table`）跟會員管理表（限定 `#section-backend-members` 這個區段，不影響共用同一 class 的其餘約 10 張表格）在 ≤720px 改成 CSS Grid 排版的直向卡片；訂單卡拿掉原本的 `position:sticky` 固定欄與橫向捲動，顧客姓名/手機/收件人/配送方式四欄不在卡片摘要顯示（本來就已經在既有「明細」展開列完整呈現，不是拿掉功能）。兩張表都只用 `nth-child` 定位既有 `<td>`，**沒有改動任何渲染 JS**（`renderStorefrontOrders()`/`renderBackendMembers()` 原封不動）。
-- **階段二：控件與間距全站精簡**——頂部工具列手機版一列最多 3 顆、文字不換行改 ellipsis；`.btn` 最小高度 36→32px；輸入框/下拉選單字體 16→14px、高度收到約 36px；篩選區內距/間距再收緊一輪；彈窗裡的短欄位（總帳表金額/支出收入、叫貨單日期/叫貨處/訂單編號/出貨單號、時程檔期/地點/起訖日期/攤位機票住宿費、批量新增商品的成本價/定價/庫存）手機改兩欄或三欄並排，長欄位（名稱/描述/IP與類別勾選/結單時間相關/圖片上傳）維持單欄——新增 `form-row-2col`/`form-row-3col`/`product-batch-field-wide` 這幾個標記 class 到既有 HTML，沒有改任何欄位收集邏輯；頂部列 62→52px、底部導覽 76→60px（合計 138→112px，底部導覽圖示維持寬度 ≥40px）；其餘約 30 張表格（共用 `.table-wrapper th/td`）只縮小儲存格內距，版面邏輯不變。
-- **驗證方式**：後台 inline `<script>` 4 個區塊全部 `node --check` 通過；3 個 `<style>` 區塊花括號配對正確；借用臨時安裝的 `playwright-core`（裝卸都 `--no-save`，`md5sum` 比對過 `package.json`/`package-lock.json` 前後一致）驅動系統 Chrome，把 `lily-backend.html` 用本機靜態伺服器開啟（不是 `file://`），在頁面全域作用域直接注入假資料呼叫 `renderStorefrontOrders()`/`renderBackendMembers()`（因為這兩個陣列是 `let` 宣告，不是 `window.xxx`，一開始用 `window.var=` 賦值踩了一次坑，改用 Playwright 的字串表達式模式才真的改到同一個全域綁定），對 390×844、360×800、桌機 1280×900 分別截圖比對，確認卡片版面、短欄位並排、工具列 3 欄 ellipsis、頂部列/底部導覽高度都如預期，且桌機截圖跟修改前逐張比對沒有變化。
-- **還沒做（階段三，留給使用者看過 Staging 後排優先序）**：其餘約 30 張表格逐頁精簡排版（這輪只做了拿掉固定欄+縮小內距，版面結構沒動）；手機實機（非模擬）截圖確認；`.status-pill` 重複定義等技術債。
+**第一輪（訂單/會員表 + 全站控件間距）**：訂單管理表／會員管理表改 CSS Grid 卡片（拿掉固定欄＋橫向捲動，顧客姓名/手機/收件人/配送方式四欄本來就在既有「明細」展開列呈現，沒有拿掉功能，`renderStorefrontOrders()`/`renderBackendMembers()` 原封不動）；頂部工具列一列最多 3 顆＋ellipsis；`.btn` 36→32px；輸入框字體 16→14px；彈窗短欄位改兩欄/三欄並排（新增 `form-row-2col`/`form-row-3col`/`product-batch-field-wide` 標記 class）；頂部列 62→52px、底部導覽 76→60px；其餘約 30 張表格只縮小儲存格內距。
+
+**第二輪（網站功能開關／黑名單管理／匯率報表／品牌管理，逐頁精修）**：
+- **網站功能開關**：手機版隱藏說明灰字；維護開始/結束兩個欄位維持同一行（蓋掉既有 860px 那條會改回直向堆疊的規則）；欄位標籤的括號補充文字（例如「（台灣時間，可留空）」）手機版隱藏，新增可重用的 `.mobile-hide-note` class。
+- **黑名單管理**（桌機＋手機都改，是這輪唯二明列允許桌機改動的頁面之一）：拿掉「類型」欄，改成姓名／手機／Email／ATM逾期／包裹未取／狀態／最後更新／操作 8 欄；新增搜尋框（姓名/手機/Email 關鍵字，前端即時篩選，不打 API）；手動加入黑名單表單新增 Email 欄位（手機、Email 至少填一項）；同一人的手機列與 Email 列用新增的 `pair_key` 欄位關聯，後台列表自動合併顯示成一筆（計次取兩邊較大值，純顯示邏輯，不影響結帳比對），手動解除會連同 pair 的兩列一起解除。手機版改 CSS Grid 卡片。**資料庫**：`supabase/manual-fixes/202611180002_blacklist_pair_key.sql`（只加 `pair_key` 欄位，沒有新函式，不適用 AGENTS.md 第 12 條）——**Staging 待使用者套用／Production 未套，套用前黑名單合併顯示不會生效（沒有欄位可關聯，但單獨手機或單獨 Email 加入完全不受影響）**。後端程式（`src/lib/blacklist.ts`／`src/app/api/backend/blacklist/route.ts`）已經可以處理有無這個欄位的情況（查詢時 `pair_key` 是 `null` 就當獨立一筆，不會噴錯），所以程式可以先部署、SQL 之後再補。
+- **匯率報表**：移除側邊欄選單入口（含手機版「更多」選單，因為手機選單是直接讀側邊欄 DOM `.submenu-item[data-module-item-key]` 動態生出來的，同一個地方改掉兩邊都生效）。確認過這個頁面是純展示用的即時匯率表（直接打公開 API `open.er-api.com`），沒有被叫貨/帳務/商品任何模組引用、沒有排程工作依賴它，所以**程式碼／`#section-exchange-rates`／`initExchangeRates()`／`fetchExchangeRates()` 全部保留，只是拿掉入口**。
+- **品牌管理**：4 個頂層分頁改名「品牌識別/首頁內容/圖片素材/網站資訊」→「LOGO/首頁/圖片/聯絡」（桌機＋手機都改，是這輪唯二明列允許桌機改動的另一項）；手機版頂層 4 分頁＋子分頁（公告內容/Banner/導覽列）都改成不會橫向捲動的等分格狀（原本桌機跟手機共用的 `overflow-x:auto` 寫法手機版蓋掉）；子分頁膠囊手機版改小圓角長方形；LOGO 圖庫縮圖手機版改圓形（含無圖佔位）；商店名稱／英文品牌名稱手機版改同一行各半（新增 `.brand-name-row`，預設 `display:contents` 不影響桌機）；**公告內容**手機版改成「排序徽章＋標題＋展開箭頭」摘要列，點了才展開完整欄位（刪除鈕維持可操作，只是手機版挪到卡片右上角，不會因為收合就不能刪）；**桌機版把「排序」欄位移到第一個**（原本「公告名稱／備註」排第一個），是這頁唯一的桌機改動；**Banner**手機版縮圖改圓角正方形（前台 Banner 本身就是 `aspect-square`，這裡是貼近前台比例）＋可點擊放大預覽（新增 `#appearance-image-lightbox` 全域 overlay，只在 ≤720px 寬度才會觸發，桌機點縮圖沒有任何行為，完全不變）；展開按鈕文字（「收合／展開」）手機版只顯示箭頭符號、桌機維持文字＋符號都顯示；**導覽列**手機版還原成單行（把手／名稱／狀態／上下箭頭都同一行，蓋掉既有 920px 那條會拆成兩行的規則），欄位標頭文字（導覽名稱/狀態/備用排序）手機版隱藏。
+- **驗證方式**：後台 inline `<script>` 4 個區塊 `node --check` 通過、花括號配對正確；`npm run build`/`npx eslint` 乾淨；臨時安裝 `playwright-core`（裝卸都 `--no-save`，`md5sum` 比對 `package.json`/`package-lock.json` 前後一致）驅動系統 Chrome，本機靜態伺服器開啟 `lily-backend.html`，對 4 個頁面（含品牌管理 4 個子畫面）分別截圖 390×900（手機）與 1280×900（桌機）比對。截圖過程中抓到並修掉 3 個真實排版 bug：①黑名單手機卡片一開始欄位被切到看不見，根因是 `.table-wrapper table{min-width:720px}` 這條既有全站規則蓋過了新的 `width:100%`，改用 `.table-wrapper .blacklist-table` 提高選擇器優先度解決；②黑名單手機卡片的兩個計次欄位一開始用 `1fr auto` 導致一欄過寬一欄被擠出畫面外，改成 `1fr 1fr`；③公告內容的手機摘要列一開始忘記設定桌機預設 `display:none`，導致桌機版多跑出一條沒有樣式的摘要列，已補上。
+- **還沒做**：手機實機（非模擬）截圖確認；其餘未逐頁精修的頁面（叫貨管理/訂單管理/社群管理/商品管理/帳表管理等）留給使用者之後排序；`.status-pill` 重複定義等技術債。
 
 ---
 
