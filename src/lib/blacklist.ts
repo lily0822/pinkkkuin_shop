@@ -1,5 +1,6 @@
 import "server-only";
 
+import { randomUUID } from "crypto";
 import { unstable_cache } from "next/cache";
 import { cache } from "react";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
@@ -92,9 +93,14 @@ export type BlacklistEntry = {
   pickupFailedCount: number;
   manualBlocked: boolean;
   displayName: string;
+  pairKey: string | null;
   updatedAt: string;
   createdAt: string;
 };
+
+function isValidEmailForBlacklist(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
 
 // 結帳時判斷帳號或手機是否已經達到黑名單門檻——只要任一筆（帳號那列或
 // 手機那列）的任一計次達到門檻就擋。門檻讀後台設定，不寫死。
@@ -132,7 +138,7 @@ export async function listBlacklistEntries(): Promise<BlacklistEntry[]> {
   const supabase = createSupabaseServiceClient();
   const { data, error } = await supabase
     .from("storefront_blacklist_entries")
-    .select("id, identity_type, identity_value, atm_expired_count, pickup_failed_count, manual_blocked, display_name, updated_at, created_at")
+    .select("id, identity_type, identity_value, atm_expired_count, pickup_failed_count, manual_blocked, display_name, pair_key, updated_at, created_at")
     .order("updated_at", { ascending: false });
   if (error || !data) return [];
   return data.map((row) => ({
@@ -143,37 +149,74 @@ export async function listBlacklistEntries(): Promise<BlacklistEntry[]> {
     pickupFailedCount: row.pickup_failed_count,
     manualBlocked: row.manual_blocked === true,
     displayName: String(row.display_name || ""),
+    pairKey: row.pair_key ?? null,
     updatedAt: row.updated_at,
     createdAt: row.created_at,
   }));
 }
 
-// 後台手動封鎖：用手機號碼比對（結帳時就是用手機比對），名字只是留給後台辨認
-// 是誰，不參與比對——同名同姓的人很多，用名字擋會誤殺。
-export async function addManualBlacklistEntry(input: { name?: unknown; phone?: unknown }): Promise<void> {
-  const phone = normalizePhoneForBlacklist(String(input.phone || ""));
+// 後台手動封鎖：手機／Email 至少填一個，名字只是留給後台辨認是誰，不參與
+// 比對——同名同姓的人很多，用名字擋會誤殺。兩個都填時各存一列（phone 一列、
+// account 一列），用同一個 pair_key 標記成同一人，後台列表合併顯示、手動
+// 解除時兩列一起解除；結帳比對（isStorefrontCustomerBlacklisted）本來就是
+// 分別查 identity_value，不受 pair_key 影響。
+export async function addManualBlacklistEntry(input: { name?: unknown; phone?: unknown; email?: unknown }): Promise<void> {
+  const rawPhone = String(input.phone || "").trim();
+  const rawEmail = String(input.email || "").trim();
+  const phone = rawPhone ? normalizePhoneForBlacklist(rawPhone) : "";
+  const email = rawEmail ? normalizeAccountForBlacklist(rawEmail) : "";
   const name = String(input.name || "").trim().slice(0, 40);
-  if (!phone || phone.length < 8 || phone.length > 12) throw new Error("請輸入正確的手機號碼。");
+
+  if (!rawPhone && !rawEmail) throw new Error("請至少輸入手機號碼或 Email。");
+  if (rawPhone && (!phone || phone.length < 8 || phone.length > 12)) throw new Error("請輸入正確的手機號碼。");
+  if (rawEmail && !isValidEmailForBlacklist(email)) throw new Error("請輸入正確的 Email 格式。");
+
   const supabase = createSupabaseServiceClient();
-  const payload: Record<string, unknown> = {
-    identity_type: "phone",
-    identity_value: phone,
-    manual_blocked: true,
-    updated_at: new Date().toISOString(),
-  };
-  if (name) payload.display_name = name;
+  const now = new Date().toISOString();
+  const pairKey = phone && email ? randomUUID() : null;
+
+  const rows: Record<string, unknown>[] = [];
+  if (phone) {
+    rows.push({
+      identity_type: "phone",
+      identity_value: phone,
+      manual_blocked: true,
+      updated_at: now,
+      pair_key: pairKey,
+      ...(name ? { display_name: name } : {}),
+    });
+  }
+  if (email) {
+    rows.push({
+      identity_type: "account",
+      identity_value: email,
+      manual_blocked: true,
+      updated_at: now,
+      pair_key: pairKey,
+      ...(name ? { display_name: name } : {}),
+    });
+  }
+
   const { error } = await supabase
     .from("storefront_blacklist_entries")
-    .upsert(payload, { onConflict: "identity_type,identity_value" });
+    .upsert(rows, { onConflict: "identity_type,identity_value" });
   if (error) throw new Error("加入黑名單失敗，請確認已套用最新的資料庫更新。");
 }
 
 export async function resetBlacklistEntry(id: string): Promise<void> {
   if (!id) throw new Error("缺少黑名單紀錄 id。");
   const supabase = createSupabaseServiceClient();
-  const { error } = await supabase
+  const { data: target, error: findError } = await supabase
     .from("storefront_blacklist_entries")
-    .update({ atm_expired_count: 0, pickup_failed_count: 0, manual_blocked: false, updated_at: new Date().toISOString() })
-    .eq("id", id);
+    .select("id, pair_key")
+    .eq("id", id)
+    .maybeSingle();
+  if (findError || !target) throw new Error("解除失敗，請稍後再試。");
+
+  const resetPayload = { atm_expired_count: 0, pickup_failed_count: 0, manual_blocked: false, updated_at: new Date().toISOString() };
+  const query = target.pair_key
+    ? supabase.from("storefront_blacklist_entries").update(resetPayload).eq("pair_key", target.pair_key)
+    : supabase.from("storefront_blacklist_entries").update(resetPayload).eq("id", id);
+  const { error } = await query;
   if (error) throw new Error("解除失敗，請稍後再試。");
 }
