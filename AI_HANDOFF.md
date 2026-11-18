@@ -192,6 +192,8 @@
 
 **Production 現況（2026-11-17，部分上線）**：程式碼 + 9 支 SQL 已上線 Production。待辦：綠界正式金鑰、`120001` 這批 SQL、換網址、升級 Supabase Pro 方案。上線前務必依下方「SQL 檔案現況」表的建議順序，確認 `pg_cron` 已啟用、Vercel Production 環境變數已填妥、寄信設定測過、做過一筆小額真實測試。
 
+**綠界審核用最小版本（2026-11-18，已準備好，尚未部署）**：綠界退回審核，要求銷售網頁加註客服 Email/電話。目前線上 Production 仍是 `9b355b8`（舊註冊表單）；`official-next` 最新版含未驗完的註冊精靈與後台新版面、Production 的 Supabase 信件設定也沒做，不能直接整版部署。已在獨立 git worktree 另開分支 `release/policy-pages`（從 `9b355b8` 分出，commit `657e338`，不在 `official-next` 這個工作目錄上），只從 `b29da70` 選擇性帶入退換貨說明／隱私權政策頁＋頁尾聯絡資訊（含新增的客服信箱純文字顯示），刻意不帶註冊精靈/補資料門禁/手機驗證/後台版面等其他變更。匯出資料夾：`C:\Users\lily.deng\Desktop\pinkkkuin_shop-policy-pages-export-20261118`（`git archive` + 後台 submodule 另外匯出於 `9b355b8` 當時版本 `3097fa7` + `.vercel/project.json`）。已跑過 build/tsc 與本機啟動驗證（/returns、/privacy 200、未登入可開、頁尾顯示統編與客服信箱、結帳頁連結顯示），只準備未部署，等使用者核准後再用這個匯出資料夾跑 `vercel deploy --prod`。
+
 ### 下單規則（現貨訂單）
 - 宅配永久關閉；現貨購物車只能選 7-11 超商取貨；面交只給預購用；現貨跟預購不能同一次結帳混買。
 - 運費：後台「運營管理 > 運費設定」，伺服器端重新計算，不信任前端金額。
