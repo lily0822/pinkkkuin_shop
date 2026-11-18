@@ -285,8 +285,8 @@ Production Security Advisor 曾抓到 35 個 `SECURITY DEFINER` 函式可被 `an
 - 既有會員被拉黑：仍可登入、看自己的訂單與會員資料，只擋下單——沒有新增擋登入的邏輯。
 - 查詢失敗一律放行（fail open，`isStorefrontCustomerBlacklisted()` 本身既有行為），只記錯誤、不印手機或 Email。
 
-### 已知、沿用既有程式碼的行為（不是這輪新增的問題）
-`/auth/callback` 刪除剛建立的黑名單新帳號這段，沿用既有 `email-exists`/`signup-disabled` 兩個分支完全相同的 `service.auth.admin.deleteUser(user.id, true)` 寫法——這個呼叫的第二個參數 `true` 實際上是 `shouldSoftDelete`（軟刪除／匿名化），不是「確認刪除」，所以這三個分支其實都不是真的刪除使用者列，只是把 email 打亂成亂碼、保留那一列（這個踩坑細節在本文件「四、會員系統」小節已經記過一次，是 Supabase Admin API 的既有陷阱，不是這次新發現；這輪刻意沿用既有寫法維持三個分支行為一致，沒有另外去修，如果要修正為真正硬刪除需要使用者決定要不要一次把三個分支都改）。
+### 軟刪除技術債（已處理，見下一輪「Google 新帳號改真正刪除」）
+上面三個分支原本都用 `service.auth.admin.deleteUser(user.id, true)`，第二個參數 `true` 其實是 `shouldSoftDelete`（軟刪除／匿名化，只會把 email 打亂成亂碼、保留那一列），不是「確認刪除」——已在下一輪修正為 `deleteUser(user.id)`（不帶第二個參數＝真正刪除），詳見下面「十一、Google 新帳號被擋時改成真正刪除」。
 
 ### 驗證
 `npm run build`／`npx tsc --noEmit`／`npx eslint`（全部涉及檔案）全部乾淨；後台 inline `<script>` 4 區塊 `node --check` 通過、`<div>` 標籤開合數一致。用臨時安裝的 playwright-core（裝卸都 `--no-save`，`md5sum` 比對 `package.json`/`package-lock.json` 前後一致）搭配 `page.route()` 攔截 API 回應（未套用 SQL 前無法用真實後端測試這些新端點）截圖驗證：黑名單管理頁新欄位/自動帶入單筆與多筆/三欄搜尋/清除；會員管理頁三種狀態（有手機+Email、只有 Email、已拉黑）的按鈕與標籤、加入黑名單確認視窗（手機正確顯示 reveal 後的真實號碼，不是遮罩過的）。截圖過程中抓到並修掉 2 個真實排版 bug：手機版搜尋列「搜尋」按鈕一度被錯誤規則撐成滿版（改成只有「清除」滿版，符合「姓名｜手機／Email｜搜尋」兩列排版）；桌機版「備註」欄一度逐字換行（補上 `nowrap`）。
@@ -294,7 +294,19 @@ Production Security Advisor 曾抓到 35 個 `SECURITY DEFINER` 函式可被 `an
 
 ---
 
-## 十一、Verification 現況摘要
+## 十一、Google 新帳號被擋時改成真正刪除（只動 Staging，已完成）
+
+背景：`/auth/callback` 在 Google 新建帳號被擋（註冊關閉／Email 已存在／Email 在黑名單，共 3 處分支）時，原本都用 `service.auth.admin.deleteUser(user.id, true)`。Supabase Admin API 的 `deleteUser(id, shouldSoftDelete)` 第二個參數是 `shouldSoftDelete`，`true` 其實是軟刪除（把 email 打亂成亂碼、保留那一列），不是「確認刪除」——三處全部改成 `deleteUser(user.id)`（不帶第二個參數＝真正刪除）。
+
+- 改動範圍只有這 3 處呼叫＋相鄰註解，判斷條件（`isNewUser && !hasEmailIdentity`，只抓「這次登入剛建立的新帳號」）完全沒動，不會擴大刪除範圍到既有會員。
+- `src/lib/line/member-binding.ts` 原本就是正確的 `deleteUser(id)`（沒帶第二參數），這輪沒有動它。
+- **驗證方式**：這個工具環境沒有真實 Google OAuth 瀏覽器操作能力，無法直接跑「Google 登入→被擋→檢查」的端到端流程；改用對 Staging Supabase 的 Admin API 直接驗證 `deleteUser(id)` 這個呼叫本身的真實語意——建立一個測試帳號 → `deleteUser(id)`（不帶第二參數）→ `getUserById(id)` 確認回傳「User not found」（列真的消失，不是殘留一筆亂碼 email）→ 用同一個 email 重新 `createUser()` 確認可以乾淨重新建立（沒有殘留衝突）→ 清掉測試帳號。四步都通過，確認這個工具環境裡 Staging 的這個呼叫是真正硬刪除。`npm run build`／`npx tsc --noEmit`／`npx eslint` 全部乾淨。
+- **還沒做**：沒有用真實瀏覽器走過一次「Google 帳號→signup-disabled／email-exists／blacklisted 三種情況被擋→`auth.users` 裡確認沒有殘留→解除限制後同一個 Google 帳號可以重新註冊」的端到端流程，需要你實際用瀏覽器操作後確認。
+- 既有會員用 Google 登入：判斷條件完全沒動（`isNewUser` 只有剛建立帳號的 60 秒內為真），不受影響。
+
+---
+
+## 十二、Verification 現況摘要
 
 - `npm run build` / `npx tsc --noEmit` / `npx eslint`：本文件涵蓋的所有功能在各自完成當輪都確認過乾淨（新路由出現在 build 的路由清單裡、後台 inline `<script>` 都用 `node --check`/`new Function()` 驗證過語法）。
 - 本環境沒有瀏覽器自動化工具/screenshot 工具；凡標註「視覺未驗證」的項目，都是靠讀程式碼/CSS/比對編譯後 class 字串驗證邏輯正確，沒有人眼看過實際渲染畫面——這是貫穿全部功能的**既有環境限制**，不是個別功能的疏漏。少數輪次臨時安裝過 `playwright-core`（驅動系統已裝的 Chrome）或 `jsdom`，用完都立刻解除安裝並確認 `package.json`/`package-lock.json` 沒被動到。

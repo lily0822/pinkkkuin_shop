@@ -57,7 +57,12 @@ export async function GET(request: NextRequest) {
 
     const signupFlag = await getSiteFeatureFlag("signup");
     if (!isEffectivelyEnabled(signupFlag)) {
-      await service.auth.admin.deleteUser(user.id, true);
+      // deleteUser(id) 不帶第二個參數＝真正刪除這一列；第二個參數 true
+      // 是 shouldSoftDelete（只會把 email 打亂成亂碼、保留那一列），
+      // 之前這三個分支誤用過 true，已經全部修正為真正刪除，見
+      // AI_HANDOFF.md。這裡只刪「這次登入剛建立的新帳號」（isNewUser 且
+      // 沒有既有 email identity），不會動到任何既有會員。
+      await service.auth.admin.deleteUser(user.id);
       await supabase.auth.signOut();
       return appendSupabaseCookies(NextResponse.redirect(new URL("/login?oauth=signup-disabled", requestUrl.origin)), response);
     }
@@ -66,20 +71,18 @@ export async function GET(request: NextRequest) {
     if (email) {
       const duplicateId = await findDuplicateUserIdByEmail(email, user.id);
       if (duplicateId) {
-        await service.auth.admin.deleteUser(user.id, true);
+        await service.auth.admin.deleteUser(user.id);
         await supabase.auth.signOut();
         return appendSupabaseCookies(NextResponse.redirect(new URL("/login?oauth=email-exists", requestUrl.origin)), response);
       }
 
-      // 黑名單 Email 用 Google 開新帳號：比照上面「email-exists」的做法刪掉
-      // 剛建立的新帳號（這裡沿用既有的 deleteUser(id, true) 寫法以維持跟
-      // 上面分支一致；這個呼叫實際上是 soft delete 不是真的刪除列，是
-      // 既有程式碼就有的寫法，不是這次新增的行為，詳見 AI_HANDOFF.md）、
-      // 登出，導回登入頁顯示黑名單文案。LINE 開新帳號沒有真實 email（用
-      // 合成的 @line.placeholder.invalid），不會命中這裡，會在補資料頁
-      // 填手機時由 PUT /api/member/profile 的黑名單檢查擋下。
+      // 黑名單 Email 用 Google 開新帳號：比照上面「email-exists」的做法
+      // 刪掉剛建立的新帳號、登出，導回登入頁顯示黑名單文案。LINE 開新
+      // 帳號沒有真實 email（用合成的 @line.placeholder.invalid），不會
+      // 命中這裡，會在補資料頁填手機時由 PUT /api/member/profile 的
+      // 黑名單檢查擋下。
       if (await isStorefrontCustomerBlacklisted({ account: email })) {
-        await service.auth.admin.deleteUser(user.id, true);
+        await service.auth.admin.deleteUser(user.id);
         await supabase.auth.signOut();
         return appendSupabaseCookies(NextResponse.redirect(new URL("/login?oauth=blacklisted", requestUrl.origin)), response);
       }
