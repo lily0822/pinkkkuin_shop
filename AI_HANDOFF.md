@@ -86,28 +86,43 @@
 
 ---
 
-## 四、會員系統（登入方式擴充 + 會員中心 + 本輪新增：註冊精靈 + 結帳自動帶入）
+## 四、會員系統（登入方式擴充 + 會員中心 + 註冊精靈 + 忘記密碼改驗證碼 + 手機不可重複）
 
 ### 既有能力（已部署 Staging + Production）
 - 登入方式：Email+密碼、Google（`signInWithOAuth`）、LINE（限已綁定帳號）。Google 重複信箱有攔截已驗證 email 衝突的機制；LINE 登入靠 `member_line_accounts` 反查 `user_id`，不接受外部傳入 id。
 - 會員中心拆成 `/member/{orders,profile,account}` 三個子路由＋側邊欄。
 - `網站功能開關`：後台可開關 `signup`/`login`/`products`/`stock`/`preorder`/`live_order` 六個前台功能，支援維護時間排程（取代舊的 `MEMBER_SIGNUP_ENABLED` 環境變數，已整個移除）。
 
-### 本輪（2026-11-17）新增：email 驗證碼註冊精靈 + 手機格式統一 + 補資料門禁 + 結帳自動帶入
-- **註冊改成 3 步精靈**（`/signup`，仍受 `signup` 功能開關管控）：Step1 email 驗證碼（Supabase Auth Email OTP，`signInWithOtp`/`verifyOtp`，**實測是 8 位數，不是 6 位數**，已調整前後端驗證邏輯跟文案不寫死位數）；Step2 設密碼（規則直接重用 `src/lib/auth/password.ts` 的 `validatePassword`，畫面文字跟著規則走，不是寫死文案）；Step3 姓名/手機，完成導向 `/member`。
-  - 新路由：`POST /api/auth/signup/{send-code,verify-code,set-password}`。「已註冊」判斷用 `admin.listUsers()` 分頁找 `email_confirmed_at` 有值的帳號（刻意不用 `generateLink` 做存在性檢查，因為那會吃掉同一封信的寄送頻率限制，導致後面真正寄信失敗）。
-  - 中途放棄（驗證完 email 但沒設密碼，或沒填資料）不會變成卡死帳號：靠下面的「補資料門禁」統一接住，沒設密碼的人可以走既有「忘記密碼」流程恢復。
-  - 新元件：`src/components/signup-wizard.tsx`、`src/app/(site)/complete-profile/page.tsx` + `complete-profile-form.tsx`。
-  - **舊的 email+密碼+連結註冊路由 `src/app/api/auth/signup/route.ts` 跟 `auth-form.tsx` 裡 `mode==="signup"` 的分支已經不再被任何畫面呼叫，刻意留著沒刪**，使用者之後可以決定要不要清掉。**⚠️ 上 Production 前必須先移除這個舊註冊入口**（使用者已確認這點，列為上線前的硬性待辦，不是可選項）。
-  - `POST /api/auth/signup/send-code` 已補上限流（沿用既有 `backend_hit_rate_limit` RPC，跟 `community/orders` 公開查詢同一套作法）：同 IP 10 分鐘內 20 次、同 email 10 分鐘內 5 次，超過回 429「請求太頻繁，請稍後再試。」。RPC 本身失敗時不擋（failsafe open，不讓限流基礎設施的問題擋住正常使用者）。
-- **手機格式統一**：新增 `src/lib/phone.ts`（`normalizeTaiwanMobile`/`isValidTaiwanMobile`，`+886`/`886`→`0`，驗證 `^09\d{8}$`），`src/lib/blacklist.ts` 的既有正規化函式改成委派給這支共用函式（維持原本的 export 名稱，呼叫端不用改）；`src/lib/member/validation.ts` 的手機驗證規則也換成這支——**這連帶影響既有的 `/member/account` 一般會員資料編輯頁**（原本是寬鬆的 8-20 字混合符號規則），這是本輪刻意的範圍決定，不是意外副作用。手機號碼不要求唯一。
-- **補資料門禁**：`src/lib/member/profile-completeness.ts` 的 `isMemberProfileComplete()`（純函式，檢查姓名非空 + 手機格式合法），同時掛在 `member/layout.tsx`、`checkout/page.tsx`、新的 `complete-profile/page.tsx`——Google/LINE 第一次登入、舊帳號缺資料、email 驗證碼註冊中途放棄，全部統一用這一道門禁接住，沒有另外寫「是否中途放棄」的特殊判斷。
-- **結帳自動帶入**：`checkout/page.tsx` 讀 `member_profiles` 的姓名/手機當 `CheckoutClient` 的預設值，客人可編輯；**結帳頁的編輯不會回寫 `member_profiles`**。Email 欄位行為不變。
-- **使用者需要自己在 Supabase Staging 後台做（我無法代做）**：
-  1. Authentication → SMTP：換成自訂 SMTP（Resend）——內建信箱配額太小，測試會直接收到寄信失敗。
-  2. Authentication → Email Templates：「Confirm signup」「Magic Link」都要加 `{{ .Token }}`，否則驗證碼不會出現在信裡。
-  3. Email OTP 有效時間設 600 秒、最短重寄間隔設 60 秒。
-- **已部署 Staging**（commit `a024369`，含上面的限流補丁）。真實瀏覽器視覺確認（3 步精靈排版、密碼眼睛圖示、進度條）、等上面三項 Supabase 設定完成後的信件實際收發測試，這兩項還沒做。
+### Email 驗證碼註冊精靈（`/signup`，已部署 Staging）
+3 步：Step1 email 驗證碼（Supabase Auth Email OTP，`signInWithOtp`/`verifyOtp`，**實測是 6～8 位數，位數本身不固定**，前後端驗證都用 `/^\d{6,10}$/`，文案不寫死位數）；Step2 設密碼（重用 `src/lib/auth/password.ts` 的 `validatePassword`）；Step3 姓名/手機，完成導向 `/member`。新路由 `POST /api/auth/signup/{send-code,verify-code,set-password}`；已補限流（同 IP 10 分鐘 20 次、同 email 10 分鐘 5 次，沿用 `backend_hit_rate_limit` RPC）。中途放棄（驗證完 email 沒設密碼，或沒填資料）不會卡死——統一靠下面的「補資料門禁」接住，沒設密碼的人改用「忘記密碼」（現在也是驗證碼流程，見下方）恢復。**舊的 email+密碼+連結註冊路由 `src/app/api/auth/signup/route.ts` 跟 `auth-form.tsx` 的 `mode==="signup"` 分支刻意留著沒刪，⚠️ 上 Production 前必須先移除。**
+
+### 忘記密碼改成驗證碼流程（`/forgot-password`，已部署 Staging，取代舊的寄連結流程）
+背景：舊的寄連結流程換瀏覽器/連結用過一次就會失敗，且錯誤訊息誤顯示「Google 登入失敗」。新流程跟註冊精靈同一套 OTP 概念，同一頁兩步完成：
+- Step1：輸入 email →「獲取認證碼」。伺服器用共用的 `findMemberAccountByEmail()`（`src/lib/auth/member-lookup.ts`，跟註冊 send-code 判斷「已註冊」共用同一支）判斷四種情況：沒註冊過／LINE 綁定用的合成佔位 email（`@line.placeholder.invalid`）→「此 Email 尚未註冊，請先註冊。」＋會員註冊連結；有 email 身分（含「驗證完信箱但沒設密碼」的中途放棄帳號，這個流程剛好可以順便幫他把密碼設起來）→ 呼叫 `resetPasswordForEmail` 寄碼；只有 Google 身分、沒有 email 身分→「此 Email 是使用 Google 登入的，請改用「使用 Google 繼續」。」
+- Step2（同一頁）：驗證碼＋新密碼（含眼睛圖示），伺服器端 `verifyOtp(type:"recovery")` 成功後 `updateUser({password})`、登出暫時 session，導回 `/login?reset=success`。
+- 新路由：`POST /api/auth/forgot-password/{send-code,verify-code}`；限流：寄碼同 IP 10 分鐘 20 次/同 email 10 分鐘 5 次，驗證碼比對同 email 10 分鐘 10 次（防暴力猜碼，獨立 scope）。
+- **⚠️ 踩到的真實 bug，已修好**：`admin.listUsers()` 回傳的使用者物件**不含完整的 `identities` 陣列**（實測是 `null`，不是空陣列，跟 `admin.createUser()`/`admin.getUserById()` 的回傳形狀不一樣）——一開始直接用 `listUsers()` 回傳的 `identities` 判斷「有沒有 email 身分」，導致**所有已註冊帳號都被誤判成「尚未註冊」**，完全寄不出驗證碼。已修正：`findMemberAccountByEmail()` 找到帳號後，額外呼叫一次 `admin.getUserById()` 取得真正的 `identities` 才判斷。已用真實 Staging 帳號重現過這個 bug（修正前 100% 誤判、修正後正確），之後任何要讀 `identities`/判斷登入方式的程式碼，**不要相信 `listUsers()` 回傳列表裡的 `identities` 欄位**，一定要另外 `getUserById()`。
+- 舊的 `/reset-password` 頁與 `/api/auth/reset-password` route **刻意保留沒刪**（給舊連結一個去處，不會壞），⚠️ 上 Production 前要評估是否移除。
+- `/auth/callback` 的錯誤訊息這輪拆開：provider 本身回錯（使用者在 Google 畫面取消/拒絕）＝「Google 登入失敗，請稍後再試。」；`exchangeCodeForSession` 失敗（連結過期或已用過）＝新的「連結已失效或已使用，請重新操作。」（`?oauth=expired`），不再都說成「Google 登入失敗」。
+- 已用真實 Staging 帳號測過：未註冊／LINE 佔位 email 都正確擋下且不寄信；已註冊帳號正確判定要寄信（寄信本身受限於 Staging 預設 SMTP 配額會 500，是環境限制不是邏輯問題，見下方「使用者需要自己做」）；錯誤驗證碼、已用過的驗證碼都正確拒絕；用 `admin.generateLink(type:"recovery")` 取真實 OTP 走完整流程，新密碼能登入、舊密碼登入失敗；連續 6 次觸發限流。**只測過 LINE 佔位 email 與有密碼兩種分支的完整流程，「只有 Google 登入」分支因為 Admin API 沒辦法直接造出「只有 google identity、沒有 email identity」的測試帳號（需要真的走一次 OAuth），這條分支只靠程式碼審查確認邏輯正確，沒有實測。**
+
+### 手機格式統一 + 不可重複
+`src/lib/phone.ts`（`normalizeTaiwanMobile`/`isValidTaiwanMobile`，`+886`/`886`→`0`，驗證 `^09\d{8}$`）、`src/lib/blacklist.ts` 既有正規化函式委派給它、`src/lib/member/validation.ts` 手機驗證規則也用它——**連帶影響既有的 `/member/account` 一般會員資料編輯頁**（原本是寬鬆的 8-20 字混合符號規則），是刻意的範圍決定。**這輪新增不可重複**：擋的是「別的帳號已使用這支手機」，自己的帳號沿用原號碼不算重複；錯誤文案「此手機號碼已被使用，請改用其他號碼，或登入原本的帳號。」，不顯示是哪個帳號用了這支手機。
+- 應用層：`src/lib/member/phone-uniqueness.ts::findMemberIdByPhone()`（service role 查詢，繞過 `member_profiles` 的自我 RLS），掛在**唯一一個共用端點** `PUT /api/member/profile`（註冊精靈第 3 步、補資料頁、會員資料編輯頁三處 UI 都打這支，只改一個地方就涵蓋全部三個入口）。
+- 資料庫：`supabase/manual-fixes/202611180001_member_profiles_phone_unique_index.sql`（partial unique index，只對非空值生效）＋ `PUT` 路由同時捕捉 `23505` unique_violation 轉成同一句友善訊息，當競態的第二道保險。**⚠️ 套用前查過 Staging 現有資料：`member_profiles` 目前只有 2 筆有填手機，這 2 筆剛好手機號碼一樣（`0963929010`，看起來是同一個人用不同 email 測試留下的兩個帳號，display_name 都是「鄧麗華」）——這支 SQL 還沒套用，等使用者決定怎麼處理這 2 筆再套用，詳見檔案內註解。手機唯一索引 SQL：Staging 待使用者套用／Production 未套。**
+- 黑名單機制（`orders/route.ts` 依登入 email 或手機判斷）完全沒被動到，是獨立的表/邏輯。
+- 已用真實 Staging 帳號測過：兩個帳號搶同一支手機，後一個被擋且訊息正確；原帳號沿用自己原號碼可以正常再存檔；1 個字姓名被擋。
+
+### 姓名至少 2 個字 + 錯誤只在送出時顯示
+`src/lib/member/validation.ts::validateDisplayName()`（Unicode 字元計數，`Array.from(value.trim()).length < 2`），掛在 `validateProfileInput()`（涵蓋註冊精靈第 3 步／補資料頁／會員資料編輯頁，同一個 `PUT /api/member/profile`）以及結帳頁顧客姓名欄位（`checkout-client.tsx` 的 `validate()`，沿用它原本就有的「送出時才顯示錯誤＋紅框」模式，這次只是把姓名檢查從「非空」換成「至少 2 字」）。手機欄位原本的即時綠字「格式正確：09xxxxxxxx」提示整個拿掉，改成跟姓名一樣的模式：平常不顯示任何提示，送出失敗才在欄位下方顯示紅字＋欄位變紅框（`signup-wizard.tsx` 步驟 3、`complete-profile-form.tsx`、`member-profile-manager.tsx` 的 `TextInput` 都補上 `error` prop 跟紅框樣式）。已用 Playwright 截圖確認：送出前沒有任何綠字/灰字提示，送出 1 字姓名+格式錯手機後兩個欄位都正確顯示紅框＋紅字錯誤訊息。
+
+### 「重新發送」改成倒數按鈕（共用元件）
+新增 `src/components/use-resend-cooldown.ts`（`useResendCooldown(key)`），註冊精靈 Step1、忘記密碼 Step1/Step2 都共用這一支，不是各自寫一套計時器。按鈕本身直接顯示「重新發送（59）」倒數、倒數中停用，不再有獨立的「重新寄送（N 秒後可用）」那一行。倒數結束時間存 `sessionStorage`（key 帶正規化後的 email），重新整理頁面後接續（不會重置成完整 60 秒也不會變回「獲取認證碼」），讀寫都包 try/catch。正常流程不會再跳出「請求太頻繁，請稍後再試。」的紅字——遇到 429（不管是自己的 RPC 限流還是 Supabase 自己的限流）一律直接讓按鈕進入倒數，秒數優先用後端回傳的 `retryAfterSeconds`，沒有就預設 60 秒。已用 Playwright 驗證：送出後按鈕顯示「重新發送（60）」並隨時間遞減、重新整理＋重新輸入同一個 email 後倒數正確從剩餘秒數接續（不是重置）；模擬 429（含自訂 `retryAfterSeconds:45`）確認不顯示紅字、按鈕直接顯示「重新發送（45）」。
+
+### 使用者需要自己在 Supabase Staging 後台做（我無法代做）
+1. Authentication → SMTP：換成自訂 SMTP（Resend）——內建信箱配額太小，這輪測試忘記密碼寄信時已確認直接收到 `Error sending recovery email`（500），跟註冊 OTP 當初遇到的限制一樣。
+2. Authentication → Email Templates：「Confirm signup」「Magic Link」「Reset Password」都要加 `{{ .Token }}`，否則驗證碼不會出現在信裡（忘記密碼用的是 Reset Password 範本，使用者已自行確認改成只用 `{{ .Token }}`）。
+3. Email OTP 有效時間設 600 秒、最短重寄間隔設 60 秒。
 
 ### 待查問題（調查中，尚未重現，尚未修復）
 已登入時右上角偶爾仍顯示「登入」而不是「會員專區」。排查方向詳見下方「問題追蹤」小節。

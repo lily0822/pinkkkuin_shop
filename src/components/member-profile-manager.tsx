@@ -2,6 +2,8 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { Check, Pencil, Plus, Star, Trash2, X } from "lucide-react";
+import { isValidTaiwanMobile } from "@/lib/phone";
+import { validateDisplayName } from "@/lib/member/validation";
 
 type MemberProfile = {
   displayName: string;
@@ -40,11 +42,12 @@ const emptyAddress: AddressForm = {
   isDefault: false,
 };
 
-function TextInput({ label, value, onChange, placeholder }: {
+function TextInput({ label, value, onChange, placeholder, error }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  error?: string;
 }) {
   return (
     <label className="block text-sm font-black text-penguin-gray">
@@ -53,8 +56,11 @@ function TextInput({ label, value, onChange, placeholder }: {
         value={value}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
-        className="mt-2 h-11 w-full rounded-2xl border-2 border-penguin-peach bg-white px-4 text-sm font-bold text-penguin-gray outline-none transition placeholder:text-gray-300 focus:border-penguin-pink"
+        className={`mt-2 h-11 w-full rounded-2xl border-2 bg-white px-4 text-sm font-bold text-penguin-gray outline-none transition placeholder:text-gray-300 ${
+          error ? "border-red-300 focus:border-red-400" : "border-penguin-peach focus:border-penguin-pink"
+        }`}
       />
+      {error ? <p className="mt-1.5 text-xs font-bold text-red-500">{error}</p> : null}
     </label>
   );
 }
@@ -67,6 +73,7 @@ export function MemberProfileManager({ email, emailVerified, joinedYear, initial
   const [addressForm, setAddressForm] = useState<AddressForm>(emptyAddress);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [profileFieldErrors, setProfileFieldErrors] = useState<{ displayName?: string; phone?: string }>({});
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -95,6 +102,14 @@ export function MemberProfileManager({ email, emailVerified, joinedYear, initial
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
+
+    const nextFieldErrors: { displayName?: string; phone?: string } = {};
+    const nameError = validateDisplayName(displayName);
+    if (nameError) nextFieldErrors.displayName = nameError;
+    if (phone && !isValidTaiwanMobile(phone)) nextFieldErrors.phone = "手機要是 09 開頭共 10 碼，例如 0912345678。";
+    setProfileFieldErrors(nextFieldErrors);
+    if (Object.keys(nextFieldErrors).length > 0) return;
+
     setBusy(true);
     try {
       const response = await fetch("/api/member/profile", {
@@ -103,7 +118,14 @@ export function MemberProfileManager({ email, emailVerified, joinedYear, initial
         body: JSON.stringify({ displayName, phone }),
       });
       const result = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
-      if (!response.ok || !result?.ok) throw new Error(result?.error || "會員資料儲存失敗。");
+      if (!response.ok || !result?.ok) {
+        const errorMessage = result?.error || "會員資料儲存失敗。";
+        if (response.status === 409) {
+          setProfileFieldErrors((current) => ({ ...current, phone: errorMessage }));
+          return;
+        }
+        throw new Error(errorMessage);
+      }
       showMessage("會員資料已更新。");
     } catch (saveError) {
       showError(saveError instanceof Error ? saveError.message : "會員資料儲存失敗。");
@@ -227,8 +249,8 @@ export function MemberProfileManager({ email, emailVerified, joinedYear, initial
         </dl>
 
         <form onSubmit={saveProfile} className="mt-5 grid gap-4 sm:grid-cols-2">
-          <TextInput label="顯示名稱" value={displayName} onChange={setDisplayName} placeholder="想讓我們怎麼稱呼你" />
-          <TextInput label="電話" value={phone} onChange={setPhone} placeholder="例如 0912345678" />
+          <TextInput label="顯示名稱" value={displayName} onChange={setDisplayName} placeholder="想讓我們怎麼稱呼你" error={profileFieldErrors.displayName} />
+          <TextInput label="電話" value={phone} onChange={setPhone} placeholder="例如 0912345678" error={profileFieldErrors.phone} />
           <div className="sm:col-span-2">
             <button type="submit" disabled={busy} className="rounded-full bg-penguin-pink-dark px-6 py-3 text-sm font-black text-white shadow-md disabled:opacity-60">
               儲存基本資料

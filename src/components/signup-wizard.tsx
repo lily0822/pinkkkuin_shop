@@ -2,11 +2,15 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import { GoogleButton } from "@/components/auth-form";
 import { PasswordInput } from "@/components/password-input";
-import { isValidTaiwanMobile, normalizeTaiwanMobile } from "@/lib/phone";
+import { useResendCooldown } from "@/components/use-resend-cooldown";
+import { isValidTaiwanMobile } from "@/lib/phone";
+import { validateDisplayName } from "@/lib/member/validation";
+
+const DEFAULT_RETRY_AFTER_SECONDS = 60;
 
 type WizardStep = "loading" | 1 | 2 | 3;
 
@@ -49,14 +53,14 @@ export function SignupWizard() {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [codeSent, setCodeSent] = useState(false);
-  const [resendCooldown, setResendCooldown] = useState(0);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; phone?: string }>({});
   const [submitting, setSubmitting] = useState(false);
-  const cooldownTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const resend = useResendCooldown(email.trim().toLowerCase() || "signup");
 
   // 已經有 session（例如驗證過信箱、但之前中途離開沒設密碼/沒填資料）
   // 就不要再走一次 email/密碼，直接交給補充資料頁統一處理。
@@ -79,26 +83,6 @@ export function SignupWizard() {
     };
   }, [router]);
 
-  useEffect(() => {
-    return () => {
-      if (cooldownTimer.current) clearInterval(cooldownTimer.current);
-    };
-  }, []);
-
-  function startCooldown() {
-    setResendCooldown(60);
-    if (cooldownTimer.current) clearInterval(cooldownTimer.current);
-    cooldownTimer.current = setInterval(() => {
-      setResendCooldown((value) => {
-        if (value <= 1) {
-          if (cooldownTimer.current) clearInterval(cooldownTimer.current);
-          return 0;
-        }
-        return value - 1;
-      });
-    }, 1000);
-  }
-
   async function sendCode() {
     setError("");
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
@@ -112,10 +96,15 @@ export function SignupWizard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: email.trim() }),
       });
-      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; retryAfterSeconds?: number } | null;
+      if (response.status === 429) {
+        // 正常流程不顯示紅字「請求太頻繁」，改讓按鈕直接進入倒數。
+        resend.start(Number(result?.retryAfterSeconds) || DEFAULT_RETRY_AFTER_SECONDS);
+        return;
+      }
       if (!response.ok || !result?.ok) throw new Error(result?.error || "驗證碼寄送失敗，請稍後再試。");
       setCodeSent(true);
-      startCooldown();
+      resend.start(DEFAULT_RETRY_AFTER_SECONDS);
     } catch (sendError) {
       setError(sendError instanceof Error ? sendError.message : "驗證碼寄送失敗，請稍後再試。");
     } finally {
@@ -138,7 +127,6 @@ export function SignupWizard() {
       });
       const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "驗證碼錯誤或已過期，請重新取得。");
-      if (cooldownTimer.current) clearInterval(cooldownTimer.current);
       setStep(2);
     } catch (verifyError) {
       setError(verifyError instanceof Error ? verifyError.message : "驗證碼錯誤或已過期，請重新取得。");
@@ -168,6 +156,13 @@ export function SignupWizard() {
 
   async function submitProfile() {
     setError("");
+    const nextFieldErrors: { name?: string; phone?: string } = {};
+    const nameError = validateDisplayName(name);
+    if (nameError) nextFieldErrors.name = nameError;
+    if (!isValidTaiwanMobile(phone)) nextFieldErrors.phone = "手機要是 09 開頭共 10 碼，例如 0912345678。";
+    setFieldErrors(nextFieldErrors);
+    if (Object.keys(nextFieldErrors).length > 0) return;
+
     setSubmitting(true);
     try {
       const response = await fetch("/api/member/profile", {
@@ -176,11 +171,22 @@ export function SignupWizard() {
         body: JSON.stringify({ displayName: name.trim(), phone }),
       });
       const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-      if (!response.ok || !result?.ok) throw new Error(result?.error || "會員資料儲存失敗，請稍後再試。");
+      if (!response.ok || !result?.ok) {
+        const message = result?.error || "會員資料儲存失敗，請稍後再試。";
+        // 手機被別人用過是伺服器端才查得到的，顯示在手機欄位下面，不是
+        // 通用錯誤訊息。
+        if (response.status === 409) {
+          setFieldErrors((current) => ({ ...current, phone: message }));
+        } else {
+          setError(message);
+        }
+        return;
+      }
       router.replace("/member");
       router.refresh();
     } catch (profileError) {
       setError(profileError instanceof Error ? profileError.message : "會員資料儲存失敗，請稍後再試。");
+    } finally {
       setSubmitting(false);
     }
   }
@@ -190,9 +196,6 @@ export function SignupWizard() {
   const passwordMatchOk = password.length > 0 && password === confirmPassword;
   const passwordStepOk = passwordLenOk && passwordNoSpaceOk && passwordMatchOk;
 
-  const cleanedPhone = normalizeTaiwanMobile(phone);
-  const phoneOk = isValidTaiwanMobile(phone);
-  const profileStepOk = name.trim().length >= 2 && phoneOk;
 
   if (step === "loading") {
     return (
@@ -218,7 +221,6 @@ export function SignupWizard() {
         {step === 1 ? (
           <>
             <h1 className="mt-2 text-2xl font-black text-penguin-gray">Email 認證</h1>
-            <p className="mt-1 text-sm font-bold text-gray-500">輸入 Email，我們會寄一組認證碼給你。</p>
 
             <div className="mt-6 flex items-end gap-2">
               <label className="block flex-1 text-sm font-black text-penguin-gray">
@@ -234,10 +236,10 @@ export function SignupWizard() {
               <button
                 type="button"
                 onClick={sendCode}
-                disabled={submitting}
-                className="h-12 shrink-0 rounded-full bg-penguin-pink-light px-4 text-sm font-black text-penguin-pink-dark disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={submitting || resend.secondsLeft > 0}
+                className="h-12 shrink-0 rounded-full bg-penguin-pink-light px-4 text-sm font-black text-penguin-pink-dark disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-400"
               >
-                {codeSent ? "重新發送" : "獲取認證碼"}
+                {!codeSent ? "獲取認證碼" : resend.secondsLeft > 0 ? `重新發送（${resend.secondsLeft}）` : "重新發送"}
               </button>
             </div>
 
@@ -254,17 +256,7 @@ export function SignupWizard() {
                     className="mt-2 h-14 w-full rounded-2xl border-2 border-penguin-peach bg-white text-center text-2xl font-black tracking-[0.4em] outline-none transition focus:border-penguin-pink"
                   />
                 </label>
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-gray-500">
-                  <span>已寄到 {email}，10 分鐘內有效。</span>
-                  <button
-                    type="button"
-                    onClick={sendCode}
-                    disabled={resendCooldown > 0 || submitting}
-                    className="font-black text-penguin-pink-dark underline underline-offset-2 disabled:text-gray-400 disabled:no-underline"
-                  >
-                    重新寄送{resendCooldown > 0 ? `（${resendCooldown} 秒後可用）` : ""}
-                  </button>
-                </div>
+                <p className="mt-2 text-xs font-bold text-gray-500">已寄到 {email}，10 分鐘內有效。</p>
                 <p className="mt-1.5 text-xs font-bold text-gray-400">沒收到？請先看垃圾郵件匣，或確認 Email 有沒有打錯。</p>
               </div>
             ) : null}
@@ -361,8 +353,11 @@ export function SignupWizard() {
                   placeholder="例如：王小美"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
-                  className="mt-2 h-12 w-full rounded-2xl border-2 border-penguin-peach bg-white px-4 text-sm font-bold outline-none transition placeholder:text-gray-300 focus:border-penguin-pink"
+                  className={`mt-2 h-12 w-full rounded-2xl border-2 bg-white px-4 text-sm font-bold outline-none transition placeholder:text-gray-300 ${
+                    fieldErrors.name ? "border-red-300 focus:border-red-400" : "border-penguin-peach focus:border-penguin-pink"
+                  }`}
                 />
+                {fieldErrors.name ? <p className="mt-1.5 text-xs font-bold text-red-500">{fieldErrors.name}</p> : null}
               </label>
               <label className="block text-sm font-black text-penguin-gray">
                 手機號碼
@@ -373,11 +368,11 @@ export function SignupWizard() {
                   placeholder="0912345678"
                   value={phone}
                   onChange={(event) => setPhone(event.target.value)}
-                  className="mt-2 h-12 w-full rounded-2xl border-2 border-penguin-peach bg-white px-4 text-sm font-bold outline-none transition placeholder:text-gray-300 focus:border-penguin-pink"
+                  className={`mt-2 h-12 w-full rounded-2xl border-2 bg-white px-4 text-sm font-bold outline-none transition placeholder:text-gray-300 ${
+                    fieldErrors.phone ? "border-red-300 focus:border-red-400" : "border-penguin-peach focus:border-penguin-pink"
+                  }`}
                 />
-                <p className={`mt-1.5 text-xs font-bold ${!phone ? "text-gray-400" : phoneOk ? "text-emerald-700" : "text-red-500"}`}>
-                  {!phone ? "請填台灣手機號碼，09 開頭共 10 碼。" : phoneOk ? `格式正確：${cleanedPhone}` : "手機要是 09 開頭共 10 碼，例如 0912345678。"}
-                </p>
+                {fieldErrors.phone ? <p className="mt-1.5 text-xs font-bold text-red-500">{fieldErrors.phone}</p> : null}
               </label>
             </div>
 
@@ -386,7 +381,7 @@ export function SignupWizard() {
             <button
               type="button"
               onClick={submitProfile}
-              disabled={submitting || !profileStepOk}
+              disabled={submitting}
               className="mt-6 h-12 w-full rounded-full bg-penguin-pink-dark px-6 text-sm font-black text-white shadow-md transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? "處理中..." : "完成註冊"}

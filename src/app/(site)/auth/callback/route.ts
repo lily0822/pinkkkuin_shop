@@ -36,7 +36,10 @@ export async function GET(request: NextRequest) {
   const supabase = createSupabaseRouteClient(request, response);
   const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
   if (exchangeError) {
-    return NextResponse.redirect(new URL("/login?oauth=failed", requestUrl.origin));
+    // 跟 provider 回傳的 error（使用者在 Google 畫面取消/拒絕）是不同的
+    // 失敗原因——這裡是連結本身過期或已經用過一次，訊息要分開，不要
+    // 都說成「Google 登入失敗」。
+    return NextResponse.redirect(new URL("/login?oauth=expired", requestUrl.origin));
   }
 
   const { data: userData } = await supabase.auth.getUser();

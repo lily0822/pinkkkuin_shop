@@ -18,6 +18,7 @@ import {
 } from "@/lib/checkout";
 import { formatPrice } from "@/lib/products";
 import { computeShippingFee, type ShippingSettings } from "@/lib/shipping-fee";
+import { validateDisplayName } from "@/lib/member/validation";
 
 const initialForm: CheckoutForm = {
   customerName: "",
@@ -334,7 +335,8 @@ export function CheckoutClient({
     const nextErrors: Record<string, string> = {};
     if (containsCreditCardNumber(form.note)) nextErrors.note = CREDIT_CARD_DATA_ERROR;
     if (!selectedLineCount) nextErrors.cart = "請至少選擇一件要結帳的商品。";
-    if (!form.customerName.trim()) nextErrors.customerName = "請填寫姓名";
+    const customerNameError = validateDisplayName(form.customerName);
+    if (customerNameError) nextErrors.customerName = customerNameError;
     if (!isTaiwanMobile(form.customerPhone)) nextErrors.customerPhone = "請填寫 09 開頭的 10 碼手機";
     if (!isEmail(form.customerEmail)) nextErrors.customerEmail = "請填寫正確 Email";
     if (hasMixedCart) nextErrors.cart = "現貨與預購請分開結帳，請回購物車只選取其中一種。";

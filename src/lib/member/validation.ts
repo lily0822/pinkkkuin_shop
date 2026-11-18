@@ -34,7 +34,17 @@ export function normalizeProfileInput(input: Record<string, unknown>): MemberPro
   };
 }
 
+// 姓名至少 2 個字——用 Unicode 字元計數（Array.from 會照 code point 切，
+// 中文字一字算一，不是用 UTF-16 code unit 的 .length），註冊精靈第 3
+// 步、補資料頁、會員資料編輯頁都共用這支，不要各自寫一套規則。
+export function validateDisplayName(value: string): string {
+  if (Array.from(value.trim()).length < 2) return "姓名至少需要 2 個字。";
+  return "";
+}
+
 export function validateProfileInput(input: MemberProfileInput) {
+  const nameError = validateDisplayName(input.displayName);
+  if (nameError) return nameError;
   if (input.displayName.length > 40) return "顯示名稱最多 40 個字。";
   if (input.phone && !isValidTaiwanMobile(input.phone)) return "請填寫正確的台灣手機號碼（09 開頭共 10 碼）。";
   return "";

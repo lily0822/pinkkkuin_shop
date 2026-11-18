@@ -1,0 +1,31 @@
+-- member_profiles.phone 加 partial unique index（只對非空值生效），
+-- 當應用層手機不可重複檢查的第二道保險（避免同時送出時的競態）。
+-- 這支只新增索引，不新增/修改任何函式，不涉及 AGENTS.md 規則 12。
+--
+-- ⚠️ 套用前請先跑下面這段查重（不會修改任何資料），確認沒有重複值：
+--
+--   select phone, array_agg(user_id) as user_ids, count(*)
+--   from public.member_profiles
+--   where phone is not null
+--   group by phone
+--   having count(*) > 1;
+--
+-- 2026-11-18 用這段查過 Staging：member_profiles 目前只有 2 筆有填手機，
+-- 其中剛好這 2 筆的手機號碼一樣（0963929010）：
+--   user_id 5c0d298f-fc3a-4276-a796-9569be748761（lilydeng0822@gmail.com，
+--     display_name「鄧麗華」，2026-11-17 建立）
+--   user_id 25b255a9-755d-4878-80f0-09ec8d9e2ba0（a0928020948@gmail.com，
+--     display_name「鄧麗華」，2026-11-18 建立）
+-- 兩筆 display_name 都是「鄧麗華」，看起來是同一個人用不同 email 測試
+-- 留下的帳號，不是兩個不同的真實客人剛好填了同支手機——但這是我的推測，
+-- 不是確認過的事實，**這支 SQL 先不要套用**，等使用者確認這兩筆要怎麼
+-- 處理（例如清掉其中一筆的手機欄位，或直接整筆刪除測試帳號）之後，
+-- 查重結果變成 0 筆，才能安全套用下面這行——Postgres 建立 unique index
+-- 時如果資料裡還有重複值會直接報錯、不會建立成功，所以就算提早執行
+-- 也不會把重複資料悄悄蓋掉或砍掉，只是索引建不起來，需要重跑。
+--
+-- 套用方式：使用者手動在 Staging SQL Editor 執行。Production 不要套、
+-- 不要動。
+create unique index if not exists member_profiles_phone_unique_idx
+  on public.member_profiles (phone)
+  where phone is not null;

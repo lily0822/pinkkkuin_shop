@@ -28,6 +28,6 @@ export function appendSupabaseCookies(target: NextResponse, source: NextResponse
   return target;
 }
 
-export function authJsonError(message = "操作失敗，請稍後再試。", status = 400) {
-  return NextResponse.json({ ok: false, error: message }, { status });
+export function authJsonError(message = "操作失敗，請稍後再試。", status = 400, extra?: Record<string, unknown>) {
+  return NextResponse.json({ ok: false, error: message, ...extra }, { status });
 }
