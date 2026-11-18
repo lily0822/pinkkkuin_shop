@@ -3,6 +3,7 @@ import { getDisabledMessage, getSiteFeatureFlag, isEffectivelyEnabled } from "@/
 import { authJsonError, createSupabaseRouteClient } from "@/lib/supabase/route";
 import { checkRateLimit, clientIpKey, emailKey } from "@/lib/auth/rate-limit";
 import { findMemberAccountByEmail } from "@/lib/auth/member-lookup";
+import { BLACKLIST_BLOCKED_MESSAGE_EMAIL, isStorefrontCustomerBlacklisted } from "@/lib/blacklist";
 
 const SEND_CODE_IP_LIMIT = 20;
 const SEND_CODE_EMAIL_LIMIT = 5;
@@ -50,6 +51,11 @@ export async function POST(request: NextRequest) {
     }
   } catch {
     return authJsonError("Email 檢查失敗，請稍後再試。", 500);
+  }
+
+  // 黑名單 Email 擋在寄驗證碼之前，不浪費一次寄信額度。
+  if (await isStorefrontCustomerBlacklisted({ account: email })) {
+    return authJsonError(BLACKLIST_BLOCKED_MESSAGE_EMAIL, 403);
   }
 
   const response = NextResponse.json({ ok: true, message: `已寄出驗證碼到 ${email}，10 分鐘內有效。` });

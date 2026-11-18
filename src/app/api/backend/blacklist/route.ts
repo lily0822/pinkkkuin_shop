@@ -70,6 +70,7 @@ export async function POST(request: NextRequest) {
     name?: unknown;
     phone?: unknown;
     email?: unknown;
+    reason?: unknown;
     atmExpiredThreshold?: unknown;
     pickupFailedThreshold?: unknown;
   };
@@ -85,7 +86,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true });
     }
     if (body.action === "add-manual") {
-      await addManualBlacklistEntry({ name: body.name, phone: body.phone, email: body.email });
+      await addManualBlacklistEntry({ name: body.name, phone: body.phone, email: body.email, reason: body.reason });
       return NextResponse.json({ ok: true });
     }
     if (body.action === "save-thresholds") {

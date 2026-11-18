@@ -3,6 +3,7 @@ import { getSiteFeatureFlag, isEffectivelyEnabled } from "@/lib/site-feature-fla
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { appendSupabaseCookies, createSupabaseRouteClient } from "@/lib/supabase/route";
 import { safeRelativePath } from "@/lib/supabase/server";
+import { isStorefrontCustomerBlacklisted } from "@/lib/blacklist";
 
 const MAX_LOOKUP_PAGES = 10;
 const LOOKUP_PAGE_SIZE = 200;
@@ -68,6 +69,19 @@ export async function GET(request: NextRequest) {
         await service.auth.admin.deleteUser(user.id, true);
         await supabase.auth.signOut();
         return appendSupabaseCookies(NextResponse.redirect(new URL("/login?oauth=email-exists", requestUrl.origin)), response);
+      }
+
+      // 黑名單 Email 用 Google 開新帳號：比照上面「email-exists」的做法刪掉
+      // 剛建立的新帳號（這裡沿用既有的 deleteUser(id, true) 寫法以維持跟
+      // 上面分支一致；這個呼叫實際上是 soft delete 不是真的刪除列，是
+      // 既有程式碼就有的寫法，不是這次新增的行為，詳見 AI_HANDOFF.md）、
+      // 登出，導回登入頁顯示黑名單文案。LINE 開新帳號沒有真實 email（用
+      // 合成的 @line.placeholder.invalid），不會命中這裡，會在補資料頁
+      // 填手機時由 PUT /api/member/profile 的黑名單檢查擋下。
+      if (await isStorefrontCustomerBlacklisted({ account: email })) {
+        await service.auth.admin.deleteUser(user.id, true);
+        await supabase.auth.signOut();
+        return appendSupabaseCookies(NextResponse.redirect(new URL("/login?oauth=blacklisted", requestUrl.origin)), response);
       }
     }
   }

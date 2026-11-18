@@ -9,6 +9,7 @@ const oauthMessages: Record<string, AuthRedirectMessage> = {
   failed: { kind: "error", text: "Google 登入失敗，請稍後再試。" },
   expired: { kind: "error", text: "連結已失效或已使用，請重新操作。" },
   "link-disabled": { kind: "error", text: "目前尚未開放連結 Google，請稍後再試。" },
+  blacklisted: { kind: "error", text: "此 Email 已被限制，無法註冊。如有疑問請聯絡客服。" },
 };
 
 const lineLoginMessages: Record<string, AuthRedirectMessage> = {

@@ -8,6 +8,12 @@ import {
   shouldRequireBackendAuth,
 } from "@/lib/backend-auth";
 import { backendRateLimit, writeBackendSecurityAuditLog } from "@/lib/backend-security";
+import {
+  getBlacklistThresholds,
+  listBlacklistEntries,
+  normalizeAccountForBlacklist,
+  normalizePhoneForBlacklist,
+} from "@/lib/blacklist";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -68,11 +74,31 @@ function maskPhone(value: unknown) {
   return `${phone.slice(0, 2)}****${phone.slice(-2)}`;
 }
 
-function mapMember(row: Record<string, unknown>) {
+// 黑名單標籤：要用「真正的」手機／Email 去比對才準，但會員列表 API 本身
+// 一律回傳遮罩過的手機（既有的隱私設計，見 members/[id] 的 reveal 機制），
+// 所以比對在伺服器端這裡做完才回傳一個 boolean，不會把真正的手機送到
+// 前端；前端完全不用再為了這個標籤多打一次 API（跟列表同一次請求算完）。
+async function fetchBlockedIdentitySet(): Promise<Set<string>> {
+  const [entries, thresholds] = await Promise.all([listBlacklistEntries(), getBlacklistThresholds()]);
+  const blocked = new Set<string>();
+  entries.forEach((entry) => {
+    const isBlocked =
+      entry.manualBlocked || entry.atmExpiredCount >= thresholds.atmExpiredThreshold || entry.pickupFailedCount >= thresholds.pickupFailedThreshold;
+    if (isBlocked) blocked.add(entry.identityValue);
+  });
+  return blocked;
+}
+
+function mapMember(row: Record<string, unknown>, blockedIdentities: Set<string>) {
+  const email = String(row.email || "");
+  const phone = String(row.phone || "");
+  const isBlacklisted =
+    (email && blockedIdentities.has(normalizeAccountForBlacklist(email))) ||
+    (phone && blockedIdentities.has(normalizePhoneForBlacklist(phone)));
   return {
     userId: String(row.user_id || ""),
     createdAt: String(row.created_at || ""),
-    email: String(row.email || ""),
+    email,
     emailVerified: Boolean(row.email_verified),
     displayName: String(row.display_name || ""),
     phoneMasked: maskPhone(row.phone),
@@ -81,6 +107,7 @@ function mapMember(row: Record<string, unknown>) {
     lineLinkedAt: row.line_linked_at ? String(row.line_linked_at) : "",
     orderCount: Number(row.order_count || 0),
     lastOrderAt: row.last_order_at ? String(row.last_order_at) : "",
+    isBlacklisted: Boolean(isBlacklisted),
   };
 }
 
@@ -101,20 +128,23 @@ export async function GET(request: NextRequest) {
 
   try {
     const supabase = createSupabaseServiceClient();
-    const { data, error } = await supabase.rpc("backend_list_members", {
-      p_q: q,
-      p_line_status: lineStatus,
-      p_status: status,
-      p_page: page,
-      p_page_size: pageSize,
-    });
+    const [{ data, error }, blockedIdentities] = await Promise.all([
+      supabase.rpc("backend_list_members", {
+        p_q: q,
+        p_line_status: lineStatus,
+        p_status: status,
+        p_page: page,
+        p_page_size: pageSize,
+      }),
+      fetchBlockedIdentitySet(),
+    ]);
     if (error) throw error;
 
     const rows = Array.isArray(data) ? data : [];
     const total = Number(rows[0]?.total_count || 0);
     return NextResponse.json({
       ok: true,
-      members: rows.map((row) => mapMember(row as Record<string, unknown>)),
+      members: rows.map((row) => mapMember(row as Record<string, unknown>, blockedIdentities)),
       pagination: {
         page,
         page_size: pageSize,

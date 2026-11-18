@@ -4,6 +4,7 @@ import { sendMemberLineOrderNotification } from "@/lib/line/member-notifications
 import { sendAdminOrderCreatedPush } from "@/lib/push/order-notifications";
 import { isMemberDisabled } from "@/lib/member/status";
 import { appendSupabaseCookies, createSupabaseRouteClient } from "@/lib/supabase/route";
+import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { isStorefrontCustomerBlacklisted } from "@/lib/blacklist";
 import { isSiteFeatureEnabled } from "@/lib/site-feature-flags";
 import {
@@ -294,11 +295,28 @@ export async function POST(request: NextRequest) {
   const validationError = validatePayload(payload);
   if (validationError) return jsonError(validationError);
 
-  // 黑名單：帳號（登入會員 email）或手機（結帳表單填的客人手機）任一符合
-  // 門檻就擋，不建立訂單、不扣庫存。門檻讀後台設定，不寫死。
+  // 黑名單：帳號（登入會員 email）、結帳表單填的客人手機、會員資料裡存的
+  // 手機（member_profiles.phone，可能跟結帳表單臨時填的不同支）三者任一
+  // 符合門檻就擋，不建立訂單、不扣庫存。門檻讀後台設定，不寫死。查
+  // member_profiles 失敗不擋單（跟 isStorefrontCustomerBlacklisted 本身
+  // 查詢失敗時 fail open 的行為一致），只記錯誤、不印手機。
+  let memberProfilePhone: string | null = null;
+  try {
+    const service = createSupabaseServiceClient();
+    const { data: profile } = await service
+      .from("member_profiles")
+      .select("phone")
+      .eq("user_id", userData.user.id)
+      .maybeSingle();
+    memberProfilePhone = profile?.phone || null;
+  } catch (error) {
+    console.error("結帳黑名單檢查：讀取會員資料手機失敗", error instanceof Error ? error.message : "unknown");
+  }
+
   const blacklisted = await isStorefrontCustomerBlacklisted({
     account: userData.user.email,
     phone: payload.customer.phone,
+    extraPhones: [memberProfilePhone],
   });
   if (blacklisted) {
     return appendSupabaseCookies(

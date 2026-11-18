@@ -3,6 +3,7 @@ import { authJsonError, createSupabaseRouteClient } from "@/lib/supabase/route";
 import { normalizeProfileInput, validateProfileInput } from "@/lib/member/validation";
 import { isMemberDisabled } from "@/lib/member/status";
 import { findMemberIdByPhone, PHONE_ALREADY_USED_MESSAGE } from "@/lib/member/phone-uniqueness";
+import { BLACKLIST_BLOCKED_MESSAGE_PHONE, isStorefrontCustomerBlacklisted } from "@/lib/blacklist";
 
 export const dynamic = "force-dynamic";
 
@@ -67,6 +68,15 @@ export async function PUT(request: NextRequest) {
       const ownerId = await findMemberIdByPhone(input.phone);
       if (ownerId && ownerId !== user.id) {
         return authJsonError(PHONE_ALREADY_USED_MESSAGE, 409);
+      }
+      // 黑名單手機號碼擋存檔——但只擋「新填入」的手機（這支手機目前還不
+      // 是自己名下已存的那支），已經存在自己帳號底下的手機（先前存檔時
+      // 還沒被拉黑，之後才被後台加入黑名單）不會因為重新存檔其他欄位
+      // （例如改姓名）就被卡住，跟 D.5「既有會員被拉黑只擋下單、不新增
+      // 擋其他操作」的原則一致。
+      if (!ownerId) {
+        const blacklisted = await isStorefrontCustomerBlacklisted({ phone: input.phone });
+        if (blacklisted) return authJsonError(BLACKLIST_BLOCKED_MESSAGE_PHONE, 403);
       }
     } catch {
       return authJsonError("會員資料儲存失敗，請稍後再試。", 500);
