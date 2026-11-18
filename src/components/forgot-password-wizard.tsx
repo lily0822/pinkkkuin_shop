@@ -144,8 +144,7 @@ export function ForgotPasswordWizard() {
                 className="mt-2 h-14 w-full rounded-2xl border-2 border-penguin-peach bg-white text-center text-2xl font-black tracking-[0.4em] outline-none transition focus:border-penguin-pink"
               />
             </label>
-            <div className="flex items-center justify-between gap-2 text-xs font-bold text-gray-500">
-              <span>沒收到？請先看垃圾郵件匣，或確認 Email 有沒有打錯。</span>
+            <div className="flex justify-end text-xs font-bold text-gray-500">
               <button
                 type="button"
                 onClick={sendCode}

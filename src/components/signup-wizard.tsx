@@ -257,7 +257,6 @@ export function SignupWizard() {
                   />
                 </label>
                 <p className="mt-2 text-xs font-bold text-gray-500">已寄到 {email}，10 分鐘內有效。</p>
-                <p className="mt-1.5 text-xs font-bold text-gray-400">沒收到？請先看垃圾郵件匣，或確認 Email 有沒有打錯。</p>
               </div>
             ) : null}
 

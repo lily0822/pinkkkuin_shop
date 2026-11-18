@@ -124,6 +124,9 @@
 ### 「重新發送」改成倒數按鈕（共用元件）
 新增 `src/components/use-resend-cooldown.ts`（`useResendCooldown(key)`），註冊精靈 Step1、忘記密碼 Step1/Step2 都共用這一支，不是各自寫一套計時器。按鈕本身直接顯示「重新發送（59）」倒數、倒數中停用，不再有獨立的「重新寄送（N 秒後可用）」那一行。倒數結束時間存 `sessionStorage`（key 帶正規化後的 email），重新整理頁面後接續（不會重置成完整 60 秒也不會變回「獲取認證碼」），讀寫都包 try/catch。正常流程不會再跳出「請求太頻繁，請稍後再試。」的紅字——遇到 429（不管是自己的 RPC 限流還是 Supabase 自己的限流）一律直接讓按鈕進入倒數，秒數優先用後端回傳的 `retryAfterSeconds`，沒有就預設 60 秒。已用 Playwright 驗證：送出後按鈕顯示「重新發送（60）」並隨時間遞減、重新整理＋重新輸入同一個 email 後倒數正確從剩餘秒數接續（不是重置）；模擬 429（含自訂 `retryAfterSeconds:45`）確認不顯示紅字、按鈕直接顯示「重新發送（45）」。
 
+### 驗證碼畫面拿掉「沒收到？請先看垃圾郵件匣」灰字（已完成，已部署 Staging）
+`signup-wizard.tsx` 步驟 1 與 `forgot-password-wizard.tsx` 步驟 2（輸入驗證碼那一步）都拿掉「沒收到？請先看垃圾郵件匣，或確認 Email 有沒有打錯。」這行灰字，其他文字（已寄出訊息／「重新發送（N）」倒數按鈕／密碼規則提示）都保留。`forgot-password-wizard.tsx` 原本這行文字跟「重新發送」按鈕同一個 `flex justify-between` 列，拿掉文字後把容器改成 `flex justify-end`（只剩按鈕，靠右對齊），不是單純刪字留空行。用 Playwright 攔截 `send-code` API 回應（不需要真的收信）把兩個頁面都導到「已寄出驗證碼」畫面截圖確認：灰字真的不見、沒有留下空白間距，按鈕位置正常靠右。
+
 ### 使用者需要自己在 Supabase Staging 後台做（我無法代做）
 1. Authentication → SMTP：換成自訂 SMTP（Resend）——內建信箱配額太小，這輪測試忘記密碼寄信時已確認直接收到 `Error sending recovery email`（500），跟註冊 OTP 當初遇到的限制一樣。
 2. Authentication → Email Templates：「Confirm signup」「Magic Link」「Reset Password」都要加 `{{ .Token }}`，否則驗證碼不會出現在信裡（忘記密碼用的是 Reset Password 範本，使用者已自行確認改成只用 `{{ .Token }}`）。
