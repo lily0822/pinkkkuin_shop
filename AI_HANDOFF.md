@@ -258,7 +258,43 @@ Production Security Advisor 曾抓到 35 個 `SECURITY DEFINER` 函式可被 `an
 
 ---
 
-## 十、Verification 現況摘要
+## 十、黑名單強化（會員管理整合＋加入時間/備註＋自動帶入＋註冊與下單雙擋，只動 Staging）
+
+範圍：後台（黑名單管理頁、會員管理頁，手機＋桌機）、黑名單判斷的後端邏輯、註冊/補資料/結帳/Google 新帳號的黑名單檢查、一支 SQL。**Production 完全沒碰，環境變數沒碰。**
+
+### SQL：`supabase/manual-fixes/202611190001_blacklist_blocked_at_reason.sql`
+`storefront_blacklist_entries` 新增兩欄：`blocked_at`（手動加入黑名單的時間）、`reason`（備註原因，限 100 字）。只加欄位，沒有新函式，不適用 AGENTS.md 第 12 條。**Staging 待你套用／Production 未套**。套用前的容錯：`src/lib/blacklist.ts` 有一個 60 秒短效快取探測這兩欄在不在——讀取（黑名單列表）會自動退回舊版查詢（不含這兩欄，不會壞掉）；但**寫入（手動加入黑名單）在套用前會直接擋下**，顯示「黑名單「加入時間／備註」功能尚未啟用，請先在 Supabase 套用...後再試一次」，不會寫入失敗卻沒有任何說明（這是這輪刻意的設計，跟之前 `pair_key` 那支「套用前還能照常用」的容錯策略不同，這裡選擇明確擋下+提示）。
+
+### 黑名單管理頁（手機＋桌機，桌機版這次只有這一頁跟會員管理頁有變化）
+- 列表新增「加入時間」「備註」兩欄：手動加入的列顯示 `blocked_at`；系統自動累計到門檻的列顯示「系統自動：ATM逾期」/「系統自動：包裹未取」＋`updated_at` 當加入時間；都沒有則留空（手機卡片版空值該行自動省略，不留空白）。
+- 手動加入表單新增「備註原因」欄位；輸入姓名／手機／Email 任一欄失焦，或按「帶入」按鈕，會呼叫新路由 `POST /api/backend/blacklist/lookup` 自動查會員資料帶出其他欄位（Email 優先、其次手機、其次姓名；姓名查到多筆最多列 10 筆讓你選；查不到會員，按「加入黑名單」時會先跳確認「查無此會員，仍要加入嗎？」，確認後仍可把自行輸入的手機／Email 加入，給還沒註冊的人用）。
+- 搜尋改版：原本單一關鍵字即時搜尋，改成姓名／手機／Email 三個獨立欄位，按「搜尋」才篩選（不是即時），填了幾格比對幾格、全部符合才顯示，手機比對前雙方都先正規化（去空白/連字號/括號，+886 轉 0 開頭）。
+- 查詢 API（`/api/backend/blacklist/lookup`）沿用既有後台登入驗證＋限流；Email 查詢用既有 `findMemberAccountByEmail()`（不信任 `admin.listUsers()` 回傳列表裡的 `identities` 欄位，這個已知限制見下面「既有能力」小節）；回傳只含姓名/手機/Email/userId，日誌不印這些欄位。
+
+### 會員管理頁（手機＋桌機）
+- 操作欄新增「黑名單」按鈕：點擊跳確認視窗，姓名/Email 直接用列表已載入的資料（這兩個欄位本來就沒遮罩），**手機另外呼叫既有的 `GET /api/backend/members/{id}?reveal=1` 端點取得真正號碼**——這個端點本來就是既有、會寫入稽核紀錄（`member_pii_reveal`）的「看真實個資」機制，這裡選擇沿用它而不是讓列表 API 直接外洩真正手機，是刻意維持既有的個資遮罩/稽核邊界（跟原始任務指示字面上「直接用列表資料不用再查」不完全一樣，這是考量既有隱私設計後的調整，列表 API 完全沒有多送出任何一筆真正手機）。按「加入黑名單」才真的送出，備註原因選填。
+- 已在黑名單的會員（Email 或手機任一筆 `manual_blocked` 或計次達門檻）：顯示「黑名單」標籤，按鈕改「解除」。
+- 「是否在黑名單」這個判斷**在 `GET /api/backend/members` 同一次請求裡伺服器端算完**（`src/app/api/backend/members/route.ts` 內用真正的 email/手機比對黑名單清單，只回傳一個 `isBlacklisted` boolean，不會多送出任何個資），不是前端另外一人一次打 API，也不是前端拿遮罩過的手機去比對（遮罩過的手機本來就比對不出來）。
+
+### 註冊／結帳黑名單雙擋（Email 或手機任一命中就擋）
+共用 `src/lib/blacklist.ts::isStorefrontCustomerBlacklisted()`；文案：「此 Email（或手機號碼）已被限制，無法註冊。如有疑問請聯絡客服。」依命中的是 Email 還是手機顯示對應字樣，結帳文案維持原樣沒改。
+- 結帳（`/api/orders`）：原本就擋登入 Email／結帳表單手機，這輪多加一個來源——`member_profiles` 存的手機（可能跟結帳表單臨時填的不同支），三者任一命中就擋；`isStorefrontCustomerBlacklisted()` 新增 `extraPhones` 參數供多個候選手機一起查。
+- 註冊第 1 步（`/api/auth/signup/send-code`）：寄驗證碼前先查 Email，命中就擋、不寄信（省一次寄信額度）。
+- 註冊第 3 步／補資料頁／會員資料編輯（共用 `PUT /api/member/profile`）：存檔前查手機，命中就擋、不存檔。**例外**：如果這支手機本來就已經是自己名下存的那支（先前存檔時還沒被拉黑，之後才被後台加入黑名單），重新存檔其他欄位（例如只改姓名）不會被卡住——不新增「既有會員被拉黑後連自己資料都不能編輯」這種額外限制，跟下面「既有會員被拉黑只擋下單」的原則一致。
+- Google 開新帳號（`/auth/callback`）：若新帳號的 email 命中黑名單，比照既有「email-exists」分支刪掉剛建立的帳號、登出，導回 `/login?oauth=blacklisted` 顯示黑名單文案。**LINE 開新帳號沒有真實 email**（用合成的 `@line.placeholder.invalid`），不會在這裡被攔到，會在補資料頁填手機時由上面的 `PUT /api/member/profile` 擋下。
+- 既有會員被拉黑：仍可登入、看自己的訂單與會員資料，只擋下單——沒有新增擋登入的邏輯。
+- 查詢失敗一律放行（fail open，`isStorefrontCustomerBlacklisted()` 本身既有行為），只記錯誤、不印手機或 Email。
+
+### 已知、沿用既有程式碼的行為（不是這輪新增的問題）
+`/auth/callback` 刪除剛建立的黑名單新帳號這段，沿用既有 `email-exists`/`signup-disabled` 兩個分支完全相同的 `service.auth.admin.deleteUser(user.id, true)` 寫法——這個呼叫的第二個參數 `true` 實際上是 `shouldSoftDelete`（軟刪除／匿名化），不是「確認刪除」，所以這三個分支其實都不是真的刪除使用者列，只是把 email 打亂成亂碼、保留那一列（這個踩坑細節在本文件「四、會員系統」小節已經記過一次，是 Supabase Admin API 的既有陷阱，不是這次新發現；這輪刻意沿用既有寫法維持三個分支行為一致，沒有另外去修，如果要修正為真正硬刪除需要使用者決定要不要一次把三個分支都改）。
+
+### 驗證
+`npm run build`／`npx tsc --noEmit`／`npx eslint`（全部涉及檔案）全部乾淨；後台 inline `<script>` 4 區塊 `node --check` 通過、`<div>` 標籤開合數一致。用臨時安裝的 playwright-core（裝卸都 `--no-save`，`md5sum` 比對 `package.json`/`package-lock.json` 前後一致）搭配 `page.route()` 攔截 API 回應（未套用 SQL 前無法用真實後端測試這些新端點）截圖驗證：黑名單管理頁新欄位/自動帶入單筆與多筆/三欄搜尋/清除；會員管理頁三種狀態（有手機+Email、只有 Email、已拉黑）的按鈕與標籤、加入黑名單確認視窗（手機正確顯示 reveal 後的真實號碼，不是遮罩過的）。截圖過程中抓到並修掉 2 個真實排版 bug：手機版搜尋列「搜尋」按鈕一度被錯誤規則撐成滿版（改成只有「清除」滿版，符合「姓名｜手機／Email｜搜尋」兩列排版）；桌機版「備註」欄一度逐字換行（補上 `nowrap`）。
+**還沒做**：實際對 Staging 資料庫測試（SQL 尚未套用，前述驗證全部是 mock API 回應跑介面邏輯，不是對著真實資料庫跑過一次完整流程）；手機實機截圖。
+
+---
+
+## 十一、Verification 現況摘要
 
 - `npm run build` / `npx tsc --noEmit` / `npx eslint`：本文件涵蓋的所有功能在各自完成當輪都確認過乾淨（新路由出現在 build 的路由清單裡、後台 inline `<script>` 都用 `node --check`/`new Function()` 驗證過語法）。
 - 本環境沒有瀏覽器自動化工具/screenshot 工具；凡標註「視覺未驗證」的項目，都是靠讀程式碼/CSS/比對編譯後 class 字串驗證邏輯正確，沒有人眼看過實際渲染畫面——這是貫穿全部功能的**既有環境限制**，不是個別功能的疏漏。少數輪次臨時安裝過 `playwright-core`（驅動系統已裝的 Chrome）或 `jsdom`，用完都立刻解除安裝並確認 `package.json`/`package-lock.json` 沒被動到。
