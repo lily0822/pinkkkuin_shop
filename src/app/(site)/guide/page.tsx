@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { SectionHeading } from "@/components/section-heading";
 
 const guideSections = [
@@ -8,7 +9,7 @@ const guideSections = [
   ["取消訂單規則", "預購商品下單成立後，不接受任意取消。"],
   ["瑕疵與退換貨", "日本商品可能存在初始小刮痕、包裝壓痕、外盒運送痕跡等情況，完美主義者請斟酌下單。"],
   ["代購風險", "預購或連線商品可能遇到官方缺貨、延期出貨、限購、砍單等情況，若無法成功購入，會協助退款或改單。"],
-];
+] as const;
 
 export default function GuidePage() {
   return (
@@ -18,7 +19,17 @@ export default function GuidePage() {
         {guideSections.map(([title, content]) => (
           <section key={title} className="rounded-[8px] border border-border bg-white p-5">
             <h2 className="font-black">{title}</h2>
-            <p className="mt-2 text-sm leading-7 text-muted">{content}</p>
+            <p className="mt-2 text-sm leading-7 text-muted">
+              {content}
+              {title === "瑕疵與退換貨" ? (
+                <>
+                  {" "}
+                  <Link href="/returns" className="font-bold text-penguin-pink-dark underline">
+                    完整規則請見退換貨說明
+                  </Link>
+                </>
+              ) : null}
+            </p>
           </section>
         ))}
       </div>

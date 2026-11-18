@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Camera, MessageCircle } from "lucide-react";
 import { getAppearanceSettings } from "@/lib/appearance-settings";
 import { contactLinks } from "@/lib/site";
+import { POLICY_CONTACT } from "@/lib/policy-contact";
 
 export async function SiteFooter() {
   const { siteInfo } = await getAppearanceSettings();
@@ -33,6 +34,18 @@ export async function SiteFooter() {
             LINE
           </Link>
         </div>
+        <div className="flex justify-center gap-4 text-xs font-bold text-penguin-gray">
+          <Link href="/returns" className="underline">
+            退換貨說明
+          </Link>
+          <Link href="/privacy" className="underline">
+            隱私權政策
+          </Link>
+        </div>
+        <p className="text-xs font-bold text-penguin-gray">
+          {POLICY_CONTACT.businessName}　統編 {POLICY_CONTACT.businessTaxId}
+        </p>
+        <p className="text-xs font-bold text-penguin-gray">{POLICY_CONTACT.supportEmail}</p>
       </div>
     </footer>
   );

@@ -682,7 +682,12 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
                 <div className="space-y-2 rounded-2xl border border-penguin-peach bg-penguin-cream/70 p-4 text-sm font-bold leading-6 text-gray-600">
                   <p>付款完成後，我們會盡快安排出貨。</p>
                   <p>商品如有瑕疵或寄錯，由本店負責處理。</p>
-                  <p>依法享有七天鑑賞期，退貨運費由買家負擔。</p>
+                  <p>
+                    依法享有七天鑑賞期，退貨運費由買家負擔。
+                    <Link href="/returns" target="_blank" className="font-bold text-penguin-pink-dark underline">
+                      詳見退換貨說明
+                    </Link>
+                  </p>
                   <p>超商取貨逾期未取，包裹退回後會全額退款，約 2～3 週入帳。</p>
                   <p>ATM 轉帳逾期未付款，訂單會自動取消。</p>
                   <p>逾期未付款或逾期未取貨，各累計 3 次者，本店得停止其購物。</p>
@@ -765,6 +770,16 @@ export function CheckoutClient({ shippingSettings }: { shippingSettings: Shippin
             >
               返回購物車
             </Link>
+            <p className="mt-3 text-center text-xs font-bold text-gray-400">
+              送出訂單即表示同意
+              <Link href="/returns" target="_blank" className="font-bold text-penguin-pink-dark underline">
+                退換貨說明
+              </Link>
+              與
+              <Link href="/privacy" target="_blank" className="font-bold text-penguin-pink-dark underline">
+                隱私權政策
+              </Link>
+            </p>
             {errors.cart ? <FieldError message={errors.cart} /> : null}
             {submitError ? (
               <p className="mt-3 rounded-2xl bg-red-50 px-3 py-2 text-xs font-black leading-5 text-red-600">{submitError}</p>
