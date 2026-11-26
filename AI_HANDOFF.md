@@ -1,5 +1,51 @@
 # AI Handoff — Pinkkkuin Staging
 
+## This worktree (`pinkkkuin_shop-release-policy-pages`)：ECPay 最小上線版本現況
+
+此 worktree 跑在 `release/policy-pages`（657e338，基於 9b355b8），是目前 Production 實際在跑的最小版本
+（已有綠界信用卡程式，Production 的 `ECPAY_*` 環境變數已填好，一部署就會生效）。這份是「只整理、不部署」
+任務的現況，取代（不是附加在）任何更早版本的描述。
+
+- **新分支 `release/card-only`**（最新 commit `3cb7160`，父節點就是 657e338）：把 official-next 上
+  commit `a5e3c52`（結帳只保留信用卡、移除 ATM）用 `git cherry-pick a5e3c52` 套到這個最小版本上——
+  **完全沒有衝突**，乾淨套用。`git diff 657e338..release/card-only --stat` 只有 7 個檔案，跟 `a5e3c52`
+  原始 commit 的 stat 逐行一致：`faq/page.tsx`、`guide/page.tsx`、`returns/page.tsx`、
+  `api/orders/route.ts`、`checkout-client.tsx`、`email/templates/order-created.ts`、
+  `line/member-notifications.ts`。沒有帶進 official-next 其他 19 個 commit 的任何功能（註冊精靈/後台
+  新版面/其他新頁面都沒有混進來）。
+- **`npm run build` PASS**（worktree 原本沒有 `node_modules`，已 `npm install`；原本也沒有 `.env.local`，
+  已從主倉庫複製一份確認是 `APP_ENV=staging`/`SUPABASE_ENV=staging` 的 Staging 設定，只用於本機驗證，
+  gitignored 不會進版控）。
+- **本機實測（對真正的 Staging Supabase，不是 mock）**：
+  - 用 Supabase Admin API 建一個臨時測試會員（登入後走 `/api/auth/login` 拿到真實 session cookie，
+    不是自己硬兜 cookie 格式）：`POST /api/orders` 帶 `payment.method:"atm"` 正確回
+    `{"ok":false,"error":"請選擇付款方式。"}`；帶 `"credit_card"` 則正確通過這個驗證、往下走。
+  - 用真實 Staging 商品（花小兔，有庫存）＋自己依照 `checkout-convenience-store.ts` 同一套 HMAC
+    簽章邏輯簽出一張 7-11 選店 cookie（因為本機沒有串綠界電子地圖，無法真的點地圖選店），成功建立一筆
+    真實現貨訂單，再呼叫 `/api/payments/ecpay/start`（跟 `checkout-client.tsx` 信用卡導頁用的同一個
+    端點），確認回應的自動送出表單是 `action="https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5"`
+    （綠界測試/測試商階段），`ChoosePayment` 固定是 `"Credit"`——證明「現貨結帳信用卡建單後會導去綠界
+    信用卡付款頁」這條端到端路徑是真的通的，不只是程式碼看起來對。
+  - **沒有用真的瀏覽器驗證**「結帳頁畫面上只看到信用卡選項且已經預設選取」這件純前端渲染/互動效果——
+    這個環境沒有 Playwright（嘗試 `npm install -D playwright` 被 auto-mode 權限分類器擋下，判定為
+    risky action，沒有強行繞過），只能靠讀程式碼＋`npm run build` 沒有型別/編譯錯誤來佐證：
+    `checkout-client.tsx` 的付款方式選項陣列已經只剩信用卡一個選項，且新增了
+    `useEffect(() => { if (isStockCart) setForm(...paymentMethod:"credit_card"...) }, [isStockCart])`
+    會在現貨購物車時自動預設選好。**如果使用者想要更保險，建議之後找有瀏覽器工具的環境或請使用者自己
+    手動點一次結帳頁確認。**
+  - 測試資料已清理：測試訂單用系統自己的 `cancel_unpaid_order_by_customer` RPC 取消（這個 Supabase
+    專案的 migration 把 `orders` 表的 `insert/update/delete` 都從 `service_role` 收回了，只留
+    `select`——所以連用 service role key 都沒辦法直接硬刪，取消成 `status:'cancelled'` 是這個系統
+    唯一、設計上允許的清理方式，不是沒清乾淨），庫存已復原回原值，臨時測試會員帳號已刪除。
+- **匯出**：`C:\Users\lily.deng\Desktop\pinkkkuin_shop-card-only-export-20261126\`——
+  `git archive HEAD`（主程式，`release/card-only` 的 HEAD）＋ `.backend-product-publish` 子模組另外用
+  `git -C .backend-product-publish archive 3097fa72f64c6882d768218e00c74e38e120131a` 匯出（跟上次
+  `release/policy-pages` 匯出用的同一個子模組 commit，**沒有**帶入黑名單 ATM 門檻隱藏那個新版後台）＋
+  複製主倉庫的 `.vercel/project.json`（純 projectId/orgId，不含任何密鑰）。匯出前掃過沒有任何
+  `.env*`／`backend-env.local.js`／金鑰字串混進去。
+- **沒有做**：沒有 push、沒有 `vercel deploy`、沒有 promote、沒有動 Production Supabase／Apps
+  Script／Vercel 環境變數，沒有刪任何 ATM 後端程式或 SQL。
+
 ## Current baseline
 
 - **後台統一新外觀（多輪重做，目前完成第 1＋2＋3＋4＋5＋6＋7＋8＋9＋10 輪，已部署 Staging，待使用者驗收）**：使用者提供兩份模板
