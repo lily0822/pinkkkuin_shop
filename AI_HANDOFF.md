@@ -237,7 +237,7 @@
 
 ### 下單規則（現貨訂單）
 - 宅配永久關閉；現貨購物車只能選 7-11 超商取貨；面交只給預購用；現貨跟預購不能同一次結帳混買。
-- **付款方式只剩信用卡（2026-11-26 拿掉 ATM 轉帳，commit `a5e3c52`，只動 Staging）**：`checkout-client.tsx` 付款方式只顯示信用卡且預設選好；`api/orders/route.ts` 伺服器端驗證只接受 `payment.method==="credit_card"`，送 `atm` 一律回「請選擇付款方式。」（已用真實測試帳號+真實商品走過結帳頁＋直接呼叫 API 雙重驗證過）。原因：ATM 待付款期間要保留庫存、逾期沒有通知、退款要人工轉帳，維護成本高。**LINE Pay 還沒做，這次沒有碰，之後要做是另一輪工作。**
+- **付款方式只剩信用卡（2026-11-26 拿掉 ATM 轉帳，commit `a5e3c52`）**：`checkout-client.tsx` 付款方式只顯示信用卡且預設選好；`api/orders/route.ts` 伺服器端驗證只接受 `payment.method==="credit_card"`，送 `atm` 一律回「請選擇付款方式。」（已用真實測試帳號+真實商品走過結帳頁＋直接呼叫 API 雙重驗證過，測試帳號測完已刪除）。原因：ATM 待付款期間要保留庫存、逾期沒有通知、退款要人工轉帳，維護成本高。**LINE Pay 還沒做，這次沒有碰，之後要做是另一輪工作。**只動 Staging 範圍的程式碼跟文字，**但這次只到本機 commit，使用者要求先不部署/不 push，等她自己再看一輪**，部署狀態請重新核對（見文件最上面「部署狀態查法」）。
 - 運費：後台「運營管理 > 運費設定」，伺服器端重新計算，不信任前端金額。
 - 7-11 選店：綠界電子地圖 API，選店結果存在簽章 httpOnly cookie（不是伺服器端表），下單時只採用 cookie 裡的門市資料。⚠️ 電子地圖回傳沒有官方簽章可驗證來源，只能靠一次性 nonce 比對。**目前門市選擇功能本身還沒啟用**（下一階段串接物流前不會建立正式超商取貨訂單），這也是這次 ATM 移除驗證時無法走到「真的導去綠界付款頁」那一步、只能驗證到伺服器驗證層的原因，不是這次改動造成的新問題。
 - 收件人姓名/手機依綠界 C2C 規則驗證（中文姓名需 2~5 個字，不能中英文混用）；購物須知必勾選（伺服器端也擋）。
@@ -253,7 +253,7 @@
 
 **ATM 相關程式碼/資料全部刻意保留不刪**（`src/lib/ecpay/payment.ts`、`src/lib/email/atm-payment-info.ts`、`src/app/api/payments/ecpay/payment-info/route.ts`、`supabase/manual-fixes/` 內所有 SQL、`order-success`/`member-order-list` 裡的 ATM 顯示分支）：這些都只在既有 `payment_method==='atm'` 的歷史訂單（Staging 還有 ATM 測試訂單）才會被用到，新訂單已經無法再產生 `atm` 的付款方式，所以不會有新訂單走到這些程式碼；刪掉的話既有訂單的訂單頁/通知信會壞掉。訂單確認信（`order-created.ts`）跟會員 LINE 通知（`member-notifications.ts`）的付款方式標籤函式原本沒有對應 `credit_card`/`atm`，這次一併補上（原本新訂單的信用卡付款方式會在信件/LINE通知裡顯示成英文原始值 `credit_card`，不是 ATM 相關但發現了就順手修了）。
 
-**黑名單跟 ATM 移除的關係**：「刷卡不付款」維持現況不計入黑名單（`cancel_reason='payment_abandoned'`，不累計——看不出是惡意還是銀行擋刷，信用卡沒付款不出貨也沒損失）。ATM 已移除後「ATM 逾期未付款」計數不會再增加，但 SQL／既有計數資料都沒有清理或改動。後台黑名單頁「ATM 逾期未付（次）」門檻欄位（`.backend-product-publish/lily-backend.html` 第 3754-3769 行「門檻次數」卡片＋第 3818 行列表欄位；對應 `src/lib/blacklist.ts`／`src/app/api/backend/blacklist/route.ts`／`src/app/api/backend/members/route.ts`）**還在，先沒有隱藏或移除**，等使用者決定。
+**黑名單跟 ATM 移除的關係**：「刷卡不付款」維持現況不計入黑名單（`cancel_reason='payment_abandoned'`，不累計——看不出是惡意還是銀行擋刷，信用卡沒付款不出貨也沒損失）。ATM 已移除後「ATM 逾期未付款」計數不會再增加，但 SQL／既有計數資料都沒有清理或改動。**後台黑名單頁「ATM 逾期」相關欄位已依使用者決定隱藏（2026-11-26，子模組本機 commit `36f0b1d`）**：門檻次數卡片的「ATM 逾期未付（次）」輸入框、列表的「ATM 逾期次數」欄位都用 CSS/行內 `display:none` 隱藏（`.backend-product-publish/lily-backend.html`，門檻輸入框在「門檻次數」卡片內、表格欄位隱藏用全站共用的 `.blacklist-table th:nth-child(4), .blacklist-table td:nth-child(4) { display:none !important; }`，手機卡片版同步補了 `td:nth-child(5)` 的 `grid-column:1/-1` 避免留空白）；只是隱藏，**資料庫欄位／計數邏輯／`src/lib/blacklist.ts`／`src/app/api/backend/blacklist/route.ts`／`src/app/api/backend/members/route.ts` 完全沒動**，之後要恢復顯示只要刪掉那幾條新增的 CSS/行內 style。已用 Playwright 驗證：隱藏後「包裹未取（次）」門檻可以正常單獨修改並儲存（送出的 payload 仍會帶著 ATM 門檻原值一起送，不會連動壞掉），桌機 1280／手機 390 都沒有版面跑位。黑名單列表每筆資料「備註」欄若是系統自動列入的 ATM 逾期項目，仍會顯示「系統自動：ATM逾期」字樣（這個沒有一併隱藏，不在使用者這次的要求範圍內，如果也要藏要再確認一次）。
 
 **對外文字同步更新**：`/returns`、`/faq`、`/guide` 三頁拿掉「匯款」「ATM」「賣貨便」字樣（`/faq`「可以匯款嗎？」整題直接拿掉，「付款方式」「LINE Pay」兩題改寫；`/guide`「付款方式」「出貨方式」兩段重寫）；結帳頁購物須知「逾期未付款或逾期未取貨各累計3次」改成「逾期未取貨累計3次」（ATM 移除後不會再有逾期未付款的情況）。
 
