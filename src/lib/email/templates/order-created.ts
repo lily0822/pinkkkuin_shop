@@ -9,6 +9,8 @@ function orderTypeLabel(value: string): string {
 }
 
 function paymentMethodLabel(value: string): string {
+  if (value === "credit_card") return "信用卡";
+  if (value === "atm") return "ATM 轉帳";
   if (value === "bank_transfer" || value === "pending" || !value) return "銀行轉帳";
   return value;
 }

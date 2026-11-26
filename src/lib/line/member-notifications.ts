@@ -50,6 +50,8 @@ function orderTypeLabel(value: string) {
 }
 
 function paymentMethodLabel(value: string) {
+  if (value === "credit_card") return "信用卡";
+  if (value === "atm") return "ATM 轉帳";
   if (value === "bank_transfer" || value === "pending" || !value) return "銀行轉帳";
   if (value === "meetup") return "面交付款";
   if (value === "line_pay") return "LINE Pay";

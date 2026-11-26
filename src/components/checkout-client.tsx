@@ -160,6 +160,11 @@ export function CheckoutClient({
   // 預購購物車維持階段1補修後的行為（只有面交），完全不動。
   const isStockCart = selectedHasStock && !hasMixedCart;
 
+  // 現貨目前只有信用卡一種付款方式，直接預設選好。
+  useEffect(() => {
+    if (isStockCart) setForm((prev) => (prev.paymentMethod === "credit_card" ? prev : { ...prev, paymentMethod: "credit_card" }));
+  }, [isStockCart]);
+
   // 7-11 選店結果：只存在伺服器端簽章 cookie 裡，這裡的 store 只是「畫面
   // 要顯示什麼」的鏡像，不是權威資料——送單時伺服器會自己重新讀 cookie，
   // 不採用這裡的值。cartHash 用來偵測「購物車換過了」，見 checkout.ts 的
@@ -347,7 +352,7 @@ export function CheckoutClient({
       const phoneError = validateEcpayReceiverPhone(form.recipientPhone);
       if (phoneError) nextErrors.recipientPhone = phoneError;
       if (!store) nextErrors.store = "請先選擇 7-11 門市";
-      if (form.paymentMethod !== "credit_card" && form.paymentMethod !== "atm") nextErrors.paymentMethod = "請選擇付款方式";
+      if (form.paymentMethod !== "credit_card") nextErrors.paymentMethod = "請選擇付款方式";
       if (!form.shoppingNoticeAgreed) nextErrors.shoppingNotice = "請先閱讀並勾選同意購物須知";
     } else {
       if (!form.recipientName.trim()) nextErrors.recipientName = "請填寫收件人姓名";
@@ -413,12 +418,12 @@ export function CheckoutClient({
 
       clearSelectedItems();
 
-      // 信用卡／ATM：建單後直接導去綠界付款頁（卡號只會輸入在綠界的頁面，
-      // 本站完全不接觸）。導走後的狀態、ATM 帳號與重新付款都在訂單成功頁。
+      // 信用卡：建單後直接導去綠界付款頁（卡號只會輸入在綠界的頁面，
+      // 本站完全不接觸）。導走後的狀態與重新付款都在訂單成功頁。
       const firstOrderNo = createdOrders[0]?.orderNo || "";
       if (
         isStockCart &&
-        (form.paymentMethod === "credit_card" || form.paymentMethod === "atm") &&
+        form.paymentMethod === "credit_card" &&
         firstOrderNo &&
         result.checkoutGroupId
       ) {
@@ -583,7 +588,7 @@ export function CheckoutClient({
             </FormSection>
           ) : (
             <FormSection title="配送方式">
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3">
                 {[
                   { value: "convenience_store", label: "7-11 超商取貨", note: "門市選擇功能尚未啟用" },
                   {
@@ -644,7 +649,6 @@ export function CheckoutClient({
               <div className="grid gap-3 sm:grid-cols-2">
                 {[
                   { value: "credit_card" as PaymentMethod, label: "信用卡", note: "Visa、MasterCard、JCB。不加收刷卡手續費。" },
-                  { value: "atm" as PaymentMethod, label: "ATM 轉帳", note: "送出訂單後取得專屬轉帳帳號。" },
                 ].map((option) => (
                   <button
                     key={option.value}
@@ -666,11 +670,6 @@ export function CheckoutClient({
               {form.paymentMethod === "credit_card" ? (
                 <div className="rounded-2xl border border-penguin-pink/40 bg-penguin-pink-light/60 p-4 text-sm font-bold leading-6 text-penguin-gray">
                   按「前往付款」後會進入綠界科技的付款頁，在那裡輸入卡號。本站不會儲存你的信用卡資料。
-                </div>
-              ) : null}
-              {form.paymentMethod === "atm" ? (
-                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold leading-6 text-amber-700">
-                  請在 2 天內完成轉帳。逾期未付款，訂單會自動取消，商品庫存也會釋出。逾期未付款累計 3 次，將無法再下單。
                 </div>
               ) : null}
             </FormSection>
@@ -710,8 +709,7 @@ export function CheckoutClient({
                     </Link>
                   </p>
                   <p>超商取貨逾期未取，包裹退回後會全額退款，約 2～3 週入帳。</p>
-                  <p>ATM 轉帳逾期未付款，訂單會自動取消。</p>
-                  <p>逾期未付款或逾期未取貨，各累計 3 次者，本店得停止其購物。</p>
+                  <p>逾期未取貨累計 3 次者，本店得停止其購物。</p>
                 </div>
                 <label className="inline-flex cursor-pointer items-start gap-2 text-sm font-black text-penguin-gray">
                   <input
@@ -782,7 +780,7 @@ export function CheckoutClient({
               {submitting
                 ? "建立訂單中..."
                 : isStockCart
-                  ? form.paymentMethod === "atm" ? "送出訂單並取得轉帳帳號" : "前往付款"
+                  ? "前往付款"
                   : "送出訂單"}
             </button>
             <Link
