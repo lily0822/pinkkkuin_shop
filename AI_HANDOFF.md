@@ -237,19 +237,25 @@
 
 ### 下單規則（現貨訂單）
 - 宅配永久關閉；現貨購物車只能選 7-11 超商取貨；面交只給預購用；現貨跟預購不能同一次結帳混買。
+- **付款方式只剩信用卡（2026-11-26 拿掉 ATM 轉帳，commit `a5e3c52`，只動 Staging）**：`checkout-client.tsx` 付款方式只顯示信用卡且預設選好；`api/orders/route.ts` 伺服器端驗證只接受 `payment.method==="credit_card"`，送 `atm` 一律回「請選擇付款方式。」（已用真實測試帳號+真實商品走過結帳頁＋直接呼叫 API 雙重驗證過）。原因：ATM 待付款期間要保留庫存、逾期沒有通知、退款要人工轉帳，維護成本高。**LINE Pay 還沒做，這次沒有碰，之後要做是另一輪工作。**
 - 運費：後台「運營管理 > 運費設定」，伺服器端重新計算，不信任前端金額。
-- 7-11 選店：綠界電子地圖 API，選店結果存在簽章 httpOnly cookie（不是伺服器端表），下單時只採用 cookie 裡的門市資料。⚠️ 電子地圖回傳沒有官方簽章可驗證來源，只能靠一次性 nonce 比對。
-- 收件人姓名/手機依綠界 C2C 規則驗證；購物須知必勾選（伺服器端也擋）。
+- 7-11 選店：綠界電子地圖 API，選店結果存在簽章 httpOnly cookie（不是伺服器端表），下單時只採用 cookie 裡的門市資料。⚠️ 電子地圖回傳沒有官方簽章可驗證來源，只能靠一次性 nonce 比對。**目前門市選擇功能本身還沒啟用**（下一階段串接物流前不會建立正式超商取貨訂單），這也是這次 ATM 移除驗證時無法走到「真的導去綠界付款頁」那一步、只能驗證到伺服器驗證層的原因，不是這次改動造成的新問題。
+- 收件人姓名/手機依綠界 C2C 規則驗證（中文姓名需 2~5 個字，不能中英文混用）；購物須知必勾選（伺服器端也擋）。
 - 下單改由伺服器用 `SUPABASE_SERVICE_ROLE_KEY` 呼叫 `create_storefront_order`（不再透過前端 anon session），`anon`/`authenticated` 執行權已收回，只留 `service_role`。
 - **安全規則（`AGENTS.md` 第一條）**：網站絕對不接收/儲存/記錄/轉送信用卡資料；信用卡一律導向綠界付款頁。
 
-### 綠界付款（信用卡/ATM）
+### 綠界付款（信用卡）
 - 信用卡：導去綠界 `AioCheckOut`，本站不接觸卡號；真正的付款結果以 `ReturnURL`（伺服器對伺服器通知）為準，`OrderResultURL` 只負責導頁。
-- ATM：取號後 Email 通知銀行代碼/帳號；逾期（卡片 30 分、ATM 未取號 30 分、ATM 已取號則下單日次日 23:59+60 分）自動取消並還庫存（`pg_cron` 跑 `expire_unpaid_orders`，每 5 分鐘）。
 - 冪等靠 `ecpay_payment_attempts` 表；金額不符標記 `payment_anomaly='amount_mismatch'`；取消後才入帳的極少數情況標記 `payment_anomaly='paid_after_cancel'`，需人工退款。
-- 客人可自助取消「信用卡待付款」「ATM 未取號」的訂單（`cancel_unpaid_order_by_customer`）；ATM 已取號不開放自助取消。
+- 客人可自助取消「信用卡待付款」的訂單（`cancel_unpaid_order_by_customer`）。
 - 訂單編號年份從 4 碼改 2 碼（只影響新產生的編號）；判斷「今天」改用台北時區（避免切換日期時差一天）。
-- 環境變數（只列名稱）：`ECPAY_PAYMENT_MERCHANT_ID`/`_HASH_KEY`/`_HASH_IV`/`_ENV`。沒設定時 Staging 退回綠界公開測試帳號，Production 沒設定就是沒設定。`ECPAY_LOGISTICS_*` 是否跟付款金鑰共用，官方文件無明確定論，上線前要跟綠界確認。
+- 環境變數（只列名稱）：`ECPAY_PAYMENT_MERCHANT_ID`/`_HASH_KEY`/`_HASH_IV`/`_ENV`。沒設定時 Staging 退回綠界公開測試帳號，Production 沒設定就是沒設定。`ECPAY_LOGISTICS_*` 是否跟付款金鑰共用，官方文件無明確定論，上線前要跟綠界確認。**這次移除 ATM 完全沒有動到任何金鑰設定。**
+
+**ATM 相關程式碼/資料全部刻意保留不刪**（`src/lib/ecpay/payment.ts`、`src/lib/email/atm-payment-info.ts`、`src/app/api/payments/ecpay/payment-info/route.ts`、`supabase/manual-fixes/` 內所有 SQL、`order-success`/`member-order-list` 裡的 ATM 顯示分支）：這些都只在既有 `payment_method==='atm'` 的歷史訂單（Staging 還有 ATM 測試訂單）才會被用到，新訂單已經無法再產生 `atm` 的付款方式，所以不會有新訂單走到這些程式碼；刪掉的話既有訂單的訂單頁/通知信會壞掉。訂單確認信（`order-created.ts`）跟會員 LINE 通知（`member-notifications.ts`）的付款方式標籤函式原本沒有對應 `credit_card`/`atm`，這次一併補上（原本新訂單的信用卡付款方式會在信件/LINE通知裡顯示成英文原始值 `credit_card`，不是 ATM 相關但發現了就順手修了）。
+
+**黑名單跟 ATM 移除的關係**：「刷卡不付款」維持現況不計入黑名單（`cancel_reason='payment_abandoned'`，不累計——看不出是惡意還是銀行擋刷，信用卡沒付款不出貨也沒損失）。ATM 已移除後「ATM 逾期未付款」計數不會再增加，但 SQL／既有計數資料都沒有清理或改動。後台黑名單頁「ATM 逾期未付（次）」門檻欄位（`.backend-product-publish/lily-backend.html` 第 3754-3769 行「門檻次數」卡片＋第 3818 行列表欄位；對應 `src/lib/blacklist.ts`／`src/app/api/backend/blacklist/route.ts`／`src/app/api/backend/members/route.ts`）**還在，先沒有隱藏或移除**，等使用者決定。
+
+**對外文字同步更新**：`/returns`、`/faq`、`/guide` 三頁拿掉「匯款」「ATM」「賣貨便」字樣（`/faq`「可以匯款嗎？」整題直接拿掉，「付款方式」「LINE Pay」兩題改寫；`/guide`「付款方式」「出貨方式」兩段重寫）；結帳頁購物須知「逾期未付款或逾期未取貨各累計3次」改成「逾期未取貨累計3次」（ATM 移除後不會再有逾期未付款的情況）。
 
 ### 「我的訂單」改版（已部署 Staging）
 表格呈現、現貨訂單只顯示付款/出貨兩個狀態、已取消訂單顯示淺色 X、展開明細改商品表格（伺服器端讀圖）。
