@@ -48,7 +48,6 @@ export default function ReturnsPage() {
           <ol className="list-decimal space-y-1.5 pl-5">
             <li>本店收到退貨並確認商品狀態後，辦理全額退款。</li>
             <li>信用卡付款：退回原使用的信用卡，實際入帳時間依發卡銀行作業為準。</li>
-            <li>ATM 轉帳：匯回您指定的帳戶。</li>
             <li>目前僅提供全額退款，不提供部分退款。</li>
           </ol>
         </PolicySection>

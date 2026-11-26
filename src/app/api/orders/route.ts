@@ -158,7 +158,7 @@ function validatePayload(payload: ReturnType<typeof normalizePayload>) {
     if (nameError) return nameError;
     const phoneError = validateEcpayReceiverPhone(payload.recipient.phone);
     if (phoneError) return phoneError;
-    if (payload.payment.method !== "credit_card" && payload.payment.method !== "atm") return "請選擇付款方式。";
+    if (payload.payment.method !== "credit_card") return "請選擇付款方式。";
     if (!payload.shoppingNoticeAgreed) return "請先閱讀並勾選同意購物須知。";
   }
 
