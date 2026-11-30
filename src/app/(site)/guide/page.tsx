@@ -13,11 +13,11 @@ const guideSections = [
 
 export default function GuidePage() {
   return (
-    <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
+    <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
       <SectionHeading title="購物須知" description="下單前請先閱讀代購、預購、現貨與退換貨規則。" />
-      <div className="mt-7 grid gap-3">
+      <div className="mt-7 divide-y divide-border rounded-[8px] border border-border bg-white">
         {guideSections.map(([title, content]) => (
-          <section key={title} className="rounded-[8px] border border-border bg-white p-5">
+          <section key={title} className="p-5">
             <h2 className="font-black">{title}</h2>
             <p className="mt-2 text-sm leading-7 text-muted">
               {content}

@@ -8,11 +8,11 @@ export default async function ContactPage() {
   const { siteInfo } = await getAppearanceSettings();
   const instagramUrl = siteInfo.instagramUrl || contactLinks.instagram;
   const lineUrl = siteInfo.lineUrl || contactLinks.line;
-  const instagramHandle = handleFromUrl(instagramUrl, instagramUrl);
-  const lineHandle = handleFromUrl(lineUrl, lineUrl);
+  const instagramHandle = siteInfo.instagramDisplayName || handleFromUrl(instagramUrl, instagramUrl);
+  const lineHandle = siteInfo.lineDisplayName || handleFromUrl(lineUrl, lineUrl);
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
+    <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
       <SectionHeading title="聯絡我們" description="有任何問題歡迎透過以下方式聯絡我們，我們會盡快回覆。" />
       <section className="mt-7 rounded-[8px] border border-border bg-white p-6">
         <h2 className="font-black">官方帳號</h2>
