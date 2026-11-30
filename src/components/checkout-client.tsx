@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, ArrowLeft, ShoppingBasket } from "lucide-react";
+import { AlertCircle, ArrowLeft, ShoppingBasket, Star } from "lucide-react";
 import { useCart } from "@/components/cart-provider";
 import {
   CREDIT_CARD_DATA_ERROR,
@@ -36,12 +36,16 @@ const initialForm: CheckoutForm = {
   note: "",
 };
 
-function buildInitialForm(initialCustomer?: { name: string; phone: string }): CheckoutForm {
+function buildInitialForm(initialCustomer?: { name: string; phone: string; email: string }): CheckoutForm {
   if (!initialCustomer) return initialForm;
   return {
     ...initialForm,
     customerName: initialCustomer.name || "",
     customerPhone: initialCustomer.phone || "",
+    customerEmail: initialCustomer.email || "",
+    // 預設勾「同聯絡人」，收件人一併帶入。
+    recipientName: initialCustomer.name || "",
+    recipientPhone: initialCustomer.phone || "",
   };
 }
 
@@ -86,6 +90,7 @@ function TextInput({
   error,
   type = "text",
   placeholder,
+  locked = false,
 }: {
   label: string;
   value: string;
@@ -93,16 +98,18 @@ function TextInput({
   error?: string;
   type?: string;
   placeholder?: string;
+  locked?: boolean;
 }) {
   return (
     <label className="block text-sm font-black text-penguin-gray">
-      {label}
+      {label}{locked ? <span className="ml-2 text-xs font-bold text-gray-400">（會員資料，無法修改）</span> : null}
       <input
         type={type}
         value={value}
         placeholder={placeholder}
+        readOnly={locked}
         onChange={(event) => onChange(event.target.value)}
-        className={`mt-2 h-12 w-full rounded-2xl border-2 bg-white px-4 text-sm font-bold text-penguin-gray outline-none transition placeholder:text-gray-300 ${
+        className={`mt-2 h-12 w-full rounded-2xl border-2 ${locked ? "cursor-not-allowed bg-gray-100 text-gray-500" : "bg-white"} px-4 text-sm font-bold text-penguin-gray outline-none transition placeholder:text-gray-300 ${
           error ? "border-red-300 focus:border-red-400" : "border-penguin-peach focus:border-penguin-pink"
         }`}
       />
@@ -116,15 +123,21 @@ export function CheckoutClient({
   initialCustomer,
 }: {
   shippingSettings: ShippingSettings;
-  // 結帳頁第一次載入時帶入 member_profiles 的姓名/手機，客人可以改，
+  // 結帳頁第一次載入時帶入 member_profiles 的姓名/手機/Email，客人可以改
+  // 缺值的欄位，有值的欄位鎖定不可改（見下面 lockName/lockPhone/lockEmail）。
   // 改了也不會回寫會員資料——這裡只是拿來當 useState 的初始值，之後
   // 送出訂單一律用 form 目前的值（看 handleSubmit 的 submitDraft），
-  // 跟會員資料表完全沒有再接觸。
-  initialCustomer?: { name: string; phone: string };
+  // 跟會員資料表完全沒有再接觸；伺服器端送單時另外會用會員資料覆蓋一次
+  // （見 api/orders/route.ts），這裡的鎖定只是前端體驗，不是唯一防線。
+  initialCustomer?: { name: string; phone: string; email: string };
 }) {
   const router = useRouter();
   const { items, selectedItems, selectedLineCount, clearSelectedItems } = useCart();
   const [form, setForm] = useState<CheckoutForm>(() => buildInitialForm(initialCustomer));
+  // 會員資料裡已有的欄位鎖定不可改；會員資料缺的欄位（例如 LINE 登入沒有 Email）才開放自己填。
+  const lockName = Boolean(initialCustomer?.name);
+  const lockPhone = Boolean(initialCustomer?.phone);
+  const lockEmail = Boolean(initialCustomer?.email);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -249,7 +262,15 @@ export function CheckoutClient({
       window.sessionStorage.removeItem(CHECKOUT_DRAFT_KEY);
       const saved = JSON.parse(raw) as Partial<CheckoutForm>;
       if (saved && typeof saved === "object") {
-        setForm((current) => ({ ...current, ...saved }));
+        setForm((current) => ({
+          ...current,
+          ...saved,
+          // 鎖定欄位從選店頁回來後仍以會員資料為準，不採用暫存草稿裡的值
+          // （理論上草稿裡這幾欄本來就是鎖定時的唯讀值，這裡是雙重保險）。
+          ...(initialCustomer?.name ? { customerName: initialCustomer.name } : {}),
+          ...(initialCustomer?.phone ? { customerPhone: initialCustomer.phone } : {}),
+          ...(initialCustomer?.email ? { customerEmail: initialCustomer.email } : {}),
+        }));
       }
     } catch {
       // 讀不到就維持空白表單
@@ -479,10 +500,8 @@ export function CheckoutClient({
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="mb-6">
-        <p className="text-xs font-black text-penguin-pink-dark">結帳流程</p>
-        <h1 className="mt-1 text-3xl font-black text-penguin-gray sm:text-4xl">結帳</h1>
-        <p className="mt-2 text-sm font-bold text-gray-500">目前為測試結帳，不會串接正式付款或物流。</p>
-        <Link href="/cart" className="mt-3 inline-flex items-center gap-1.5 text-sm font-black text-penguin-pink-dark transition hover:text-penguin-pink">
+        <h1 className="text-3xl font-black text-penguin-gray sm:text-4xl">結帳</h1>
+        <Link href="/cart" className="mt-3 inline-flex items-center gap-1.5 text-sm font-black text-penguin-gray transition hover:text-penguin-pink-dark">
           <ArrowLeft size={15} />
           返回購物車
         </Link>
@@ -513,10 +532,10 @@ export function CheckoutClient({
         <section className="space-y-6 rounded-3xl border-2 border-penguin-peach bg-white/95 p-5 shadow-sm sm:p-7">
           <FormSection title="聯絡資料">
             <div className="grid gap-4 sm:grid-cols-2">
-              <TextInput label="姓名" value={form.customerName} onChange={(value) => update("customerName", value)} error={errors.customerName} placeholder="請輸入姓名" />
-              <TextInput label="手機" value={form.customerPhone} onChange={(value) => update("customerPhone", value)} error={errors.customerPhone} placeholder="0912345678" />
+              <TextInput label="姓名" value={form.customerName} onChange={(value) => update("customerName", value)} error={errors.customerName} placeholder="請輸入姓名" locked={lockName} />
+              <TextInput label="手機" value={form.customerPhone} onChange={(value) => update("customerPhone", value)} error={errors.customerPhone} placeholder="0912345678" locked={lockPhone} />
               <div className="sm:col-span-2">
-                <TextInput label="Email" type="email" value={form.customerEmail} onChange={(value) => update("customerEmail", value)} error={errors.customerEmail} placeholder="hello@example.com" />
+                <TextInput label="Email" type="email" value={form.customerEmail} onChange={(value) => update("customerEmail", value)} error={errors.customerEmail} placeholder="hello@example.com" locked={lockEmail} />
               </div>
             </div>
           </FormSection>
@@ -548,43 +567,33 @@ export function CheckoutClient({
 
           {isStockCart ? (
             <FormSection title="取貨方式">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-2xl border-2 border-penguin-pink-dark bg-penguin-pink-light p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-penguin-pink-dark bg-penguin-pink-light p-4">
+                <div>
                   <span className="block text-sm font-black text-penguin-gray">7-11 超商取貨</span>
-                  <span className="mt-1 block text-xs font-bold text-gray-500">店到店，寄到你選的 7-11 門市。不提供取貨付款。</span>
-                </div>
-                <div className="rounded-2xl border-2 border-penguin-peach bg-white p-4">
                   {store ? (
-                    <>
-                      <span className="block text-sm font-black text-penguin-gray">7-ELEVEN｜{store.storeName}（{store.storeId}）</span>
-                      <span className="mt-1 block text-xs font-bold text-gray-500">{store.storeAddress}</span>
-                      <button
-                        type="button"
-                        onClick={handleChangeStore}
-                        className="mt-3 inline-flex h-9 items-center rounded-full border-2 border-penguin-pink px-4 text-xs font-black text-penguin-pink-dark transition hover:bg-penguin-pink-light"
-                      >
-                        更換門市
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <span className="block text-sm font-black text-gray-400">尚未選擇 7-11 門市</span>
-                      <button
-                        type="button"
-                        disabled={!storeChecked || !stockCartHash}
-                        onClick={handleSelectStore}
-                        className="mt-3 inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white transition hover:bg-penguin-pink disabled:cursor-wait disabled:bg-gray-300"
-                      >
-                        選擇門市（開啟地圖）
-                      </button>
-                    </>
-                  )}
+                    <span className="mt-1 block text-xs font-bold text-penguin-gray">7-ELEVEN｜{store.storeName}</span>
+                  ) : null}
                 </div>
+                {store ? (
+                  <button
+                    type="button"
+                    onClick={handleChangeStore}
+                    className="inline-flex h-9 items-center rounded-full border-2 border-penguin-pink px-4 text-xs font-black text-penguin-pink-dark transition hover:bg-white"
+                  >
+                    更換門市
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!storeChecked || !stockCartHash}
+                    onClick={handleSelectStore}
+                    className="inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white transition hover:bg-penguin-pink disabled:cursor-wait disabled:bg-gray-300"
+                  >
+                    選擇門市
+                  </button>
+                )}
               </div>
               <FieldError message={errors.store} />
-              <p className="text-xs font-bold leading-5 text-gray-400">
-                包裹到店後，超商會以簡訊或 App 通知取貨，取貨期限以超商通知為準。逾期未取，包裹會退回。
-              </p>
             </FormSection>
           ) : (
             <FormSection title="配送方式">
@@ -647,31 +656,29 @@ export function CheckoutClient({
           {isStockCart ? (
             <FormSection title="付款方式">
               <div className="grid gap-3 sm:grid-cols-2">
-                {[
-                  { value: "credit_card" as PaymentMethod, label: "信用卡", note: "Visa、MasterCard、JCB。不加收刷卡手續費。" },
-                ].map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => selectPaymentMethod(option.value)}
-                    className={`rounded-2xl border-2 p-4 text-left transition ${
-                      form.paymentMethod === option.value
-                        ? "border-penguin-pink-dark bg-penguin-pink-light"
-                        : "border-penguin-peach bg-white hover:border-penguin-pink"
-                    }`}
-                  >
-                    <span className="block text-sm font-black text-penguin-gray">{option.label}</span>
-                    <span className="mt-1 block text-xs font-bold text-gray-500">{option.note}</span>
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => selectPaymentMethod("credit_card")}
+                  className={`rounded-2xl border-2 p-4 text-left transition ${
+                    form.paymentMethod === "credit_card"
+                      ? "border-penguin-pink-dark bg-penguin-pink-light"
+                      : "border-penguin-peach bg-white hover:border-penguin-pink"
+                  }`}
+                >
+                  <span className="block text-sm font-black text-penguin-gray">信用卡</span>
+                </button>
+                {/* LINE Pay 還沒串接：先顯示但停用，不能選、不能送出。 */}
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="flex cursor-not-allowed items-center justify-between gap-2 rounded-2xl border-2 border-[#06C755] bg-[#06C755] p-4 text-left opacity-70"
+                >
+                  <span className="block text-sm font-black text-white">LINE Pay</span>
+                  <span className="rounded-full bg-white/90 px-2 py-0.5 text-xs font-black text-[#058a3c]">即將開放</span>
+                </button>
               </div>
               <FieldError message={errors.paymentMethod} />
-
-              {form.paymentMethod === "credit_card" ? (
-                <div className="rounded-2xl border border-penguin-pink/40 bg-penguin-pink-light/60 p-4 text-sm font-bold leading-6 text-penguin-gray">
-                  按「前往付款」後會進入綠界科技的付款頁，在那裡輸入卡號。本站不會儲存你的信用卡資料。
-                </div>
-              ) : null}
             </FormSection>
           ) : (
             <FormSection title="付款方式">
@@ -687,12 +694,11 @@ export function CheckoutClient({
             <textarea
               value={form.note}
               onChange={(event) => update("note", event.target.value)}
-              rows={4}
-              className="w-full rounded-2xl border-2 border-penguin-peach bg-white px-4 py-3 text-sm font-bold text-penguin-gray outline-none transition focus:border-penguin-pink"
+              rows={1}
+              className="min-h-12 w-full rounded-2xl border-2 border-penguin-peach bg-white px-4 py-3 text-sm font-bold text-penguin-gray outline-none transition focus:border-penguin-pink"
               placeholder="有需要提醒小企鵝的事情可以寫在這裡"
             />
             <FieldError message={errors.note} />
-            <p className="text-xs font-bold text-gray-400">請勿填寫信用卡資料。</p>
           </FormSection>
 
           {isStockCart ? (
@@ -740,7 +746,7 @@ export function CheckoutClient({
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="line-clamp-2 text-sm font-black leading-5 text-penguin-gray">{item.productName}</p>
-                    {item.variantSpec ? <p className="mt-1 text-xs font-black text-penguin-pink-dark">規格：{item.variantSpec}</p> : null}
+                    {item.variantSpec ? <p className="mt-1 text-xs font-black text-penguin-gray">規格：{item.variantSpec}</p> : null}
                     <p className="mt-1 text-xs font-bold text-gray-500">{formatPrice(item.unitPrice)} × {item.quantity}</p>
                   </div>
                   <p className="shrink-0 text-sm font-black text-penguin-gray">{formatPrice(item.subtotal)}</p>
@@ -758,8 +764,9 @@ export function CheckoutClient({
                 <span>{formatPrice(draft.amounts.shippingFee)}</span>
               </div>
               {showFreeShippingHint ? (
-                <p className="text-xs font-bold text-penguin-pink-dark">
-                  再買 {formatPrice(amountUntilFreeShipping)} 即可免運
+                <p className="flex items-center gap-1 text-xs font-bold text-penguin-gray">
+                  <Star size={12} className="shrink-0 fill-current" aria-hidden="true" />
+                  （再買 {formatPrice(amountUntilFreeShipping)} 即可免運）
                 </p>
               ) : null}
               <div className="flex justify-between gap-4">
