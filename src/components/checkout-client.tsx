@@ -89,6 +89,7 @@ function TextInput({
   error,
   type = "text",
   placeholder,
+  locked = false,
 }: {
   label: string;
   value: string;
@@ -96,16 +97,18 @@ function TextInput({
   error?: string;
   type?: string;
   placeholder?: string;
+  locked?: boolean;
 }) {
   return (
     <label className="block text-sm font-black text-penguin-gray">
-      {label}
+      {label}{locked ? <span className="ml-2 text-xs font-bold text-gray-400">（會員資料，無法修改）</span> : null}
       <input
         type={type}
         value={value}
         placeholder={placeholder}
+        readOnly={locked}
         onChange={(event) => onChange(event.target.value)}
-        className={`mt-2 h-12 w-full rounded-2xl border-2 bg-white px-4 text-sm font-bold text-penguin-gray outline-none transition placeholder:text-gray-300 ${
+        className={`mt-2 h-12 w-full rounded-2xl border-2 ${locked ? "cursor-not-allowed bg-gray-100 text-gray-500" : "bg-white"} px-4 text-sm font-bold text-penguin-gray outline-none transition placeholder:text-gray-300 ${
           error ? "border-red-300 focus:border-red-400" : "border-penguin-peach focus:border-penguin-pink"
         }`}
       />
@@ -124,6 +127,10 @@ export function CheckoutClient({
   const router = useRouter();
   const { items, selectedItems, selectedLineCount, clearSelectedItems } = useCart();
   const [form, setForm] = useState<CheckoutForm>(() => buildInitialForm(initialCustomer));
+  // 會員資料裡已有的欄位鎖定不可改；會員資料缺的欄位（例如 LINE 登入沒有 Email）才開放自己填。
+  const lockName = Boolean(initialCustomer?.name);
+  const lockPhone = Boolean(initialCustomer?.phone);
+  const lockEmail = Boolean(initialCustomer?.email);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -248,7 +255,13 @@ export function CheckoutClient({
       window.sessionStorage.removeItem(CHECKOUT_DRAFT_KEY);
       const saved = JSON.parse(raw) as Partial<CheckoutForm>;
       if (saved && typeof saved === "object") {
-        setForm((current) => ({ ...current, ...saved }));
+        setForm((current) => ({
+          ...current,
+          ...saved,
+          ...(initialCustomer?.name ? { customerName: initialCustomer.name } : {}),
+          ...(initialCustomer?.phone ? { customerPhone: initialCustomer.phone } : {}),
+          ...(initialCustomer?.email ? { customerEmail: initialCustomer.email } : {}),
+        }));
       }
     } catch {
       // 讀不到就維持空白表單
@@ -511,10 +524,10 @@ export function CheckoutClient({
         <section className="space-y-6 rounded-3xl border-2 border-penguin-peach bg-white/95 p-5 shadow-sm sm:p-7">
           <FormSection title="聯絡資料">
             <div className="grid gap-4 sm:grid-cols-2">
-              <TextInput label="姓名" value={form.customerName} onChange={(value) => update("customerName", value)} error={errors.customerName} placeholder="請輸入姓名" />
-              <TextInput label="手機" value={form.customerPhone} onChange={(value) => update("customerPhone", value)} error={errors.customerPhone} placeholder="0912345678" />
+              <TextInput label="姓名" value={form.customerName} onChange={(value) => update("customerName", value)} error={errors.customerName} placeholder="請輸入姓名" locked={lockName} />
+              <TextInput label="手機" value={form.customerPhone} onChange={(value) => update("customerPhone", value)} error={errors.customerPhone} placeholder="0912345678" locked={lockPhone} />
               <div className="sm:col-span-2">
-                <TextInput label="Email" type="email" value={form.customerEmail} onChange={(value) => update("customerEmail", value)} error={errors.customerEmail} placeholder="hello@example.com" />
+                <TextInput label="Email" type="email" value={form.customerEmail} onChange={(value) => update("customerEmail", value)} error={errors.customerEmail} placeholder="hello@example.com" locked={lockEmail} />
               </div>
             </div>
           </FormSection>
