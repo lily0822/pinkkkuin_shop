@@ -260,7 +260,9 @@
 
 **對外文字同步更新**：`/returns`、`/faq`、`/guide` 三頁拿掉「匯款」「ATM」「賣貨便」字樣（`/faq`「可以匯款嗎？」整題直接拿掉，「付款方式」「LINE Pay」兩題改寫；`/guide`「付款方式」「出貨方式」兩段重寫）；結帳頁購物須知「逾期未付款或逾期未取貨各累計3次」改成「逾期未取貨累計3次」（ATM 移除後不會再有逾期未付款的情況）。
 
-**2026-11-30 從 release/card-only 移植過來的其餘文字/版面變動（commit `a482f2b`／`a98f300`／`ff17360`，只到本機）**：全站 `SectionHeading` 的粉色英文小標（eyebrow）全部拿掉（Admin/Campaign/FAQ/Guide/Policy×2，Contact 也拿掉並改標題），跟先前已經拿掉的部分一致；聯絡頁 `/contact` 拿掉「下單流程」卡片（下單已經是真的結帳，不是私訊），官方帳號改 IG/LINE/Email 三行文字連結並拉寬，標題簡化成「聯絡我們」；頁尾加入後台品牌 LOGO（沒設定時退回 🐧）、標題改灰黑色、說明文字分兩行、IG/LINE 也改文字連結；`src/lib/site.ts` 新增 `handleFromUrl()` 共用函式（頁尾/聯絡頁共用，從設定的網址自動取出帳號顯示用的最後一段）；會員專區按鈕（電腦版標頭）改淡綠色系。**登入/註冊「功能暫未開放」卡片（`FeatureDisabledNotice`）跟結帳表單本身還有同樣風格的粉色小標，這次沒有一起處理，不在「SectionHeading 的 eyebrow」這個明確範圍內，列出來給之後參考。**
+**2026-11-30 從 release/card-only 移植過來的其餘文字/版面變動（commit `a482f2b`／`a98f300`／`ff17360`，只到本機）**：全站 `SectionHeading` 的粉色英文小標（eyebrow）全部拿掉（Admin/Campaign/FAQ/Guide/Policy×2，Contact 也拿掉並改標題），跟先前已經拿掉的部分一致；聯絡頁 `/contact` 拿掉「下單流程」卡片（下單已經是真的結帳，不是私訊），官方帳號改 IG/LINE/Email 三行文字連結並拉寬，標題簡化成「聯絡我們」；頁尾加入後台品牌 LOGO（沒設定時退回 🐧）、標題改灰黑色、說明文字分兩行、IG/LINE 也改文字連結；`src/lib/site.ts` 新增 `handleFromUrl()` 共用函式（頁尾/聯絡頁共用，從設定的網址自動取出帳號顯示用的最後一段）；會員專區按鈕（電腦版標頭）改淡綠色系。
+
+**2026-11-30（使用者確認後）同一批小標再收尾一次（commit `063afaa`，從 release/card-only 的 `2faaa85` 移植過來，只到本機）**：登入/註冊「功能暫未開放」卡片（`feature-disabled-notice.tsx`，拿掉 `eyebrow` prop 跟顯示用的粉色小標，login/signup 呼叫端原本傳的 `eyebrow="Pinkkkuin Member"` 一併拿掉）跟登入/註冊/忘記密碼/重設密碼共用表單（`auth-form.tsx`）最上面的「Pinkkkuin Member」粉色小標，都拿掉了，跟上面的 SectionHeading eyebrow 同風格收尾。**到這裡全站粉色英文小標已經處理完。**
 
 ### 「我的訂單」改版（已部署 Staging）
 表格呈現、現貨訂單只顯示付款/出貨兩個狀態、已取消訂單顯示淺色 X、展開明細改商品表格（伺服器端讀圖）。
