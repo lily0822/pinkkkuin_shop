@@ -491,7 +491,6 @@ export function CheckoutClient({
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="mb-6">
         <h1 className="text-3xl font-black text-penguin-gray sm:text-4xl">結帳</h1>
-        <p className="mt-2 text-sm font-bold text-gray-500">目前為測試結帳，不會串接正式付款或物流。</p>
         <Link href="/cart" className="mt-3 inline-flex items-center gap-1.5 text-sm font-black text-penguin-gray transition hover:text-penguin-pink-dark">
           <ArrowLeft size={15} />
           返回購物車
@@ -558,43 +557,33 @@ export function CheckoutClient({
 
           {isStockCart ? (
             <FormSection title="取貨方式">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-2xl border-2 border-penguin-pink-dark bg-penguin-pink-light p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-penguin-pink-dark bg-penguin-pink-light p-4">
+                <div>
                   <span className="block text-sm font-black text-penguin-gray">7-11 超商取貨</span>
-                  <span className="mt-1 block text-xs font-bold text-gray-500">店到店，寄到你選的 7-11 門市。不提供取貨付款。</span>
-                </div>
-                <div className="rounded-2xl border-2 border-penguin-peach bg-white p-4">
                   {store ? (
-                    <>
-                      <span className="block text-sm font-black text-penguin-gray">7-ELEVEN｜{store.storeName}（{store.storeId}）</span>
-                      <span className="mt-1 block text-xs font-bold text-gray-500">{store.storeAddress}</span>
-                      <button
-                        type="button"
-                        onClick={handleChangeStore}
-                        className="mt-3 inline-flex h-9 items-center rounded-full border-2 border-penguin-pink px-4 text-xs font-black text-penguin-pink-dark transition hover:bg-penguin-pink-light"
-                      >
-                        更換門市
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <span className="block text-sm font-black text-gray-400">尚未選擇 7-11 門市</span>
-                      <button
-                        type="button"
-                        disabled={!storeChecked || !stockCartHash}
-                        onClick={handleSelectStore}
-                        className="mt-3 inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white transition hover:bg-penguin-pink disabled:cursor-wait disabled:bg-gray-300"
-                      >
-                        選擇門市（開啟地圖）
-                      </button>
-                    </>
-                  )}
+                    <span className="mt-1 block text-xs font-bold text-penguin-gray">7-ELEVEN｜{store.storeName}</span>
+                  ) : null}
                 </div>
+                {store ? (
+                  <button
+                    type="button"
+                    onClick={handleChangeStore}
+                    className="inline-flex h-9 items-center rounded-full border-2 border-penguin-pink px-4 text-xs font-black text-penguin-pink-dark transition hover:bg-white"
+                  >
+                    更換門市
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!storeChecked || !stockCartHash}
+                    onClick={handleSelectStore}
+                    className="inline-flex h-9 items-center rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white transition hover:bg-penguin-pink disabled:cursor-wait disabled:bg-gray-300"
+                  >
+                    選擇門市
+                  </button>
+                )}
               </div>
               <FieldError message={errors.store} />
-              <p className="text-xs font-bold leading-5 text-gray-400">
-                包裹到店後，超商會以簡訊或 App 通知取貨，取貨期限以超商通知為準。逾期未取，包裹會退回。
-              </p>
             </FormSection>
           ) : (
             <FormSection title="配送方式">
