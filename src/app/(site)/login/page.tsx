@@ -16,7 +16,7 @@ export default async function LoginPage({
   if (!isEffectivelyEnabled(flag)) {
     return (
       <main className="bg-penguin-cream px-4 py-12 sm:px-6 lg:px-8">
-        <FeatureDisabledNotice title="會員登入暫未開放" message={getDisabledMessage(flag)} eyebrow="Pinkkkuin Member" />
+        <FeatureDisabledNotice title="會員登入暫未開放" message={getDisabledMessage(flag)} />
       </main>
     );
   }
