@@ -17,7 +17,7 @@ const faqs = [
 export default function FaqPage() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-      <SectionHeading eyebrow="FAQ" title="常見問題" description="整理預購、現貨、出貨與下單相關問題。" />
+      <SectionHeading title="常見問題" description="整理預購、現貨、出貨與下單相關問題。" />
       <div className="mt-7 grid gap-3">
         {faqs.map(([question, answer]) => (
           <details key={question} className="rounded-[8px] border border-border bg-white p-5">

@@ -14,7 +14,7 @@ const guideSections = [
 export default function GuidePage() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-      <SectionHeading eyebrow="Guide" title="購物須知" description="下單前請先閱讀代購、預購、現貨與退換貨規則。" />
+      <SectionHeading title="購物須知" description="下單前請先閱讀代購、預購、現貨與退換貨規則。" />
       <div className="mt-7 grid gap-3">
         {guideSections.map(([title, content]) => (
           <section key={title} className="rounded-[8px] border border-border bg-white p-5">

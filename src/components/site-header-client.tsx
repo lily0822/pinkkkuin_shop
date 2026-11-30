@@ -186,7 +186,7 @@ export function SiteHeaderClient({
             </Link>
             {isMemberLoggedIn ? (
               <>
-                <Link href="/member" className={`hidden md:flex ${headerActionButtonBase} border-penguin-peach bg-white text-penguin-gray hover:bg-penguin-pink-light`}>
+                <Link href="/member" className={`hidden md:flex ${headerActionButtonBase} border-emerald-200 bg-emerald-50 text-penguin-gray hover:bg-emerald-100`}>
                   <UserRound size={15} strokeWidth={2} />
                   <span className={headerActionTextClass} style={headerActionTextStyle}>
                     會員專區

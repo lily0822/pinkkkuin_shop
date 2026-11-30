@@ -14,7 +14,7 @@ function PolicySection({ title, children }: { title: string; children: React.Rea
 export default function ReturnsPage() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-      <SectionHeading eyebrow="Policy" title="退換貨說明" />
+      <SectionHeading title="退換貨說明" />
       <div className="mt-7 grid gap-3">
         <PolicySection title="七天鑑賞期">
           <p>依消費者保護法，您於收到商品後 7 天內（含假日），可不附理由申請退貨。鑑賞期是供您檢視商品，不是試用期。</p>

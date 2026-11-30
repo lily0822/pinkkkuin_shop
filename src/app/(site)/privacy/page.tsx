@@ -14,7 +14,7 @@ function PolicySection({ title, children }: { title: string; children: React.Rea
 export default function PrivacyPage() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-      <SectionHeading eyebrow="Policy" title="隱私權政策" />
+      <SectionHeading title="隱私權政策" />
       <div className="mt-7 grid gap-3">
         <section className="rounded-[8px] border border-border bg-white p-5">
           <p className="text-sm leading-7 text-penguin-gray">
