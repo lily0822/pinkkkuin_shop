@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, Clock, XCircle } from "lucide-react";
 import { formatPrice } from "@/lib/products";
 import { fetchPaymentOrder } from "@/lib/ecpay/payment-db";
 import { CopyTextButton } from "@/components/copy-text-button";
@@ -79,6 +79,7 @@ export default async function OrderSuccessPage({
     total?: string;
     shippingFee?: string;
     paymentStatus?: string;
+    paid?: string;
     shippingStatus?: string;
     shippingMethod?: string;
     storeName?: string;
@@ -98,7 +99,9 @@ export default async function OrderSuccessPage({
   const orderCancelled = isOnlinePayment && paymentOrder?.status === "cancelled";
   const customerCancelled = orderCancelled && paymentOrder?.cancel_reason === "customer_cancelled";
   const orderPaid = isOnlinePayment && paymentOrder?.payment_status === "paid" && !orderCancelled;
-  const canPay = isOnlinePayment && !orderPaid && !orderCancelled;
+  // 從綠界導回且綠界回報成功，但資料庫還沒收到付款通知：顯示「付款確認中」，不再給「前往付款」，避免重複付款。
+  const confirmingPayment = isOnlinePayment && !orderPaid && !orderCancelled && params.paid === "1";
+  const canPay = isOnlinePayment && !orderPaid && !orderCancelled && !confirmingPayment;
   const payHref = `/api/payments/ecpay/start?orderNo=${encodeURIComponent(firstOrderNo)}&group=${encodeURIComponent(params.checkoutGroupId || "")}`;
   const needsCardPayment = canPay && paymentOrder?.payment_method === "credit_card";
   const atmAccount = canPay && paymentOrder?.payment_method === "atm" ? paymentOrder.atm_virtual_account : null;
@@ -112,6 +115,19 @@ export default async function OrderSuccessPage({
   const storeId = isOnlinePayment ? paymentOrder?.convenience_store_id || "" : params.storeId || "";
   const storeAddress = isOnlinePayment ? paymentOrder?.convenience_store_address || "" : params.storeAddress || "";
   const hasStore = shippingMethodValue === "convenience_store" && Boolean(storeName);
+  const payDeadline = paymentOrder?.payment_expires_at
+    ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "medium", timeStyle: "short", hour12: false }).format(new Date(paymentOrder.payment_expires_at))
+    : "";
+  const view = orderPaid
+    ? { tone: "paid", kicker: "付款完成", title: "付款完成，訂單成立" }
+    : confirmingPayment
+      ? { tone: "wait", kicker: "付款確認中", title: "已收到你的付款結果" }
+      : orderCancelled
+        ? { tone: "cancel", kicker: "訂單已取消", title: customerCancelled ? "你已取消這筆訂單" : "訂單已取消" }
+        : canPay
+          ? { tone: "wait", kicker: "尚未付款", title: "訂單已建立，還差付款" }
+          : { tone: "plain", kicker: "訂單成立", title: "訂單已成功送出" };
+  const iconTone = view.tone === "wait" ? "bg-amber-100 text-amber-600" : view.tone === "cancel" ? "bg-red-100 text-red-500" : "bg-emerald-100 text-emerald-600";
   const atmDeadline = paymentOrder?.payment_expires_at
     ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "medium", timeStyle: "short", hour12: false }).format(
         new Date(new Date(paymentOrder.payment_expires_at).getTime() - 60 * 1000),
@@ -121,11 +137,11 @@ export default async function OrderSuccessPage({
   return (
     <main className="mx-auto max-w-3xl px-4 py-14 sm:px-6 lg:px-8">
       <section className="rounded-3xl border-2 border-penguin-peach bg-white p-8 text-center shadow-xl">
-        <div className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-emerald-100 text-emerald-600">
-          <CheckCircle2 size={32} />
+        <div className={"mx-auto grid h-16 w-16 place-items-center rounded-full " + iconTone}>
+          {view.tone === "wait" ? <Clock size={32} /> : view.tone === "cancel" ? <XCircle size={32} /> : <CheckCircle2 size={32} />}
         </div>
-        <p className="mt-5 text-xs font-black text-penguin-pink-dark">訂單成立</p>
-        <h1 className="mt-2 text-3xl font-black text-penguin-gray">訂單已成功送出</h1>
+        <p className="mt-5 text-xs font-black text-penguin-pink-dark">{view.kicker}</p>
+        <h1 className="mt-2 text-3xl font-black text-penguin-gray">{view.title}</h1>
         {orders.length > 1 ? (
           <p className="mx-auto mt-3 max-w-md rounded-full bg-penguin-pink-light px-4 py-2 text-sm font-black text-penguin-pink-dark">
             您的訂單包含現貨與預購商品，已自動拆成 {orders.length} 張訂單。
@@ -153,12 +169,6 @@ export default async function OrderSuccessPage({
               </div>
             )}
           </div>
-          {params.checkoutGroupId ? (
-            <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
-              <span>結帳批次</span>
-              <span className="max-w-[180px] truncate font-black text-penguin-gray">{params.checkoutGroupId}</span>
-            </div>
-          ) : null}
           <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
             <span>運費</span>
             <span className="font-black text-penguin-gray">{formatPrice(shippingFee)}</span>
@@ -169,7 +179,7 @@ export default async function OrderSuccessPage({
           </div>
           <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
             <span>付款狀態</span>
-            <span className="font-black text-penguin-gray">{orderCancelled ? (customerCancelled ? "已取消" : "已取消（逾期未付款）") : paymentStatusLabel(paymentStatusValue)}</span>
+            <span className="font-black text-penguin-gray">{orderCancelled ? (customerCancelled ? "已取消" : "已取消（逾期未付款）") : confirmingPayment ? "付款確認中" : paymentStatusLabel(paymentStatusValue)}</span>
           </div>
           <div className="flex justify-between gap-4 border-b border-penguin-peach py-2 text-sm font-bold text-gray-500">
             <span>配送方式</span>
@@ -216,7 +226,11 @@ export default async function OrderSuccessPage({
         {needsCardPayment || needsAtmAccount ? (
           <div className="mt-5">
             <p className="text-sm font-bold leading-6 text-gray-500">
-              {needsCardPayment ? "你的訂單還沒完成付款，請在 30 分鐘內完成信用卡付款。" : "你還沒取得 ATM 轉帳帳號，請在 30 分鐘內前往取號。"}
+              {needsCardPayment
+                ? payDeadline
+                  ? "你的訂單還沒完成付款，請在 " + payDeadline + " 前完成信用卡付款，逾時訂單會自動取消。"
+                  : "你的訂單還沒完成付款，請盡快完成信用卡付款，逾時訂單會自動取消。"
+                : "你還沒取得 ATM 轉帳帳號，請在 30 分鐘內前往取號。"}
             </p>
             <div className="mt-3 flex flex-wrap items-start justify-center gap-3">
               <a href={payHref} className="inline-flex h-11 items-center rounded-full bg-penguin-pink-dark px-6 text-sm font-black text-white shadow-md">
@@ -227,6 +241,10 @@ export default async function OrderSuccessPage({
           </div>
         ) : atmAccount ? (
           <p className="mt-5 text-sm font-bold leading-6 text-gray-500">轉帳完成後系統會自動確認付款，確認後我們會盡快安排出貨。</p>
+        ) : confirmingPayment ? (
+          <p className="mt-5 text-sm font-bold leading-6 text-gray-500">
+            銀行正在確認這筆付款，通常幾分鐘內就會完成。請不要重複付款，稍後可到「我的訂單」查看付款狀態，確認後我們會盡快安排出貨。
+          </p>
         ) : orderPaid ? (
           <p className="mt-5 text-sm font-bold leading-6 text-emerald-600">付款完成！我們會盡快安排出貨。</p>
         ) : orderCancelled ? (
@@ -236,9 +254,14 @@ export default async function OrderSuccessPage({
             我們已收到你的訂單。正式付款與出貨流程會依商店公告與後續通知處理。
           </p>
         )}
-        <Link href="/category/in_stock" className="mt-6 inline-flex h-11 items-center rounded-full bg-penguin-pink-dark px-6 text-sm font-black text-white shadow-md">
-          繼續逛商品
-        </Link>
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <Link href="/member/orders" className="inline-flex h-11 items-center rounded-full bg-penguin-pink-dark px-6 text-sm font-black text-white shadow-md">
+            查看我的訂單
+          </Link>
+          <Link href="/category/in_stock" className="inline-flex h-11 items-center rounded-full border-2 border-penguin-peach bg-white px-6 text-sm font-black text-penguin-gray">
+            繼續逛商品
+          </Link>
+        </div>
       </section>
     </main>
   );
