@@ -1,50 +1,44 @@
 # AI Handoff — Pinkkkuin Staging
 
-## This worktree (`pinkkkuin_shop-release-policy-pages`)：ECPay 最小上線版本現況
+## This worktree (`pinkkkuin_shop-release-policy-pages`)：release/card-only 現況
 
-此 worktree 跑在 `release/policy-pages`（657e338，基於 9b355b8），是目前 Production 實際在跑的最小版本
-（已有綠界信用卡程式，Production 的 `ECPAY_*` 環境變數已填好，一部署就會生效）。這份是「只整理、不部署」
-任務的現況，取代（不是附加在）任何更早版本的描述。
+此 worktree 現在跑在 `release/card-only`（父節點 `657e338`／`release/policy-pages`，再往上是
+`9b355b8`），**這個分支目前就是 Production 實際在跑的版本**（2026-11-30 前已經由另一個 session 推進到
+`96038ca`、push 到 `origin/release/card-only`、部署上線）。這份是「只整理、不部署」任務的現況，取代
+（不是附加在）任何更早版本的描述。
 
-- **新分支 `release/card-only`**（最新 commit `3cb7160`，父節點就是 657e338）：把 official-next 上
-  commit `a5e3c52`（結帳只保留信用卡、移除 ATM）用 `git cherry-pick a5e3c52` 套到這個最小版本上——
-  **完全沒有衝突**，乾淨套用。`git diff 657e338..release/card-only --stat` 只有 7 個檔案，跟 `a5e3c52`
-  原始 commit 的 stat 逐行一致：`faq/page.tsx`、`guide/page.tsx`、`returns/page.tsx`、
-  `api/orders/route.ts`、`checkout-client.tsx`、`email/templates/order-created.ts`、
-  `line/member-notifications.ts`。沒有帶進 official-next 其他 19 個 commit 的任何功能（註冊精靈/後台
-  新版面/其他新頁面都沒有混進來）。
-- **`npm run build` PASS**（worktree 原本沒有 `node_modules`，已 `npm install`；原本也沒有 `.env.local`，
-  已從主倉庫複製一份確認是 `APP_ENV=staging`/`SUPABASE_ENV=staging` 的 Staging 設定，只用於本機驗證，
-  gitignored 不會進版控）。
-- **本機實測（對真正的 Staging Supabase，不是 mock）**：
-  - 用 Supabase Admin API 建一個臨時測試會員（登入後走 `/api/auth/login` 拿到真實 session cookie，
-    不是自己硬兜 cookie 格式）：`POST /api/orders` 帶 `payment.method:"atm"` 正確回
-    `{"ok":false,"error":"請選擇付款方式。"}`；帶 `"credit_card"` 則正確通過這個驗證、往下走。
-  - 用真實 Staging 商品（花小兔，有庫存）＋自己依照 `checkout-convenience-store.ts` 同一套 HMAC
-    簽章邏輯簽出一張 7-11 選店 cookie（因為本機沒有串綠界電子地圖，無法真的點地圖選店），成功建立一筆
-    真實現貨訂單，再呼叫 `/api/payments/ecpay/start`（跟 `checkout-client.tsx` 信用卡導頁用的同一個
-    端點），確認回應的自動送出表單是 `action="https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5"`
-    （綠界測試/測試商階段），`ChoosePayment` 固定是 `"Credit"`——證明「現貨結帳信用卡建單後會導去綠界
-    信用卡付款頁」這條端到端路徑是真的通的，不只是程式碼看起來對。
-  - **沒有用真的瀏覽器驗證**「結帳頁畫面上只看到信用卡選項且已經預設選取」這件純前端渲染/互動效果——
-    這個環境沒有 Playwright（嘗試 `npm install -D playwright` 被 auto-mode 權限分類器擋下，判定為
-    risky action，沒有強行繞過），只能靠讀程式碼＋`npm run build` 沒有型別/編譯錯誤來佐證：
-    `checkout-client.tsx` 的付款方式選項陣列已經只剩信用卡一個選項，且新增了
-    `useEffect(() => { if (isStockCart) setForm(...paymentMethod:"credit_card"...) }, [isStockCart])`
-    會在現貨購物車時自動預設選好。**如果使用者想要更保險，建議之後找有瀏覽器工具的環境或請使用者自己
-    手動點一次結帳頁確認。**
-  - 測試資料已清理：測試訂單用系統自己的 `cancel_unpaid_order_by_customer` RPC 取消（這個 Supabase
-    專案的 migration 把 `orders` 表的 `insert/update/delete` 都從 `service_role` 收回了，只留
-    `select`——所以連用 service role key 都沒辦法直接硬刪，取消成 `status:'cancelled'` 是這個系統
-    唯一、設計上允許的清理方式，不是沒清乾淨），庫存已復原回原值，臨時測試會員帳號已刪除。
-- **匯出**：`C:\Users\lily.deng\Desktop\pinkkkuin_shop-card-only-export-20261126\`——
-  `git archive HEAD`（主程式，`release/card-only` 的 HEAD）＋ `.backend-product-publish` 子模組另外用
-  `git -C .backend-product-publish archive 3097fa72f64c6882d768218e00c74e38e120131a` 匯出（跟上次
-  `release/policy-pages` 匯出用的同一個子模組 commit，**沒有**帶入黑名單 ATM 門檻隱藏那個新版後台）＋
-  複製主倉庫的 `.vercel/project.json`（純 projectId/orgId，不含任何密鑰）。匯出前掃過沒有任何
-  `.env*`／`backend-env.local.js`／金鑰字串混進去。
-- **沒有做**：沒有 push、沒有 `vercel deploy`、沒有 promote、沒有動 Production Supabase／Apps
-  Script／Vercel 環境變數，沒有刪任何 ATM 後端程式或 SQL。
+- **目前 HEAD：`d774ebb`**（`96038ca` 之後新增 2 個 commit，已經 `git push origin release/card-only`，
+  **沒有 `vercel deploy --prod`、沒有 promote**，部署要等使用者明確說可以才做）：
+  1. `85f9a24` 拿掉全站粉色英文小標與已過時文字、聯絡頁標題簡化——SectionHeading 的 `eyebrow` 全部拿掉
+     （Admin／Campaign／FAQ／Policy×2，跟先前已經拿掉的 CONTACT／GUIDE 一致）；聯絡頁標題
+     「聯絡我們 / 下單方式」改成「聯絡我們」，副標改成「有任何問題歡迎透過以下方式聯絡我們，我們會
+     盡快回覆。」（原本「目前採私訊下單…」已經不符合現況，下單流程已經移除）。
+     **沒有動**：登入/註冊「功能暫未開放」卡片（`FeatureDisabledNotice`）跟結帳表單本身的粉色小標——
+     那是不同元件，不在這次「SectionHeading 的 eyebrow」範圍內，列出來給使用者參考要不要一起處理。
+  2. `d774ebb` 結帳頁拿掉「目前為測試結帳，不會串接正式付款或物流。」（Production 已經是真實付款，這句
+     跟事實不符）；「取貨方式」7-11 超商取貨原本是左右兩個框，改成合併成一個寬框：左邊「7-11 超商
+     取貨」＋選好門市後補一行「7-ELEVEN｜門市名稱」（只留品牌＋門市名稱，不顯示編號與地址），最右邊
+     是「選擇門市」／選完變「更換門市」的按鈕；拿掉框內「店到店，寄到你選的 7-11 門市…」跟框下方
+     「包裹到店後，超商會以簡訊或 App 通知取貨…」兩段說明文字，框內文字統一 `text-penguin-gray`。
+  - `npm run build`／`npx tsc --noEmit` 都乾淨（這次環境有 Playwright 可用，但這兩項都是純文字/樣式
+    改動，用 build+程式碼審查確認已經足夠，沒有另外跑瀏覽器截圖）。
+- **再更早一輪（`3cb7160`→`96038ca`，已完成，見 commit log，這裡不重複展開每一條）**：結帳頁自動帶入
+  並鎖定會員聯絡資料（姓名/手機/Email，LINE 假 email 排除在外）、訂單 API 伺服器端用會員資料覆蓋
+  聯絡資訊、付款方式改成信用卡＋LINE Pay（LINE Pay 停用標「即將開放」）、備註框縮小拿掉信用卡提示文字、
+  結帳頁多處文字改灰黑色、頁尾改版（LOGO／灰黑標題／IG-LINE 文字連結）、聯絡頁拿掉下單流程卡片、會員
+  專區按鈕改綠色系。**這一輪（commit `23c5e19`～`96038ca`）尚未回饋合併進 `official-next`**，
+  `official-next` 工作目錄那邊有自己的 128 個本機 commit（含獨立做的結帳預填/ATM 移除/後台等），兩邊
+  要合併是另一個任務，不是這個 worktree 自己能做的事——合併現況請查 `official-next` 自己的
+  `AI_HANDOFF.md`。
+- **最初的 ATM 移除套用（`657e338`→`3cb7160`）**：把 official-next 上 commit `a5e3c52`（結帳只保留
+  信用卡、移除 ATM）用 `git cherry-pick a5e3c52` 套到這個最小版本上，完全沒有衝突，乾淨套用，範圍跟
+  `a5e3c52` 原始 commit 逐行一致（7 個檔案）。已用 Supabase Admin API 建臨時測試會員、真實 Staging
+  商品＋自己簽出 7-11 選店 cookie，確認過「現貨結帳信用卡建單後會導去綠界信用卡付款頁」這條端到端路徑
+  是真的通的（`action` 指向 `payment-stage.ecpay.com.tw`，`ChoosePayment` 固定 `"Credit"`），不只是
+  程式碼看起來對；測試資料已清理（測試訂單用 `cancel_unpaid_order_by_customer` 取消、庫存復原、測試
+  會員帳號已刪除）。
+- **沒有做**：沒有 `vercel deploy`、沒有 promote、沒有動 Production Supabase／Apps Script／Vercel 環境
+  變數，沒有刪任何 ATM 後端程式或 SQL。
 
 ## Current baseline
 
