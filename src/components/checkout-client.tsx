@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, ArrowLeft, ShoppingBasket } from "lucide-react";
+import { AlertCircle, ArrowLeft, ShoppingBasket, Star } from "lucide-react";
 import { useCart } from "@/components/cart-provider";
 import {
   CREDIT_CARD_DATA_ERROR,
@@ -490,10 +490,9 @@ export function CheckoutClient({
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="mb-6">
-        <p className="text-xs font-black text-penguin-pink-dark">結帳流程</p>
-        <h1 className="mt-1 text-3xl font-black text-penguin-gray sm:text-4xl">結帳</h1>
+        <h1 className="text-3xl font-black text-penguin-gray sm:text-4xl">結帳</h1>
         <p className="mt-2 text-sm font-bold text-gray-500">目前為測試結帳，不會串接正式付款或物流。</p>
-        <Link href="/cart" className="mt-3 inline-flex items-center gap-1.5 text-sm font-black text-penguin-pink-dark transition hover:text-penguin-pink">
+        <Link href="/cart" className="mt-3 inline-flex items-center gap-1.5 text-sm font-black text-penguin-gray transition hover:text-penguin-pink-dark">
           <ArrowLeft size={15} />
           返回購物車
         </Link>
@@ -748,7 +747,7 @@ export function CheckoutClient({
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="line-clamp-2 text-sm font-black leading-5 text-penguin-gray">{item.productName}</p>
-                    {item.variantSpec ? <p className="mt-1 text-xs font-black text-penguin-pink-dark">規格：{item.variantSpec}</p> : null}
+                    {item.variantSpec ? <p className="mt-1 text-xs font-black text-penguin-gray">規格：{item.variantSpec}</p> : null}
                     <p className="mt-1 text-xs font-bold text-gray-500">{formatPrice(item.unitPrice)} × {item.quantity}</p>
                   </div>
                   <p className="shrink-0 text-sm font-black text-penguin-gray">{formatPrice(item.subtotal)}</p>
@@ -766,8 +765,9 @@ export function CheckoutClient({
                 <span>{formatPrice(draft.amounts.shippingFee)}</span>
               </div>
               {showFreeShippingHint ? (
-                <p className="text-xs font-bold text-penguin-pink-dark">
-                  再買 {formatPrice(amountUntilFreeShipping)} 即可免運
+                <p className="flex items-center gap-1 text-xs font-bold text-penguin-gray">
+                  <Star size={12} className="shrink-0 fill-current" aria-hidden="true" />
+                  （再買 {formatPrice(amountUntilFreeShipping)} 即可免運）
                 </p>
               ) : null}
               <div className="flex justify-between gap-4">
