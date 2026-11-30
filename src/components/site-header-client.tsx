@@ -272,7 +272,10 @@ export function SiteHeaderClient({
         </div>
 
         <nav className={`${isOpen ? "block" : "hidden"} border-t border-penguin-pink bg-penguin-pink-light/70 lg:block lg:border-t-0`}>
-          <div className="nav-scrollbar mx-auto flex max-w-7xl gap-2 overflow-x-auto px-4 py-2 text-sm font-bold">
+          <div
+            className="nav-scrollbar mx-auto flex max-w-7xl gap-2 overflow-x-auto px-4 py-2 text-sm font-bold"
+            style={{ justifyContent: "safe center" }}
+          >
             {visibleNavigationItems.map((item) => {
               const isActive = isNavigationItemActive(item, pathname);
               return (
