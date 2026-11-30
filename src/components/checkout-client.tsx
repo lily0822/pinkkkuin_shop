@@ -658,31 +658,29 @@ export function CheckoutClient({
           {isStockCart ? (
             <FormSection title="付款方式">
               <div className="grid gap-3 sm:grid-cols-2">
-                {[
-                  { value: "credit_card" as PaymentMethod, label: "信用卡", note: "Visa、MasterCard、JCB。不加收刷卡手續費。" },
-                ].map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => selectPaymentMethod(option.value)}
-                    className={`rounded-2xl border-2 p-4 text-left transition ${
-                      form.paymentMethod === option.value
-                        ? "border-penguin-pink-dark bg-penguin-pink-light"
-                        : "border-penguin-peach bg-white hover:border-penguin-pink"
-                    }`}
-                  >
-                    <span className="block text-sm font-black text-penguin-gray">{option.label}</span>
-                    <span className="mt-1 block text-xs font-bold text-gray-500">{option.note}</span>
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => selectPaymentMethod("credit_card")}
+                  className={`rounded-2xl border-2 p-4 text-left transition ${
+                    form.paymentMethod === "credit_card"
+                      ? "border-penguin-pink-dark bg-penguin-pink-light"
+                      : "border-penguin-peach bg-white hover:border-penguin-pink"
+                  }`}
+                >
+                  <span className="block text-sm font-black text-penguin-gray">信用卡</span>
+                </button>
+                {/* LINE Pay 還沒串接：先顯示但停用，不能選、不能送出。 */}
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="flex cursor-not-allowed items-center justify-between gap-2 rounded-2xl border-2 border-[#06C755] bg-[#06C755] p-4 text-left opacity-70"
+                >
+                  <span className="block text-sm font-black text-white">LINE Pay</span>
+                  <span className="rounded-full bg-white/90 px-2 py-0.5 text-xs font-black text-[#058a3c]">即將開放</span>
+                </button>
               </div>
               <FieldError message={errors.paymentMethod} />
-
-              {form.paymentMethod === "credit_card" ? (
-                <div className="rounded-2xl border border-penguin-pink/40 bg-penguin-pink-light/60 p-4 text-sm font-bold leading-6 text-penguin-gray">
-                  按「前往付款」後會進入綠界科技的付款頁，在那裡輸入卡號。本站不會儲存你的信用卡資料。
-                </div>
-              ) : null}
             </FormSection>
           ) : (
             <FormSection title="付款方式">
