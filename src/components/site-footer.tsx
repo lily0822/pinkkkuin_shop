@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { getAppearanceSettings } from "@/lib/appearance-settings";
+import { cloudinaryTransform, getBrandSettings } from "@/lib/brand-settings";
 import { contactLinks } from "@/lib/site";
 import { POLICY_CONTACT } from "@/lib/policy-contact";
 
@@ -16,6 +17,8 @@ function handleFromUrl(url: string, fallback: string) {
 
 export async function SiteFooter() {
   const { siteInfo } = await getAppearanceSettings();
+  const brand = await getBrandSettings();
+  const logoUrl = brand.logoUrl ? cloudinaryTransform(brand.logoUrl, "f_auto,q_auto,w_160,c_limit") : "";
   const instagramUrl = siteInfo.instagramUrl || contactLinks.instagram;
   const lineUrl = siteInfo.lineUrl || contactLinks.line;
   const instagramHandle = handleFromUrl(instagramUrl, instagramUrl);
@@ -25,7 +28,13 @@ export async function SiteFooter() {
     <footer className="mt-16 border-t-4 border-penguin-pink bg-penguin-pink-light px-4 py-12 pb-24 text-center sm:pb-12">
       <div className="mx-auto max-w-xl space-y-4">
         <h2 className="flex items-center justify-center gap-2 text-lg font-black text-foreground">
-          🐧 小企鵝選物 - 日本限定連線代購
+          {logoUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={logoUrl} alt={`${brand.storeName} LOGO`} className="h-8 w-8 shrink-0 object-contain" />
+          ) : (
+            <span aria-hidden="true">🐧</span>
+          )}
+          小企鵝選物 - 日本限定連線代購
         </h2>
         <p className="text-xs leading-7 text-gray-500">
           <span className="block">專門收集日本限定、可愛雜貨、角色周邊與現貨選物。</span>
