@@ -6,11 +6,26 @@ import { getCachedAuthUser } from "@/lib/supabase/server";
 export const dynamic = "force-dynamic";
 
 export default async function CheckoutPage() {
-  const { data } = await getCachedAuthUser();
+  const { supabase, data } = await getCachedAuthUser();
   if (!data.user) {
     redirect(`/login?next=${encodeURIComponent("/checkout")}`);
   }
 
+  // 結帳頁第一次載入時帶入會員姓名、手機、Email；客人可以改，改了不會回寫會員資料。
+  // LINE 登入建立的帳號 Email 是系統假值（.invalid 結尾），不帶入，讓客人自己填。
+  const { data: profile } = await supabase
+    .from("member_profiles")
+    .select("display_name,phone")
+    .eq("user_id", data.user.id)
+    .maybeSingle();
+  const authEmail = data.user.email || "";
+  const email = authEmail.endsWith(".invalid") ? "" : authEmail;
+
   const shippingSettings = await getShippingSettings();
-  return <CheckoutClient shippingSettings={shippingSettings} />;
+  return (
+    <CheckoutClient
+      shippingSettings={shippingSettings}
+      initialCustomer={{ name: profile?.display_name || "", phone: profile?.phone || "", email }}
+    />
+  );
 }

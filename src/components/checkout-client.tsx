@@ -35,6 +35,19 @@ const initialForm: CheckoutForm = {
   note: "",
 };
 
+function buildInitialForm(initialCustomer?: { name: string; phone: string; email: string }): CheckoutForm {
+  if (!initialCustomer) return initialForm;
+  return {
+    ...initialForm,
+    customerName: initialCustomer.name || "",
+    customerPhone: initialCustomer.phone || "",
+    customerEmail: initialCustomer.email || "",
+    // 預設勾「同聯絡人」，收件人一併帶入。
+    recipientName: initialCustomer.name || "",
+    recipientPhone: initialCustomer.phone || "",
+  };
+}
+
 const CHECKOUT_DRAFT_KEY = "pinkkkuin_checkout_draft";
 
 type SelectedStoreInfo ={ storeId: string; storeName: string; storeAddress: string };
@@ -101,10 +114,16 @@ function TextInput({
   );
 }
 
-export function CheckoutClient({ shippingSettings }: { shippingSettings: ShippingSettings }) {
+export function CheckoutClient({
+  shippingSettings,
+  initialCustomer,
+}: {
+  shippingSettings: ShippingSettings;
+  initialCustomer?: { name: string; phone: string; email: string };
+}) {
   const router = useRouter();
   const { items, selectedItems, selectedLineCount, clearSelectedItems } = useCart();
-  const [form, setForm] = useState<CheckoutForm>(initialForm);
+  const [form, setForm] = useState<CheckoutForm>(() => buildInitialForm(initialCustomer));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
