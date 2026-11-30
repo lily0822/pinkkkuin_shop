@@ -291,6 +291,20 @@ export async function POST(request: NextRequest) {
   }
 
   const payload = normalizePayload(body);
+
+  // 聯絡資料（姓名/手機/Email）以會員資料為準，不信任前端送來的值：會員資料裡
+  // 有值的欄位一律由伺服器覆蓋（前端也把這三格鎖唯讀）。會員資料缺的欄位
+  // （例如 LINE 登入沒有真 Email）才採用客人自己填的值。
+  const { data: memberProfile } = await supabase
+    .from("member_profiles")
+    .select("display_name,phone")
+    .eq("user_id", userData.user.id)
+    .maybeSingle();
+  if (memberProfile?.display_name) payload.customer.name = text(memberProfile.display_name);
+  if (memberProfile?.phone) payload.customer.phone = text(memberProfile.phone);
+  const memberEmail = userData.user.email || "";
+  if (memberEmail && !memberEmail.endsWith(".invalid")) payload.customer.email = memberEmail;
+
   const validationError = validatePayload(payload);
   if (validationError) return jsonError(validationError);
 
