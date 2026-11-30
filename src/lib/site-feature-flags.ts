@@ -34,14 +34,24 @@ export type SiteFeatureFlagState = {
 };
 export type SiteFeatureFlagSettings = Record<SiteFeatureFlag, SiteFeatureFlagState>;
 
-function defaultState(): SiteFeatureFlagState {
-  return { enabled: true, message: DEFAULT_MESSAGE, maintenanceStart: "", maintenanceEnd: "" };
+// 預購這次（2026-11-30）改成專門給社群的人用，政策決定長期關閉，不是
+// 臨時維護，所以預設值改成 false——跟其他開關的「預設開啟，有事才臨時
+// 關」不一樣。這只影響「資料庫完全沒存過這個欄位」的情況；後台存檔過
+// 一次之後，存的值一律照存檔內容為準，不會再被這裡的預設值蓋掉，要
+// 重新開放只要去後台「網站功能開關」把「預購」打開存檔即可，不用改
+// 這支程式碼或重新部署。
+function defaultEnabled(flag: SiteFeatureFlag): boolean {
+  return flag !== "preorder";
+}
+
+function defaultState(flag: SiteFeatureFlag): SiteFeatureFlagState {
+  return { enabled: defaultEnabled(flag), message: DEFAULT_MESSAGE, maintenanceStart: "", maintenanceEnd: "" };
 }
 
 function defaultSettings(): SiteFeatureFlagSettings {
   const result = {} as SiteFeatureFlagSettings;
   SITE_FEATURE_FLAGS.forEach((flag) => {
-    result[flag] = defaultState();
+    result[flag] = defaultState(flag);
   });
   return result;
 }
@@ -60,7 +70,7 @@ function sanitizeSettings(input: Partial<Record<SiteFeatureFlag, unknown>>): Sit
       raw && typeof raw === "object"
         ? (raw as { enabled?: unknown; message?: unknown; maintenanceStart?: unknown; maintenanceEnd?: unknown })
         : {};
-    const enabled = typeof record.enabled === "boolean" ? record.enabled : true;
+    const enabled = typeof record.enabled === "boolean" ? record.enabled : defaultEnabled(flag);
     const message =
       typeof record.message === "string" && record.message.trim() ? record.message.trim().slice(0, MAX_MESSAGE_LENGTH) : DEFAULT_MESSAGE;
     result[flag] = {
