@@ -231,13 +231,16 @@
 
 整體規劃 6 階段（運費/移除宅配 → 超商選店 → 綠界付款 → 後台物流單 → 退款/黑名單 → 全流程測試）。**階段 1、2、3 已完成並部署 Staging。階段 4（後台物流單/標籤/狀態通知）、5（退款/黑名單）尚未開始。**
 
-**Production 現況（2026-11-17，部分上線）**：程式碼 + 9 支 SQL 已上線 Production。待辦：綠界正式金鑰、`120001` 這批 SQL、換網址、升級 Supabase Pro 方案。上線前務必依下方「SQL 檔案現況」表的建議順序，確認 `pg_cron` 已啟用、Vercel Production 環境變數已填妥、寄信設定測過、做過一筆小額真實測試。
+**⚠️ Production 現況（2026-11-30 更新，請務必先讀這段再動 Production 相關任何東西）**：**Production 目前實際在跑的是另一個獨立分支 `release/card-only`**（不是這份 `official-next`、也不是舊版 `9b355b8`／`release/policy-pages`），由另一個 git worktree
+（`C:\Users\lily.deng\Desktop\pinkkkuin_shop-release-policy-pages`）維護，已經 push 到 `origin/release/card-only` 並部署上線。這個分支的根是 `release/policy-pages`（`657e338`，再往上是 `9b355b8`），只 cherry-pick／移植了少數幾個功能上去（結帳只留信用卡、結帳頁多項改版、頁尾/聯絡頁改版等，見下面「release/card-only 現況」），**完全不含** `official-next` 這份工作目錄累積的其他功能（註冊精靈、後台新版面、黑名單強化等）。
 
-**綠界審核用最小版本（2026-11-18，已準備好，尚未部署）**：綠界退回審核，要求銷售網頁加註客服 Email/電話。目前線上 Production 仍是 `9b355b8`（舊註冊表單）；`official-next` 最新版含未驗完的註冊精靈與後台新版面、Production 的 Supabase 信件設定也沒做，不能直接整版部署。已在獨立 git worktree 另開分支 `release/policy-pages`（從 `9b355b8` 分出，commit `657e338`，不在 `official-next` 這個工作目錄上），只從 `b29da70` 選擇性帶入退換貨說明／隱私權政策頁＋頁尾聯絡資訊（含新增的客服信箱純文字顯示），刻意不帶註冊精靈/補資料門禁/手機驗證/後台版面等其他變更。匯出資料夾：`C:\Users\lily.deng\Desktop\pinkkkuin_shop-policy-pages-export-20261118`（`git archive` + 後台 submodule 另外匯出於 `9b355b8` 當時版本 `3097fa7` + `.vercel/project.json`）。已跑過 build/tsc 與本機啟動驗證（/returns、/privacy 200、未登入可開、頁尾顯示統編與客服信箱、結帳頁連結顯示），只準備未部署，等使用者核准後再用這個匯出資料夾跑 `vercel deploy --prod`。
+**`official-next` 這份工作目錄的 128+ 個本機 commit 全部還沒 push、也還沒合併進 Production 在跑的分支**，使用者要自己 review 後才會決定如何處理，目前純粹是本機存著。**兩個分支已經不是「谁包含誰」的關係，而是各自獨立演進、部分功能互相移植**——這次（2026-11-30）已經把 `release/card-only` 在 `2dc461f` 之後新增的全部改動（結帳頁會員資料預填/鎖定/伺服器覆蓋、付款方式信用卡+LINE Pay、7-11 取貨方式改版、頁尾/聯絡頁改版、全站粉色小標移除等）手動移植回 `official-next`（commit `8900dba`／`a482f2b`／`a98f300`／`ff17360`，**只到本機，沒有 push**），移植時刻意跟 `official-next` 自己既有的機制（結帳頁 complete-profile 門禁、姓名驗證規則等）相容共存，不是整段覆蓋，細節見下面「下單規則」小節。反過來，`official-next` 這邊新增但 `release/card-only` 還沒有的東西（ATM 移除後的黑名單門檻隱藏、本文件其他大部分章節描述的功能）**沒有也不會自動回饋過去**，如果之後 Production 分支也需要這些功能，要再手動移植一次。
+
+**上線前待辦**：綠界正式金鑰、`120001` 這批 SQL、換網址、升級 Supabase Pro 方案。上線前務必依下方「SQL 檔案現況」表的建議順序，確認 `pg_cron` 已啟用、Vercel Production 環境變數已填妥、寄信設定測過、做過一筆小額真實測試。
 
 ### 下單規則（現貨訂單）
 - 宅配永久關閉；現貨購物車只能選 7-11 超商取貨；面交只給預購用；現貨跟預購不能同一次結帳混買。
-- **付款方式只剩信用卡（2026-11-26 拿掉 ATM 轉帳，commit `a5e3c52`）**：`checkout-client.tsx` 付款方式只顯示信用卡且預設選好；`api/orders/route.ts` 伺服器端驗證只接受 `payment.method==="credit_card"`，送 `atm` 一律回「請選擇付款方式。」（已用真實測試帳號+真實商品走過結帳頁＋直接呼叫 API 雙重驗證過，測試帳號測完已刪除）。原因：ATM 待付款期間要保留庫存、逾期沒有通知、退款要人工轉帳，維護成本高。**LINE Pay 還沒做，這次沒有碰，之後要做是另一輪工作。**只動 Staging 範圍的程式碼跟文字，**但這次只到本機 commit，使用者要求先不部署/不 push，等她自己再看一輪**，部署狀態請重新核對（見文件最上面「部署狀態查法」）。
+- **付款方式只剩信用卡（2026-11-26 拿掉 ATM 轉帳，commit `a5e3c52`；2026-11-30 又疊上結帳頁會員資料預填/鎖定與 LINE Pay 停用選項，commit `8900dba`）**：`checkout-client.tsx` 付款方式顯示信用卡（已預設選好）＋停用的 LINE Pay（標「即將開放」）；`api/orders/route.ts` 伺服器端驗證只接受 `payment.method==="credit_card"`，送 `atm` 一律回「請選擇付款方式。」（已用真實測試帳號+真實商品走過結帳頁＋直接呼叫 API 雙重驗證過，測試帳號測完已刪除）。原因：ATM 待付款期間要保留庫存、逾期沒有通知、退款要人工轉帳，維護成本高。**LINE Pay 還沒做，按鈕先停用，之後要做是另一輪工作。**這些都只到 `official-next` 本機 commit，**沒有 push**，部署狀態請重新核對（見文件最上面「部署狀態查法」）。**Production 實際在跑的 `release/card-only` 分支是另外獨立 cherry-pick 了 `a5e3c52` 上去的（已部署），跟這份 `official-next` 本機版本是同一個邏輯改動、但各自獨立的 commit，不要搞混。**
 - 運費：後台「運營管理 > 運費設定」，伺服器端重新計算，不信任前端金額。
 - 7-11 選店：綠界電子地圖 API，選店結果存在簽章 httpOnly cookie（不是伺服器端表），下單時只採用 cookie 裡的門市資料。⚠️ 電子地圖回傳沒有官方簽章可驗證來源，只能靠一次性 nonce 比對。**目前門市選擇功能本身還沒啟用**（下一階段串接物流前不會建立正式超商取貨訂單），這也是這次 ATM 移除驗證時無法走到「真的導去綠界付款頁」那一步、只能驗證到伺服器驗證層的原因，不是這次改動造成的新問題。
 - 收件人姓名/手機依綠界 C2C 規則驗證（中文姓名需 2~5 個字，不能中英文混用）；購物須知必勾選（伺服器端也擋）。
@@ -256,6 +259,8 @@
 **黑名單跟 ATM 移除的關係**：「刷卡不付款」維持現況不計入黑名單（`cancel_reason='payment_abandoned'`，不累計——看不出是惡意還是銀行擋刷，信用卡沒付款不出貨也沒損失）。ATM 已移除後「ATM 逾期未付款」計數不會再增加，但 SQL／既有計數資料都沒有清理或改動。**後台黑名單頁「ATM 逾期」相關欄位已依使用者決定隱藏（2026-11-26，子模組本機 commit `36f0b1d`）**：門檻次數卡片的「ATM 逾期未付（次）」輸入框、列表的「ATM 逾期次數」欄位都用 CSS/行內 `display:none` 隱藏（`.backend-product-publish/lily-backend.html`，門檻輸入框在「門檻次數」卡片內、表格欄位隱藏用全站共用的 `.blacklist-table th:nth-child(4), .blacklist-table td:nth-child(4) { display:none !important; }`，手機卡片版同步補了 `td:nth-child(5)` 的 `grid-column:1/-1` 避免留空白）；只是隱藏，**資料庫欄位／計數邏輯／`src/lib/blacklist.ts`／`src/app/api/backend/blacklist/route.ts`／`src/app/api/backend/members/route.ts` 完全沒動**，之後要恢復顯示只要刪掉那幾條新增的 CSS/行內 style。已用 Playwright 驗證：隱藏後「包裹未取（次）」門檻可以正常單獨修改並儲存（送出的 payload 仍會帶著 ATM 門檻原值一起送，不會連動壞掉），桌機 1280／手機 390 都沒有版面跑位。黑名單列表每筆資料「備註」欄若是系統自動列入的 ATM 逾期項目，仍會顯示「系統自動：ATM逾期」字樣（這個沒有一併隱藏，不在使用者這次的要求範圍內，如果也要藏要再確認一次）。
 
 **對外文字同步更新**：`/returns`、`/faq`、`/guide` 三頁拿掉「匯款」「ATM」「賣貨便」字樣（`/faq`「可以匯款嗎？」整題直接拿掉，「付款方式」「LINE Pay」兩題改寫；`/guide`「付款方式」「出貨方式」兩段重寫）；結帳頁購物須知「逾期未付款或逾期未取貨各累計3次」改成「逾期未取貨累計3次」（ATM 移除後不會再有逾期未付款的情況）。
+
+**2026-11-30 從 release/card-only 移植過來的其餘文字/版面變動（commit `a482f2b`／`a98f300`／`ff17360`，只到本機）**：全站 `SectionHeading` 的粉色英文小標（eyebrow）全部拿掉（Admin/Campaign/FAQ/Guide/Policy×2，Contact 也拿掉並改標題），跟先前已經拿掉的部分一致；聯絡頁 `/contact` 拿掉「下單流程」卡片（下單已經是真的結帳，不是私訊），官方帳號改 IG/LINE/Email 三行文字連結並拉寬，標題簡化成「聯絡我們」；頁尾加入後台品牌 LOGO（沒設定時退回 🐧）、標題改灰黑色、說明文字分兩行、IG/LINE 也改文字連結；`src/lib/site.ts` 新增 `handleFromUrl()` 共用函式（頁尾/聯絡頁共用，從設定的網址自動取出帳號顯示用的最後一段）；會員專區按鈕（電腦版標頭）改淡綠色系。**登入/註冊「功能暫未開放」卡片（`FeatureDisabledNotice`）跟結帳表單本身還有同樣風格的粉色小標，這次沒有一起處理，不在「SectionHeading 的 eyebrow」這個明確範圍內，列出來給之後參考。**
 
 ### 「我的訂單」改版（已部署 Staging）
 表格呈現、現貨訂單只顯示付款/出貨兩個狀態、已取消訂單顯示淺色 X、展開明細改商品表格（伺服器端讀圖）。
