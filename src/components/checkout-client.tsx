@@ -696,12 +696,11 @@ export function CheckoutClient({
             <textarea
               value={form.note}
               onChange={(event) => update("note", event.target.value)}
-              rows={4}
-              className="w-full rounded-2xl border-2 border-penguin-peach bg-white px-4 py-3 text-sm font-bold text-penguin-gray outline-none transition focus:border-penguin-pink"
+              rows={1}
+              className="min-h-12 w-full rounded-2xl border-2 border-penguin-peach bg-white px-4 py-3 text-sm font-bold text-penguin-gray outline-none transition focus:border-penguin-pink"
               placeholder="有需要提醒小企鵝的事情可以寫在這裡"
             />
             <FieldError message={errors.note} />
-            <p className="text-xs font-bold text-gray-400">請勿填寫信用卡資料。</p>
           </FormSection>
 
           {isStockCart ? (
