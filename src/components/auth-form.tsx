@@ -121,8 +121,7 @@ export function AuthForm({ mode, nextPath = "/member" }: AuthFormProps) {
 
   return (
     <form onSubmit={handleSubmit} className="mx-auto w-full max-w-md rounded-[28px] border-2 border-penguin-peach bg-white p-6 shadow-sm sm:p-8">
-      <p className="text-xs font-black uppercase tracking-[0.24em] text-penguin-pink-dark">Pinkkkuin Member</p>
-      <h1 className="mt-2 text-3xl font-black text-penguin-gray">{text.title}</h1>
+      <h1 className="text-3xl font-black text-penguin-gray">{text.title}</h1>
 
       <div className="mt-7 space-y-4">
         {needsEmail ? (
