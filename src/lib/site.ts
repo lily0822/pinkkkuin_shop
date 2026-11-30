@@ -9,6 +9,17 @@ export const navItems = [
   { href: "/contact", label: "聯絡小企鵝" },
 ];
 
+// 從連結取出帳號顯示用：Instagram 取網址最後一段，LINE 取 /ti/p/ 後面（含 @）。
+export function handleFromUrl(url: string, fallback: string) {
+  try {
+    const parts = new URL(url).pathname.split("/").filter(Boolean);
+    const last = decodeURIComponent(parts[parts.length - 1] || "");
+    return last || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export const contactLinks = {
   instagram: "https://www.instagram.com/pinkkkuin.jp/",
   line: "https://line.me/R/ti/p/@pinkkkuin",
