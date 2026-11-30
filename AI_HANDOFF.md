@@ -7,27 +7,32 @@
 `96038ca`、push 到 `origin/release/card-only`、部署上線）。這份是「只整理、不部署」任務的現況，取代
 （不是附加在）任何更早版本的描述。
 
-- **目前 HEAD：`d774ebb`**（`96038ca` 之後新增 2 個 commit，已經 `git push origin release/card-only`，
+- **目前 HEAD：`2faaa85`**（`96038ca` 之後新增 3 個 commit，已經 `git push origin release/card-only`，
   **沒有 `vercel deploy --prod`、沒有 promote**，部署要等使用者明確說可以才做）：
   1. `85f9a24` 拿掉全站粉色英文小標與已過時文字、聯絡頁標題簡化——SectionHeading 的 `eyebrow` 全部拿掉
      （Admin／Campaign／FAQ／Policy×2，跟先前已經拿掉的 CONTACT／GUIDE 一致）；聯絡頁標題
      「聯絡我們 / 下單方式」改成「聯絡我們」，副標改成「有任何問題歡迎透過以下方式聯絡我們，我們會
      盡快回覆。」（原本「目前採私訊下單…」已經不符合現況，下單流程已經移除）。
-     **沒有動**：登入/註冊「功能暫未開放」卡片（`FeatureDisabledNotice`）跟結帳表單本身的粉色小標——
-     那是不同元件，不在這次「SectionHeading 的 eyebrow」範圍內，列出來給使用者參考要不要一起處理。
   2. `d774ebb` 結帳頁拿掉「目前為測試結帳，不會串接正式付款或物流。」（Production 已經是真實付款，這句
      跟事實不符）；「取貨方式」7-11 超商取貨原本是左右兩個框，改成合併成一個寬框：左邊「7-11 超商
      取貨」＋選好門市後補一行「7-ELEVEN｜門市名稱」（只留品牌＋門市名稱，不顯示編號與地址），最右邊
      是「選擇門市」／選完變「更換門市」的按鈕；拿掉框內「店到店，寄到你選的 7-11 門市…」跟框下方
      「包裹到店後，超商會以簡訊或 App 通知取貨…」兩段說明文字，框內文字統一 `text-penguin-gray`。
-  - `npm run build`／`npx tsc --noEmit` 都乾淨（這次環境有 Playwright 可用，但這兩項都是純文字/樣式
+  3. `2faaa85`（2026-11-30，使用者確認後收尾）拿掉登入/註冊「功能暫未開放」卡片
+     （`feature-disabled-notice.tsx`，拿掉 `eyebrow` prop 跟顯示用的粉色小標，login/signup 呼叫端
+     原本傳的 `eyebrow="Pinkkkuin Member"` 一併拿掉）跟登入/註冊/忘記密碼/重設密碼共用表單
+     （`auth-form.tsx`）最上面的「Pinkkkuin Member」粉色小標，跟上面第 1 點的 SectionHeading eyebrow
+     同風格收尾，**全站粉色英文小標到這裡已經全部處理完**。
+  - `npm run build`／`npx tsc --noEmit` 都乾淨（這次環境有 Playwright 可用，但這幾項都是純文字/樣式
     改動，用 build+程式碼審查確認已經足夠，沒有另外跑瀏覽器截圖）。
 - **再更早一輪（`3cb7160`→`96038ca`，已完成，見 commit log，這裡不重複展開每一條）**：結帳頁自動帶入
   並鎖定會員聯絡資料（姓名/手機/Email，LINE 假 email 排除在外）、訂單 API 伺服器端用會員資料覆蓋
   聯絡資訊、付款方式改成信用卡＋LINE Pay（LINE Pay 停用標「即將開放」）、備註框縮小拿掉信用卡提示文字、
   結帳頁多處文字改灰黑色、頁尾改版（LOGO／灰黑標題／IG-LINE 文字連結）、聯絡頁拿掉下單流程卡片、會員
-  專區按鈕改綠色系。**這一輪（commit `23c5e19`～`96038ca`）尚未回饋合併進 `official-next`**，
-  `official-next` 工作目錄那邊有自己的 128 個本機 commit（含獨立做的結帳預填/ATM 移除/後台等），兩邊
+  專區按鈕改綠色系。**這一輪（commit `23c5e19`～`96038ca`）加上上面第 1、2、3 點（`85f9a24`／
+  `d774ebb`／`2faaa85`）已經全部在 2026-11-30 手動移植回 `official-next`**（commit `8900dba`／
+  `a482f2b`／`a98f300`／`ff17360`／`063afaa`，只到 `official-next` 本機，沒有 push）。`official-next`
+  工作目錄那邊有自己的 130+ 個本機 commit（含獨立做的結帳預填/ATM 移除/後台等），兩邊
   要合併是另一個任務，不是這個 worktree 自己能做的事——合併現況請查 `official-next` 自己的
   `AI_HANDOFF.md`。
 - **最初的 ATM 移除套用（`657e338`→`3cb7160`）**：把 official-next 上 commit `a5e3c52`（結帳只保留
