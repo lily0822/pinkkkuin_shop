@@ -13,7 +13,7 @@ export default async function ContactPage() {
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-      <SectionHeading title="聯絡我們 / 下單方式" description="目前採私訊下單，客服會協助確認庫存、金額與付款方式。" />
+      <SectionHeading title="聯絡我們" description="有任何問題歡迎透過以下方式聯絡我們，我們會盡快回覆。" />
       <section className="mt-7 rounded-[8px] border border-border bg-white p-6">
         <h2 className="font-black">官方帳號</h2>
         <ul className="mt-5 grid gap-3 text-sm font-bold text-foreground">

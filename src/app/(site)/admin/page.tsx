@@ -4,7 +4,6 @@ export default function AdminPage() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
       <SectionHeading
-        eyebrow="Admin"
         title="後台商品管理"
         description="第一版先完成前台商品型錄。後台將於 Phase 2 加入管理員登入、商品新增 / 編輯 / 刪除、圖片管理與公告管理。"
       />

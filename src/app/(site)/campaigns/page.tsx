@@ -16,7 +16,7 @@ const campaigns = [
 export default function CampaignsPage() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-      <SectionHeading eyebrow="Campaign" title="連線 / 活動資訊" description="目前連線、預購、滿額折扣與免運資訊都會整理在這裡。" />
+      <SectionHeading title="連線 / 活動資訊" description="目前連線、預購、滿額折扣與免運資訊都會整理在這裡。" />
       <div className="mt-7 grid gap-4">
         {campaigns.map((campaign) => (
           <article key={campaign.title} className="rounded-[8px] border border-border bg-white p-6">
