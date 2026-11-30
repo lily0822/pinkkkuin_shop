@@ -1,19 +1,8 @@
 import Link from "next/link";
 import { getAppearanceSettings } from "@/lib/appearance-settings";
 import { cloudinaryTransform, getBrandSettings } from "@/lib/brand-settings";
-import { contactLinks } from "@/lib/site";
+import { contactLinks, handleFromUrl } from "@/lib/site";
 import { POLICY_CONTACT } from "@/lib/policy-contact";
-
-// 從連結取出帳號顯示用：Instagram 取網址最後一段，LINE 取 /ti/p/ 後面（含 @）。
-function handleFromUrl(url: string, fallback: string) {
-  try {
-    const parts = new URL(url).pathname.split("/").filter(Boolean);
-    const last = decodeURIComponent(parts[parts.length - 1] || "");
-    return last || fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 export async function SiteFooter() {
   const { siteInfo } = await getAppearanceSettings();
