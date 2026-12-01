@@ -208,7 +208,78 @@ export async function GET(request: NextRequest) {
       };
     }
 
-    function sumOrders(relatedOrders: OrderRow[]): number {
+    type HeaderSummary = {
+  remittanceCount: number;
+  remittedAmount: number;
+  remittedAmountHasAnomaly: boolean;
+  estimatedAmount: number;
+  actualPayableKnown: boolean;
+  actualPayable: number | null;
+  refundAmount: number | null;
+  inProgressPieces: number;
+};
+
+// 匯款紀錄頁改版（每人一張卡標頭下方的摘要列）：這組數字跟上面既有的
+// orderSettlement/summary（待退款／待補款／未匯款，用「分期付款」式的
+// owed/refundDue 模型）是故意分開的獨立算法，直接對應使用者這次確認過
+// 的新規格，不是舊模型的別名：
+//   匯款金額＝客人回報金額加總（空白/非數字當 0，用
+//     remittedAmountHasAnomaly 標記），系統金額不計入計算。
+//   預估金額＝這個人全部商品（不論買到/沒買到/採買中）＝單價×訂購數量
+//     的加總。
+//   實際應付＝只加總「買到」的商品（單價×買到數量）；只要還有任何一筆
+//     「採買中」（purchased_quantity 是 null，兩個按鈕都還沒按）就整個
+//     視為未知（actualPayableKnown=false），不要算出一個會誤導退款的
+//     暫定數字。
+//   應退款＝匯款金額－實際應付，只有在實際應付已知且差額 > 0 時才有值。
+function buildCustomerHeaderSummary(
+  scopedOrders: OrderRow[],
+  scopedRemittances: { amount: number | null }[],
+): HeaderSummary {
+  let remittedAmount = 0;
+  let remittedAmountHasAnomaly = false;
+  scopedRemittances.forEach((remittance) => {
+    if (remittance.amount === null || !Number.isFinite(remittance.amount)) {
+      remittedAmountHasAnomaly = true;
+      return;
+    }
+    remittedAmount += remittance.amount;
+  });
+
+  let estimatedAmount = 0;
+  let actualPayable = 0;
+  let hasInProgress = false;
+  let inProgressPieces = 0;
+  scopedOrders.forEach((order) => {
+    const unitPrice = effectiveLivestreamUnitPrice(order.seller_unit_price, order.customer_unit_price, order.unit_price) ?? 0;
+    const orderedQty = Number(order.quantity || 1);
+    estimatedAmount += unitPrice * orderedQty;
+    const purchased =
+      order.purchased_quantity === null || order.purchased_quantity === undefined ? null : Number(order.purchased_quantity);
+    if (purchased === null) {
+      hasInProgress = true;
+      inProgressPieces += orderedQty;
+    } else {
+      actualPayable += unitPrice * purchased;
+    }
+  });
+
+  const actualPayableKnown = !hasInProgress;
+  const rawRefund = actualPayableKnown ? remittedAmount - actualPayable : null;
+
+  return {
+    remittanceCount: scopedRemittances.length,
+    remittedAmount,
+    remittedAmountHasAnomaly,
+    estimatedAmount,
+    actualPayableKnown,
+    actualPayable: actualPayableKnown ? actualPayable : null,
+    refundAmount: rawRefund !== null && rawRefund > 0 ? rawRefund : null,
+    inProgressPieces: hasInProgress ? inProgressPieces : 0,
+  };
+}
+
+function sumOrders(relatedOrders: OrderRow[]): number {
       return relatedOrders.reduce((sum, order) => {
         const unitPrice = effectiveLivestreamUnitPrice(order.seller_unit_price, order.customer_unit_price, order.unit_price) ?? 0;
         const quantity = effectiveLivestreamQuantity(order.purchased_quantity, order.quantity);
@@ -306,6 +377,7 @@ export async function GET(request: NextRequest) {
       const scopedRemittances = sessionIdFilter
         ? remittanceList.filter((remittance) => sessionIdMatchesFilter(remittance.sessionId))
         : remittanceList;
+      const headerSummary = buildCustomerHeaderSummary(scopedOrders, scopedRemittances);
 
       // 階段二（結算模型）：「未匯款」改用 owed>0 判斷，取代原本的
       // payment_status==='unpaid'——新模型下 payment_status==='confirming'
@@ -358,7 +430,7 @@ export async function GET(request: NextRequest) {
       // 客人卡底下仍會列出他所有場次的匯款列，跟「只看這個場次」的篩選
       // 預期不符。scopedRemittances 跟 summary 用的是同一份，不用再算
       // 一次（summary 的算法完全不受影響）。
-      return { lineUserId: userId, lineDisplayName, binding, remittances: scopedRemittances, unpaid, summary };
+      return { lineUserId: userId, lineDisplayName, binding, remittances: scopedRemittances, unpaid, summary, headerSummary };
     });
 
     if (q) {
