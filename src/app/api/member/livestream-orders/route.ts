@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { PHOTO_BUCKET } from "@/lib/line/livestream-orders";
 import { effectiveLivestreamUnitPrice, effectiveLivestreamQuantity } from "@/lib/line/livestream-pricing";
+import { getCurrentOrMostRecentSession } from "@/lib/line/livestream-sessions";
 import { isMemberDisabled } from "@/lib/member/status";
 import { authJsonError, createSupabaseRouteClient } from "@/lib/supabase/route";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
@@ -31,10 +32,20 @@ export async function GET(request: NextRequest) {
   }
 
   const service = createSupabaseServiceClient();
+
+  // 匯款紀錄頁改版：會員中心查自己的連線下單紀錄這次也比照 /live/orders
+  // （LINE magic link 那頁）同一套定義——只看「當下連線中」的場次，沒有
+  // 連線中就退而求其次看「最近一場已經開始的場次」，直到下一場開始才換
+  // 掉，避免舊場次「沒匯款」的舊資料混進客人自己看到的畫面。一場都還
+  // 沒建立過（理論上不會發生，防呆用）就不篩選 session_id，顯示全部，
+  // 總比給客人一個空白頁好。這裡只過濾場次，不額外回傳匯款紀錄明細
+  // （使用者這次明確決定會員中心不顯示匯款原始資料）。
+  const session = await getCurrentOrMostRecentSession(service);
+
   // 連線代購下單改版：只顯示真的送出過的訂單——order_status 預設排除
   // staged（客人還沒送出的暫存照片）跟 cancelled（第二階段起客人可以
   // 在 /live/orders 自助取消，取消後是軟刪除，這裡不該再顯示）。
-  const { data: rows, error } = await service
+  let query = service
     .from("community_livestream_orders")
     .select(
       "id, product_name, quantity, unit_price, customer_unit_price, seller_unit_price, purchased_quantity, purchase_status, payment_status, photo_storage_path, created_at",
@@ -43,6 +54,9 @@ export async function GET(request: NextRequest) {
     .eq("order_status", "submitted")
     .order("created_at", { ascending: false })
     .limit(100);
+  if (session) query = query.eq("session_id", session.id);
+
+  const { data: rows, error } = await query;
 
   if (error) return authJsonError("連線下單紀錄讀取失敗，請稍後再試。");
 
