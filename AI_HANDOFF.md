@@ -95,6 +95,12 @@
 
 **已套用到 Staging 的 migration**（由新到舊，`202610140001` 之後的記錄見下方各功能區）：`202610170001`～`202610290005` 全系列（場次/訂單狀態/結算模型/社群綁定/商品分類等）。**`202610290005`（商品分類一般/扭蛋）已同時套用到 Production 並驗證**——這是目前這整套 LINE livestream 功能唯一已上線 Production 的部分，其餘全部只在 Staging。
 
+**後台匯款紀錄頁改版＋客人端只看連線中/最近場次（2026-12-01，只動 Staging，commit `e921b9a`／`3e06715`／後台 submodule `6aa0323`）**：
+- **預設場次**：後台「匯款紀錄」開啟時優先選「連線中」的場次（沿用既有 `communityLivestreamSessionStatus` 判斷），沒有連線中就退回「最近的一個場次」——定義跟 `src/lib/line/livestream-sessions.ts` 的 `getCurrentOrMostRecentSession()`（客人查詢訂單頁本來就在用）完全一致：場次依開始時間新到舊排序，取第一個已經開始的；全部都還沒開始就退回最早要開始的那個。只在本頁第一次載入套用一次，使用者手動切換（含切回「全部場次」）不會被覆蓋。
+- **卡片改版**：每位客人一張卡只剩一個展開鈕（拿掉原本每筆匯款／未匯款各自的展開鈕），標頭下方新增一行摘要（匯款N筆／匯款金額／預估金額／實際應付／應退款，算法見 `route.ts` 的 `buildCustomerHeaderSummary`，是跟既有 `orderSettlement`/`summary` 故意分開的獨立算法，不要搞混）；商品從兩欄（有買到／沒買到）改成三欄（＋採買中，對應 `purchased_quantity` 為 null/0/>0），採買中沿用既有的灰色 `--cr-unpaid-*` 色票。商品縮圖改 40px，點擊開共用的 `openImagePreview`（新增可選 `caption` 參數顯示商品名稱，既有呼叫端不受影響），✕／點空白處／Esc 都可關閉。已用 Staging 真實資料＋手動建立的測試場次/客人（多匯/少匯/剛好/完全沒匯款/採買中/有圖無圖商品）端到端測過。
+- **客人端查詢**：`src/app/api/member/livestream-orders/route.ts`（會員中心）這次也比照 `/live/orders`（LINE magic link 查詢頁，原本就已經在用 `getCurrentOrMostRecentSession()`）加上同一套場次篩選，避免客人在會員中心看到舊場次的歷史訂單。**這次只加場次篩選，會員中心依然不顯示匯款原始資料**（使用者明確決定不擴大範圍）。
+- **後台 submodule 這次維持「只留本機、不 push」的既有慣例**——中途一度發現並 push 了一個 `origin/official-next` 分支要補救另一個未推送的歷史缺口，使用者已經用 `git push origin --delete official-next` 刪掉，之後不要重複做這件事。
+
 **⚠️ Rich Menu（真實帳號，1,546 位好友）**：任何會觸發下單流程的 Rich Menu，**絕對不要**設成全體預設（`POST /v2/bot/user/all/richmenu/{id}` 或 LINE console 的「設為預設圖文選單」）。測試一律用 `scripts/line-line-link-rich-menu-to-user.js` 只連結單一測試帳號，測完 `--unlink` 移除。目前整套流程都只在本機用模擬 webhook 測試過，**Staging 還沒綁定真實 LINE 官方帳號**，還沒有人用真實 LINE App 走過一次完整流程。
 
 **已知殘留/風險（不影響功能，供之後處理）**：
