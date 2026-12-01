@@ -26,7 +26,7 @@ function authEndpoint(mode: AuthMode) {
   return "/api/auth/reset-password";
 }
 
-function GoogleButton({ nextPath }: { nextPath: string }) {
+export function GoogleButton({ nextPath }: { nextPath: string }) {
   return (
     <form action="/api/auth/google/start" method="get">
       <input type="hidden" name="next" value={nextPath} />
