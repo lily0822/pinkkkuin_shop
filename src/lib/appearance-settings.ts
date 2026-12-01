@@ -44,6 +44,12 @@ export type SiteNavigationItem = {
 export type SiteInfo = {
   instagramUrl: string;
   lineUrl: string;
+  // 顯示用的帳號文字（例如「@pinkkkuin」），不是網址本身——後台的 LINE／
+  // IG 連結常常是短網址，從網址自動取出的最後一段對客人來說沒有意義、
+  // 也無法拿去搜尋加好友。留空時前台退回舊行為（從網址自動取出最後一段，
+  // 見 src/lib/site.ts 的 handleFromUrl）。
+  instagramDisplayName?: string;
+  lineDisplayName?: string;
   contactEmail?: string;
   description?: string;
   faviconUrl?: string;
@@ -274,6 +280,8 @@ function normalizeSiteInfo(row?: ScheduleSettingRow): SiteInfo {
   return {
     instagramUrl: String(parsed.instagram_url || parsed.instagramUrl || DEFAULT_SITE_INFO.instagramUrl).trim(),
     lineUrl: String(parsed.line_url || parsed.lineUrl || DEFAULT_SITE_INFO.lineUrl).trim(),
+    instagramDisplayName: String(parsed.instagram_display_name || parsed.instagramDisplayName || "").trim() || undefined,
+    lineDisplayName: String(parsed.line_display_name || parsed.lineDisplayName || "").trim() || undefined,
     contactEmail: String(parsed.contact_email || parsed.contactEmail || "").trim() || undefined,
     description: String(parsed.description || DEFAULT_SITE_INFO.description || "").trim(),
     faviconUrl: String(parsed.favicon_url || parsed.faviconUrl || "").trim() || undefined,

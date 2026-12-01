@@ -10,8 +10,8 @@ export async function SiteFooter() {
   const logoUrl = brand.logoUrl ? cloudinaryTransform(brand.logoUrl, "f_auto,q_auto,w_160,c_limit") : "";
   const instagramUrl = siteInfo.instagramUrl || contactLinks.instagram;
   const lineUrl = siteInfo.lineUrl || contactLinks.line;
-  const instagramHandle = handleFromUrl(instagramUrl, instagramUrl);
-  const lineHandle = handleFromUrl(lineUrl, lineUrl);
+  const instagramHandle = siteInfo.instagramDisplayName || handleFromUrl(instagramUrl, instagramUrl);
+  const lineHandle = siteInfo.lineDisplayName || handleFromUrl(lineUrl, lineUrl);
 
   return (
     <footer className="mt-16 border-t-4 border-penguin-pink bg-penguin-pink-light px-4 py-12 pb-24 text-center sm:pb-12">
