@@ -7,82 +7,56 @@
 `96038ca`、push 到 `origin/release/card-only`、部署上線）。這份是「只整理、不部署」任務的現況，取代
 （不是附加在）任何更早版本的描述。
 
-- **目前 HEAD：`83055c3`**（`2faaa85` 之後新增 4 個 commit＋這次的 handoff 更新，已經
-  `git push origin release/card-only`，**沒有 `vercel deploy --prod`、沒有 promote**，部署要等使用者
-  明確說可以才做）。這一輪（2026-11-30）是「導覽列置中／預購隱藏／購物須知改版／聯絡頁寬度／
-  LINE·IG顯示名稱」五項需求：
-  1. `4ccea64` **導覽列水平置中**（`site-header-client.tsx`）：用 `style={{ justifyContent: "safe center" }}`
-     inline style（不是 Tailwind class——`justify-[safe_center]` 這個任意值語法在這個專案的 Tailwind v4.2.4
-     不會生出對應 CSS，實測編譯後 CSS 完全沒有這條規則）。純 `justify-center` 會讓手機窄螢幕導覽列溢出時
-     第一個項目被推到負座標、永遠捲不到；`safe` 關鍵字可以在溢出時退回靠左，避免裁切。已用 Playwright
-     精確量測桌面（1280px，左右邊距各 417.15625px，置中）跟手機（390px，溢出但第一個連結 left=16px，
-     不是負值，沒有裁切）。
-  2. `2b3fbee` **預購功能全面隱藏**：先盤點才發現這套機制幾乎全部早就做好了（不是這次新建的）——
-     `isSiteFeatureEnabled("preorder")` 這個既有開關已經同時擋住：header 預購按鈕＋導覽項目
-     （`site-header.tsx`/`site-header-client.tsx`）、購物車抽屜預購分頁（`cart-provider.tsx`）、會員
-     「我的訂單」預購分頁（`member-orders-tabs.tsx`）、`/category/preorder` 直接網址（顯示「此分類暫未
-     開放」）、預購商品詳情頁直接網址（顯示「此商品暫未開放瀏覽」）、下單 API 伺服器端擋單
-     （`api/orders/route.ts`：購物車殘留預購商品結帳會收到「預購服務目前暫停，請稍後再試。」，不是只
-     擋前端入口）。這次實際改動只有兩件：(a) `site-feature-flags.ts` 把「資料庫從未存過這個欄位時」的
-     預設值從全部開啟改成「除了 preorder 都開啟、preorder 預設關閉」（這是長期政策關閉，跟其他開關
-     「預設開、臨時關」不一樣；只影響全新環境，既有存檔值不受影響）；(b) **直接把 Staging 資料庫
-     `schedule_settings`（type=`site-feature-flags`）裡已經存檔的 `preorder.enabled` 從 `true` 改成
-     `false`（只改這一項，其他 5 個開關完全沒動）**——因為 Staging 早就存過明確值，只改程式碼預設值
-     不會讓 Staging 的前台立即變化，已用 service-role key 直接寫入並用 curl／重啟 dev server 清快取驗證
-     「預購商品」「預購清單」字樣確實從首頁消失。**這是我這次直接做的 Staging 即時資料寫入，不是只改
-     程式碼，在這裡明確揭露。Production 要關閉預購，需要使用者自己到後台「網站功能開關」把預購關掉存檔
-     （我沒有 Production 存取權限，也不會去改）。**
-     - **舊客人預購訂單在會員專區看不到的影響**：會員「我的訂單」的預購分頁被整個隱藏後，之前下過預購
-       訂單的既有客人會在會員專區看不到那些舊訂單（資料沒有刪除，只是前台分頁被篩掉）。**使用者已確認
-       （2026-11-30）：先暫緩不處理，之後再決定**，這次不用做例外處理。
-     - 購物車裡殘留預購商品時結帳流程會被伺服器端擋下（上面已描述），沒有另外做「清除購物車殘留預購
-       商品」的 UI，因為前台已經沒有任何入口能把預購商品加進購物車。
-  3. `239c393` **購物須知改版＋聯絡頁加寬**：購物須知原本每個主題各自一張卡片，改成一張卡片用
-     `divide-y divide-border` 灰色分隔線分段；兩頁容器都從 `max-w-5xl` 改 `max-w-7xl`，對齊首頁／
-     現貨頁寬度。**「預購商品」「取消訂單規則（預購商品下單成立後不接受取消）」這兩段文字故意保留
-     原文沒動**，等使用者決定預購隱藏後這兩段要不要留/改/刪。其他內容頁（faq/privacy/returns/
-     campaigns/admin）維持 `max-w-5xl` 沒有一起加寬——使用者這次只點名購物須知跟聯絡頁，法規類文字
-     窄一點可能更好讀，先不擴大範圍，之後要加寬再說。
-  4. `83055c3` **後台新增「LINE/IG 顯示名稱」欄位**：後台 LINE/IG 連結常是短網址，前台原本自動從網址
-     取出的短碼（例如 `tsOeAu3`）客人看不懂、也無法搜尋加好友。後台「網站資訊」卡新增「LINE 顯示名稱」
-     「IG 顯示名稱」兩個選填文字欄位（`.backend-product-publish/lily-backend.html`：表單欄位＋
-     `parseSiteInfoSettings`／`siteInfoSettingsPayload`／`renderSiteInfoSettings`／
-     `saveSiteInfoSettings` 四處都已補齊，存檔鍵名 `instagram_display_name`/`line_display_name`）；
-     前台 `appearance-settings.ts` 的 `SiteInfo` 型別＋`normalizeSiteInfo()` 新增對應解析，頁尾
-     （`site-footer.tsx`）跟聯絡頁（`contact/page.tsx`）改成「有填這個欄位就顯示這段文字，連結還是用
-     後台設定的網址；沒填才退回舊的 `handleFromUrl()` 自動取碼」。IG 顯示名稱是比照 LINE 一起加的
-     （使用者原本只明確確認要加 LINE 顯示名稱），**使用者已確認（2026-11-30）：IG 顯示名稱欄位保留**。
-     - **後台這份是 Apps Script 以外的純 HTML/inline JS 檔，改完已經跑過語法檢查**（用 `new Function()`
-       解析每個 `<script>` 區塊，6 個區塊全部通過），但跟 Apps Script 的 `.gs` 檔不同，**這份
-       `lily-backend.html` 是跟著 storefront 一起部署到 Vercel Production 的**（見 AGENTS.md：
-       Production backend 讀的是部署包裡的 `.backend-product-publish/`），所以**不需要使用者手動在
-       Apps Script 後台重新建立部署**；只要下次 storefront 部署到 Production（且有把 submodule
-       一起匯出打包），這個新欄位就會跟著上線，不需要額外手動步驟。
-     - **這次順便發現並補的缺口**：backend submodule（`.backend-product-publish`）之前有一批推播
-       診斷按鈕收尾的 commit（`3097fa7` 等，約 220 個 commit 的分支）只存在 storefront 這個 release 分支
-       的 submodule 指標裡，但從來沒有被 push 到 backend 自己的 remote（`github.com/lily0822/
-       workspace.git`）過──也就是說只靠 clone backend 這個 repo 本身是解不出那個 commit 的，只是因為
-       沒人真的重新 clone 過才沒發現。這次順便把這整條分支連同這次的新 commit 一起建了一個
-       `origin/release/card-only` 分支 push 上去（backend repo 新增這個分支，沒有碰 backend 的
-       `main`／`release/2026-08-25`），補上這個缺口。**使用者已確認（2026-11-30）：這個分支保留就好，
-       不用刪。**
-  - `npm run build`／`npx tsc --noEmit` 都乾淨；用 Playwright 驗證過導覽列置中（桌面＋手機）、首頁／
-    `/category/preorder` 已經沒有任何「預購商品」「預購清單」字樣（直接網址進 `/category/preorder`
-    顯示「暫未開放」，不是壞頁面）、購物須知頁變成單一卡片＋`max-w-7xl`、聯絡頁`max-w-7xl`。
-    **登入狀態下「我的訂單」預購分頁是否確實隱藏，這次用程式碼讀取（`member-orders-tabs.tsx` 同一套
-    `isSiteFeatureEnabled` 判斷）確認，沒有另外跑一次真人登入的瀏覽器測試**（需要 Staging 會員帳號＋
-    OTP 登入流程，這次沒有建立測試會員去跑，留給使用者或下一輪驗收時用真帳號肉眼確認）。LINE/IG顯示
-    名稱欄位的「填了之後前台真的顯示設定文字」這段也是程式碼審查＋型別檢查確認（邏輯是
-    `siteInfo.lineDisplayName || handleFromUrl(...)`，型別檢查已過），**沒有在後台真的填一個測試值
-    後端對端跑過，因為目前 Staging 還沒有人在這個欄位填過值**；使用者之後在後台填寫後，建議肉眼看一次
-    頁尾／聯絡頁確認顯示正確。
-  - **還沒移植回 `official-next`**：這一輪（`4ccea64`／`2b3fbee`／`239c393`／`83055c3`，加上這份
-    handoff 更新）全部只在這個 `release/card-only` worktree 完成，**沒有移植回 `official-next`**。
-    照指示先記錄現況，等使用者確認後再排移植任務；移植時注意 `official-next` 的
-    `site-header-client.tsx`／`guide`／`contact`／`site-footer.tsx`／`appearance-settings.ts` 現有內容
-    跟這裡不一定一樣（`official-next` 有自己獨立的 130+ 個本機 commit），不能整份覆蓋，要逐項對照。
-    Staging 資料庫 `preorder.enabled` 的直接寫入是環境層面的狀態，不是程式碼，移植 `official-next`
-    不需要處理這個，但如果 `official-next` 哪天變成 Production 分支，需要重新確認這個開關的值。
+- **目前 HEAD：`9a4dfa3`**（已經 `git push origin release/card-only`，**沒有 `vercel deploy --prod`、
+  沒有 promote**，部署要等使用者明確說可以才做）。這一輪（2026-12-01）是「註冊／忘記密碼改成輸入驗證碼」：
+  - **背景**：Production Supabase 的註冊確認信／重設密碼信都已經改成寄 6～10 位數驗證碼
+    （`{{ .Token }}`，10 分鐘有效），不是連結，舊版的「送出後只顯示請到信箱確認」（註冊）跟 magic-link
+    （忘記密碼）兩套流程都已經走不通，必須補上輸入驗證碼的畫面。
+  - **註冊**（`63299d1`／`534870c`）：維持 release/card-only 原本「一次填齊 Email／密碼／確認密碼」的
+    簡單流程（跟 official-next 那套「OTP 驗證完才設密碼」的三步精靈不一樣，那套故意沒有照搬，見下面
+    「刻意沒跟 official-next 一樣的地方」），按「建立帳號」後 `/api/auth/signup` 建帳號＋寄驗證碼，同一頁
+    （`signup-code-form.tsx`）換成驗證碼輸入＋「驗證」＋「重新寄送驗證碼」（60 秒冷卻），驗證成功
+    （`/api/auth/signup/verify-code`，`type: "signup"`）直接拿到登入 session，`router.replace(nextPath)`
+    導回原本要去的頁面（讀 `?next=`，沒帶預設 `/member`，跟登入頁同一套 `safeRelativePath`）。
+  - **忘記密碼**（`9a4dfa3`）：照 official-next 同一套邏輯移植——Email 寄驗證碼（`send-code`，先用
+    `member-lookup` 分「尚未註冊」「只有 Google 登入」兩種清楚錯誤，都不寄信）→ 驗證碼＋新密碼＋確認密碼
+    一起送（`verify-code`，`type: "recovery"`，先驗密碼格式再驗證碼，避免正確的碼被白白消耗），成功後
+    登出請使用者用新密碼重新登入。`forgot-password-wizard.tsx` 兩步驟同一元件，拿掉原本「Pinkkkuin
+    Member」粉紅色英文小標。
+  - **其他規則**：驗證碼格式統一 `/^\d{6,10}$/`，畫面文案完全沒有寫「6 位數」；密碼規則
+    （`src/lib/auth/password.ts`，全站共用，`/api/member/password` 改密碼也受影響）新增「需同時包含英文
+    字母與數字」，跟 Supabase 專案的密碼規則設定一致，這條 official-next 目前還沒有、是這次任務要求才加的；
+    寄送／重寄／比對三處都各自用既有 `backend_hit_rate_limit` RPC 做 IP＋Email 限流（新增
+    `src/lib/auth/rate-limit.ts`／`member-lookup.ts`，照搬 official-next，沒有新增 SQL）；黑名單 Email
+    擋在註冊寄信之前。
+  - **刻意沒跟 official-next 一樣的地方**：沒有帶入 official-next 的 complete-profile 門禁（驗證完直接
+    登入導回，不強制中途再填姓名/手機/會員資料的「第三步」），姓名/手機沿用 release/card-only 現有行為
+    （結帳時才填）。這是任務指示明確要求不要帶，不是我自己的判斷。
+  - **已用 Staging 真實 Supabase 帳號端到端測過**（用 service-role key 透過 `admin.generateLink()` 取得
+    真實驗證碼，不是只測格式；測試帳號測完都已刪除）：註冊成功＋驗證碼正確登入、驗證碼錯誤被擋、
+    重新寄送觸發限流（連續操作時曾撞到 Supabase 專案本身內建的寄信額度上限，回應正確轉成
+    「請求太頻繁」而不是噴 500 當機）、已註冊 Email 擋下並附登入/忘記密碼連結、密碼規則擋下弱密碼、
+    忘記密碼驗證碼錯誤/正確＋新密碼更新成功＋能用新密碼登入。另外用 Playwright 確認畫面沒有「Pinkkkuin
+    Member」小標、沒有「6 位數」文案、手機寬度下驗證碼輸入框跟按鈕同排緊湊排版。
+  - **舊的 magic-link 檔案刻意沒刪**：`/api/auth/forgot-password/route.ts`（舊版）跟 `/reset-password`
+    頁面／`/api/auth/reset-password`——跟 official-next 自己的作法一樣，這幾個檔案現在沒有任何畫面會
+    呼叫到，留著當無害的舊檔案，不在這次任務範圍內清。
+  - `npm run build`／`npx tsc --noEmit` 都乾淨。
+- **上一輪（2026-11-30，`4ccea64`～`83055c3`，已完成）**：導覽列水平置中（`safe center`，手機不裁切）、
+  預購功能全面隱藏（沿用既有 `isSiteFeatureEnabled("preorder")` 機制，Staging 資料庫已直接把
+  `preorder.enabled` 改成 `false`，**Production 要關閉預購需要使用者自己到後台操作**；舊客人預購訂單在
+  會員專區看不到的影響，使用者已確認先暫緩不處理）、購物須知改單一卡片＋聯絡頁加寬（購物須知「預購商品」
+  「取消訂單規則」這兩段原本保留原文等使用者決定，**使用者後來已經另外決定拿掉，見 `2ca278d`，這次沒有
+  動到**）、後台新增「LINE/IG 顯示名稱」欄位（IG 顯示名稱使用者已確認保留）、backend submodule 補推
+  `release/card-only` 分支到遠端（使用者已確認保留）。詳細內容見 git log，這裡不重複展開。
+- **還沒移植回 `official-next`**：上面兩輪（`4ccea64`～`9a4dfa3`，含這份 handoff 更新）全部只在這個
+  `release/card-only` worktree 完成，**沒有移植回 `official-next`**。照指示先記錄現況，等使用者確認後
+  再排移植任務；移植時注意 `official-next` 已經有自己的一套 signup-wizard／forgot-password-wizard（三步
+  精靈＋complete-profile），跟這裡刻意做成的「兩步驟、沒有 complete-profile」版本不一樣，**不是直接整份
+  覆蓋過去就好**，要先跟使用者確認 `official-next` 要不要也改成跟這裡一樣的簡化版，還是維持它自己那套。
+  其餘項目（導覽列／預購隱藏／購物須知／聯絡頁／LINE·IG顯示名稱）移植注意事項不變，見上一份 handoff
+  記錄（`official-next` 有自己獨立的 130+ 個本機 commit，不能整份覆蓋，要逐項對照）。Staging 資料庫
+  `preorder.enabled` 的直接寫入是環境層面的狀態，不是程式碼，移植 `official-next` 不需要處理這個。
 - **再更早一輪（`3cb7160`→`96038ca`，已完成，見 commit log，這裡不重複展開每一條）**：結帳頁自動帶入
   並鎖定會員聯絡資料（姓名/手機/Email，LINE 假 email 排除在外）、訂單 API 伺服器端用會員資料覆蓋
   聯絡資訊、付款方式改成信用卡＋LINE Pay（LINE Pay 停用標「即將開放」）、備註框縮小拿掉信用卡提示文字、
