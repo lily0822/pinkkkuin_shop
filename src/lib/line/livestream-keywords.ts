@@ -90,6 +90,10 @@ export type LivestreamKeywords = Record<LivestreamKeywordGroup, string[]>;
 
 export type LivestreamKeywordEnabled = Record<LivestreamKeywordGroup, boolean>;
 
+// wish 這組預設停用——跟其他七組不同，要管理員自己手動在後台開啟才會
+// 生效（其他七組維持預設啟用，行為不變）。sanitizeEnabled 缺漏/型別
+//不對時的 fallback 就是直接讀這個表（見下方），不是另外寫死
+// true/false，所以這裡改了，缺漏時的預設值會自動跟著對。
 export const DEFAULT_LIVESTREAM_KEYWORD_ENABLED: LivestreamKeywordEnabled = {
   bind: true,
   order: true,
@@ -98,7 +102,7 @@ export const DEFAULT_LIVESTREAM_KEYWORD_ENABLED: LivestreamKeywordEnabled = {
   order_query: true,
   photo_confirm: true,
   remittance_cancel: true,
-  wish: true,
+  wish: false,
 };
 
 export type LivestreamKeywordSettings = {
@@ -125,14 +129,16 @@ function sanitizeAllGroups(input: Partial<Record<LivestreamKeywordGroup, unknown
   return result;
 }
 
-// 只接受 boolean——缺漏或型別不對的組別預設 true（啟用），跟「還沒
-// 存過 enabled 欄位」的舊資料走的是同一條 fallback 路徑，不用另外
-// 判斷資料是不是舊格式。
+// 只接受 boolean——缺漏或型別不對的組別，fallback 回
+// DEFAULT_LIVESTREAM_KEYWORD_ENABLED 那組自己的預設值（不是寫死
+// true），跟「還沒存過 enabled 欄位」的舊資料走的是同一條 fallback
+// 路徑，不用另外判斷資料是不是舊格式。這樣 wish 預設停用、其他七組
+// 預設啟用兩種情況都對，不用額外用組別名稱特殊判斷。
 function sanitizeEnabled(input: unknown): LivestreamKeywordEnabled {
   const record = input && typeof input === "object" ? (input as Partial<Record<LivestreamKeywordGroup, unknown>>) : {};
   const result = {} as LivestreamKeywordEnabled;
   LIVESTREAM_KEYWORD_GROUPS.forEach((group) => {
-    result[group] = typeof record[group] === "boolean" ? record[group] : true;
+    result[group] = typeof record[group] === "boolean" ? record[group] : DEFAULT_LIVESTREAM_KEYWORD_ENABLED[group];
   });
   return result;
 }

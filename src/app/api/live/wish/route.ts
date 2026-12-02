@@ -4,6 +4,7 @@ import { createLivestreamMagicLink, verifyLivestreamMagicLink } from "@/lib/line
 import { buildLiveLiffUrl } from "@/lib/line/liff-url";
 import { getLineUserBindingLabel, getLineUserBindingLabelsBatch } from "@/lib/line/live-bindings";
 import { resolveWishSession } from "@/lib/line/livestream-sessions";
+import { getLivestreamKeywordSettings } from "@/lib/line/livestream-keywords";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -155,6 +156,15 @@ export async function POST(request: NextRequest) {
   const payload = verifyLivestreamMagicLink(token, "wish");
   if (!payload) {
     return NextResponse.json({ ok: false, error: "連結已過期，請回到 LINE 重新輸入「許願」。" }, { status: 401 });
+  }
+
+  // 伺服器端權威判斷許願關鍵字組有沒有被後台停用——不能只靠「LINE 卡片
+  // 沒有入口」這種擋法，網址/token 直接打開頁面照樣要擋。wish 這組
+  // 預設就是停用（見 DEFAULT_LIVESTREAM_KEYWORD_ENABLED），管理員要手動
+  // 在後台開啟才會真的放行送出願望。
+  const { enabled } = await getLivestreamKeywordSettings();
+  if (!enabled.wish) {
+    return NextResponse.json({ ok: false, error: "許願功能目前未開放。" }, { status: 403 });
   }
 
   const rate = await checkRateLimit("live_wish_submit", clientIpKey(request), 10, 600);
