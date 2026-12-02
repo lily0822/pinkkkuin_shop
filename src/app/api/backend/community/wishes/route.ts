@@ -30,6 +30,7 @@ async function guardBackendRequest(request: NextRequest) {
 type WishRow = {
   id: string;
   line_user_id: string;
+  session_id: string | null;
   content: string;
   image_url: string | null;
   image_public_id: string | null;
@@ -56,12 +57,16 @@ export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const q = (url.searchParams.get("q") || "").trim().toLocaleLowerCase();
   const status = url.searchParams.get("status") || "";
+  // 空字串＝全部場次（不篩選）；"unassigned" 比對 session_id 為 null
+  // 的舊資料（場次被刪除後 on delete set null 留下的）——跟匯款紀錄頁
+  // 的場次篩選是同一套慣例（sessionIdFilter 空字串＝不篩選）。
+  const sessionIdFilter = (url.searchParams.get("sessionId") || "").trim();
 
   try {
     const supabase = createSupabaseServiceClient();
     const { data: rows, error } = await supabase
       .from("community_wishes")
-      .select("id, line_user_id, content, image_url, image_public_id, status, hidden, admin_note, created_at, updated_at")
+      .select("id, line_user_id, session_id, content, image_url, image_public_id, status, hidden, admin_note, created_at, updated_at")
       .order("created_at", { ascending: false })
       .limit(FETCH_LIMIT);
     if (error) throw error;
@@ -98,6 +103,7 @@ export async function GET(request: NextRequest) {
       return {
         id: row.id,
         lineUserId: row.line_user_id,
+        sessionId: row.session_id,
         lineDisplayName: lineNameCache.get(row.line_user_id) || "LINE 使用者",
         binding: binding ? { type: binding.type, value: binding.value } : null,
         content: row.content,
@@ -112,6 +118,11 @@ export async function GET(request: NextRequest) {
     });
 
     if (status) wishes = wishes.filter((wish) => wish.status === status);
+    if (sessionIdFilter) {
+      wishes = wishes.filter((wish) =>
+        sessionIdFilter === "unassigned" ? !wish.sessionId : wish.sessionId === sessionIdFilter,
+      );
+    }
     if (q) {
       wishes = wishes.filter((wish) => {
         const haystack = `${wish.lineDisplayName} ${wish.binding?.value || ""} ${wish.content}`.toLocaleLowerCase();

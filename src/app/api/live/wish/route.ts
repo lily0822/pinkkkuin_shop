@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { getLineUserBindingLabelsBatch } from "@/lib/line/live-bindings";
+import { resolveWishSession } from "@/lib/line/livestream-sessions";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -53,9 +54,21 @@ export async function GET(request: NextRequest) {
 
   try {
     const supabase = createSupabaseServiceClient();
+
+    // 客人端只看得到「這一場」的願望——當下連線中的場次，沒有連線中就是
+    // 最近一個即將到來的場次；兩者都沒有就整個沒有場次可看，回傳空池子
+    // 讓前端顯示「目前沒有開放許願的連線」，不是回錯誤（這不是失敗，是
+    // 正常的業務狀態）。這支跟 POST 寫入願望用同一套 resolveWishSession，
+        // 不會兩邊各自判斷、結果對不起來。
+    const session = await resolveWishSession(supabase);
+    if (!session) {
+      return NextResponse.json({ ok: true, session: null, wishes: [], hasMore: false, myDisplayName: "" });
+    }
+
     const { data: rows, error } = await supabase
       .from("community_wishes")
       .select("id, line_user_id, content, image_url, image_public_id, status, hidden, created_at")
+      .eq("session_id", session.id)
       .order("created_at", { ascending: false })
       .limit(FETCH_LIMIT);
     if (error) throw error;
@@ -101,6 +114,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       ok: true,
+      session: { id: session.id, name: session.name },
       wishes,
       hasMore: start + PAGE_SIZE < sorted.length,
       myDisplayName: wisherDisplayName(bindings.get(viewerId)),
@@ -139,10 +153,21 @@ export async function POST(request: NextRequest) {
 
   try {
     const supabase = createSupabaseServiceClient();
+
+    // 伺服器端是權威判斷，不能只信任「頁面當初載入時有場次」——客人填
+    // 願望內容這段時間，場次狀態可能已經變化（例如下一場也還沒排好）。
+    // 使用者明確決定：沒有任何場次（既沒連線中也沒即將到來）時整個擋
+    // 住，不接受任何 fallback。
+    const session = await resolveWishSession(supabase);
+    if (!session) {
+      return NextResponse.json({ ok: false, error: "目前沒有開放許願的連線。" }, { status: 409 });
+    }
+
     const { data, error } = await supabase
       .from("community_wishes")
       .insert({
         line_user_id: payload.lineUserId,
+        session_id: session.id,
         content,
         image_url: imageUrl,
         image_public_id: imagePublicId,

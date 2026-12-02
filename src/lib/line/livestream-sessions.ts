@@ -45,3 +45,37 @@ export async function getCurrentOrMostRecentSession(supabase: SupabaseService): 
     .maybeSingle();
   return (data as LivestreamSession | null) || null;
 }
+
+// 「下一個即將到來的場次」——還沒開始（starts_at > 現在）的場次裡，
+// starts_at 最早的那一個。這張表沒有獨立的「狀態」或「排序」欄位——是否
+// 進行中/已結束/未開始本來就是拿 starts_at/ends_at 跟 now() 當場比較
+// 算出來的（見 communityLivestreamSessionStatus，後台/這裡都是同一套
+// 邏輯），不是存在資料庫裡的欄位，所以用 starts_at 由小到大排序、取
+// 第一筆，是這個資料結構底下唯一合理、沒有歧義的「下一場」判斷依據。
+export async function getNextUpcomingSession(supabase: SupabaseService): Promise<LivestreamSession | null> {
+  const nowIso = new Date().toISOString();
+  const { data } = await supabase
+    .from("community_livestream_sessions")
+    .select("id, name, starts_at, ends_at")
+    .gt("starts_at", nowIso)
+    .order("starts_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  return (data as LivestreamSession | null) || null;
+}
+
+// LINE 許願功能：許願視窗要讀「當下連線中的場次」，沒有連線中的話就用
+// 「最近一個即將到來的場次」——跟 getCurrentOrMostRecentSession 刻意是
+// 不同方向（後者「往過去找」，給查詢訂單在連線結束後還看得到剛結束
+// 那一場用；這支「往未來找」，連線結束、下一場還沒開始的空檔期，客人
+// 一樣可以許願，但應該歸到即將開始的下一場，不是已經結束的上一場——
+// 許願內容通常是對下一場的期待，不是已經結束那場的事後補登）。兩者都
+// 沒有（連下一場都還沒排）回傳 null——呼叫端（webhook 卡片／視窗頁／
+// 送出願望 API）這時一律擋住，顯示「目前沒有開放許願的連線」，不接受
+// 任何 fallback（使用者已經明確決定這個行為，不要自己發明「歸到未分
+// 場次」之類的替代方案）。
+export async function resolveWishSession(supabase: SupabaseService): Promise<LivestreamSession | null> {
+  const current = await getCurrentSession(supabase);
+  if (current) return current;
+  return getNextUpcomingSession(supabase);
+}

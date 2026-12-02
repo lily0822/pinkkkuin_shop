@@ -15,6 +15,8 @@ type Wish = {
 
 type SortMode = "new" | "likes";
 
+type WishSession = { id: string; name: string };
+
 const MAX_CONTENT_LENGTH = 200;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -75,6 +77,11 @@ export function LiveWishView({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [poolError, setPoolError] = useState("");
+  // null＝還在載入中／讀取失敗；{id, name}＝目前這場；"none"＝API 確認
+  // 過沒有任何可歸屬的場次（既沒連線中也沒即將到來）——這三種狀態要
+  // 分清楚，不能用同一個 null 代表「還沒載入」跟「確定沒有場次」，不然
+  // 畫面會在載入中那一瞬間就誤顯示「目前沒有開放許願的連線」。
+  const [session, setSession] = useState<WishSession | "none" | null>(null);
 
   const [lightboxWish, setLightboxWish] = useState<Wish | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -90,9 +97,10 @@ export function LiveWishView({ token }: { token: string }) {
           { cache: "no-store" },
         );
         const result = (await response.json().catch(() => null)) as
-          | { ok?: boolean; error?: string; wishes?: Wish[]; hasMore?: boolean; myDisplayName?: string }
+          | { ok?: boolean; error?: string; session?: WishSession | null; wishes?: Wish[]; hasMore?: boolean; myDisplayName?: string }
           | null;
         if (!response.ok || !result?.ok) throw new Error(result?.error || "許願池讀取失敗，請稍後再試。");
+        setSession(result.session || "none");
         setWishes((prev) => (append ? [...prev, ...(result.wishes || [])] : result.wishes || []));
         setHasMore(Boolean(result.hasMore));
         setMyDisplayName(result.myDisplayName || "匿名");
@@ -252,11 +260,21 @@ export function LiveWishView({ token }: { token: string }) {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [lightboxWish]);
 
+  const sessionBlocked = session === "none";
+  const pageTitle = session && session !== "none" ? `${session.name}-許願池` : "許願池";
+
   return (
     <main className="px-4 pb-10 pt-3">
       <div className="mx-auto w-full max-w-md space-y-5">
+        <h1 className="text-lg font-black text-penguin-gray">{pageTitle}</h1>
+
+        {sessionBlocked ? (
+          <section className="rounded-2xl border-2 border-penguin-peach bg-white p-4 text-center">
+            <p className="text-sm font-bold text-penguin-gray">目前沒有開放許願的連線</p>
+          </section>
+        ) : (
+          <>
         <section className="rounded-2xl border-2 border-penguin-peach bg-white p-4">
-          <h1 className="text-lg font-black text-penguin-gray">許願牆</h1>
           <div className="mt-3">
             <textarea
               value={content}
@@ -354,6 +372,10 @@ export function LiveWishView({ token }: { token: string }) {
                         </button>
                       ) : null}
                     </div>
+                    <p className="truncate text-center text-[11px] font-bold text-penguin-gray">
+                      許願者：{wish.wisherName}
+                      {wish.isMine ? "（我）" : ""}
+                    </p>
                     <button
                       type="button"
                       disabled={wish.isMine}
@@ -369,10 +391,6 @@ export function LiveWishView({ token }: { token: string }) {
                       <span>{wish.likedByMe ? "♥" : "♡"}</span>
                       <span>我也要 {wish.likeCount}</span>
                     </button>
-                    <p className="truncate text-center text-[11px] font-bold text-penguin-gray">
-                      {wish.wisherName}
-                      {wish.isMine ? "（我）" : ""}
-                    </p>
                   </div>
                 ))}
               </div>
@@ -390,6 +408,8 @@ export function LiveWishView({ token }: { token: string }) {
             </>
           )}
         </section>
+          </>
+        )}
       </div>
 
       {lightboxWish ? (
