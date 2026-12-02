@@ -237,7 +237,7 @@
 
 整體規劃 6 階段（運費/移除宅配 → 超商選店 → 綠界付款 → 後台物流單 → 退款/黑名單 → 全流程測試）。**階段 1、2、3 已完成並部署 Staging。階段 4（後台物流單/標籤/狀態通知）、5（退款/黑名單）尚未開始。**
 
-**⚠️ Production 現況（2026-11-30 更新，請務必先讀這段再動 Production 相關任何東西）**：**Production 目前實際在跑的是另一個獨立分支 `release/card-only`**（不是這份 `official-next`、也不是舊版 `9b355b8`／`release/policy-pages`），由另一個 git worktree
+**⚠️⚠️ 2026-12-02 更新（取代下面 2026-11-30 那段的結論，細節保留供參考）：使用者已經決定不再維護 `release/card-only` 這條獨立精簡分支，改成直接把這份 `official-next` 補齊資料庫後部署成新的 Production**（見 `supabase/manual-fixes/` 清查結果——下面 SQL 表格已更新）。部署流程是使用者自己的四步驟：①補齊 Production 資料庫（已完成，見下方 SQL 表格，**不需要再執行任何 SQL**）②使用者自己 build/匯出/部署（不是 Claude 的工作）③部署後測註冊/忘記密碼/登入/結帳(真卡小額)/匯款紀錄頁 ④測完才貼 `202611120001`。下面這整段「`release/card-only` 現況」描述的是 2026-11-30 以前的狀態，**部署完成後這整段會過時，屆時請整段改寫，不要保留當作「現況」**。**⚠️ Production 目前實際在跑的是另一個獨立分支 `release/card-only`**（不是這份 `official-next`、也不是舊版 `9b355b8`／`release/policy-pages`），由另一個 git worktree
 （`C:\Users\lily.deng\Desktop\pinkkkuin_shop-release-policy-pages`）維護，已經 push 到 `origin/release/card-only` 並部署上線。這個分支的根是 `release/policy-pages`（`657e338`，再往上是 `9b355b8`），只 cherry-pick／移植了少數幾個功能上去（結帳只留信用卡、結帳頁多項改版、頁尾/聯絡頁改版等，見下面「release/card-only 現況」），**完全不含** `official-next` 這份工作目錄累積的其他功能（註冊精靈、後台新版面、黑名單強化等）。
 
 **`official-next` 這份工作目錄的 128+ 個本機 commit 全部還沒 push、也還沒合併進 Production 在跑的分支**，使用者要自己 review 後才會決定如何處理，目前純粹是本機存著。**兩個分支已經不是「谁包含誰」的關係，而是各自獨立演進、部分功能互相移植**——這次（2026-11-30）已經把 `release/card-only` 在 `2dc461f` 之後新增的全部改動（結帳頁會員資料預填/鎖定/伺服器覆蓋、付款方式信用卡+LINE Pay、7-11 取貨方式改版、頁尾/聯絡頁改版、全站粉色小標移除等）手動移植回 `official-next`（commit `8900dba`／`a482f2b`／`a98f300`／`ff17360`，**只到本機，沒有 push**），移植時刻意跟 `official-next` 自己既有的機制（結帳頁 complete-profile 門禁、姓名驗證規則等）相容共存，不是整段覆蓋，細節見下面「下單規則」小節。反過來，`official-next` 這邊新增但 `release/card-only` 還沒有的東西（ATM 移除後的黑名單門檻隱藏、本文件其他大部分章節描述的功能）**沒有也不會自動回饋過去**，如果之後 Production 分支也需要這些功能，要再手動移植一次。
@@ -282,25 +282,44 @@
 
 ### SQL 檔案現況（都在 `supabase/manual-fixes/`，只產生檔案、不會自動套用）
 
+**⚠️ 2026-12-01/12-02 清查結論：下表列的 9 支「待補」在 Production 其實全部已經套用過了（見下面「Production 資料庫實際清查過程」），不是真的缺。`supabase/manual-fixes/` 資料夾本身、migration 歷史、這份文件都沒有留下任何套用紀錄，純粹是當初直接在 Production SQL Editor 貼執行、沒有回頭補登記——這份表格之前（到 2026-11-30 為止）的「待補」欄位是過時資訊，已經在這次更新改正。之後如果又有人看到「待補」就想重貼，請先照下面的方法重新查一次現況，不要直接貼執行（這些函式都是 `create or replace`，重貼不會報錯也不會壞掉，但沒必要、也浪費一次確認連線目標的風險）。**
+
 | 檔案 | 內容 | Staging | Production |
 |---|---|---|---|
-| `202611110001` | 運費/移除宅配/面交限預購/現貨與預購不混買/7-11 選店 | ✅ | 待補 |
+| `202611110001` | 運費/移除宅配/面交限預購/現貨與預購不混買/7-11 選店＋`create_storefront_order` 權限收尾 | ✅ | ✅ 已套用（2026-12-01 確認） |
 | `202611110002` | 清測試單 | — | — |
 | `202611110003` | 35 個函式收權限（見下方「Supabase 函式權限」） | ✅ | ✅ |
-| `202611110004` | `delete_community_order` 有保護版 | ✅ | 待補 |
+| `202611110004` | `delete_community_order` 有保護版 | ✅ | ✅ 已套用（2026-12-01 確認） |
 | `202611110005` | 清社群訂單測試資料 | — | — |
-| `202611120001` | `create_storefront_order` 收回 anon/authenticated 權限 | ✅ | 待補（要跟 `202611110001` 一起、確認程式已不用 anon session 才貼） |
+| `202611120001` | `create_storefront_order` 收回 anon/authenticated 權限，鎖住下單只能走伺服器 | ✅ | **待套用，刻意延後**——使用者決定要等 Production 部署後①註冊②忘記密碼③登入④結帳（真卡小額）⑤匯款紀錄頁都測過一輪，確認沒問題才貼，讓 Staging／Production 在這點上一致。**不要自己判斷「反正功能都一樣」就提前貼**，這支的套用時機是使用者親口留的，不是技術判斷。 |
 | `202611120002` | 清測試單 | ✅ | — |
-| `202611120003` | 付款欄位/`ecpay_payment_attempts`/5 個函式/`pg_cron` 排程 | 待套用（需先確認 `pg_cron` extension 已開啟） | 待補 |
-| `202611120004` | 訂單編號年份改短 | 待套用 | 待補 |
-| `202611120005` | 客人自行取消未付款訂單函式 | 待套用 | 待補 |
+| `202611120003` | 付款欄位/`ecpay_payment_attempts`/5 個函式/`pg_cron` 排程 | 待套用（需先確認 `pg_cron` extension 已開啟） | ✅ 已套用（2026-12-01 確認） |
+| `202611120004` | 訂單編號年份改短 | 待套用 | ✅ 已套用（2026-12-01 確認） |
+| `202611120005` | 客人自行取消未付款訂單函式 | 待套用 | ✅ 已套用（2026-12-01 確認） |
 | `202611120006` | 清 6 筆 Staging 測試單 | 待套用 | — |
-| `202611120007` | 訂單編號改台北時區判斷日期 | ✅ | 待補 |
-| `202611130001` | 黑名單計次表 | ✅ | 待補 |
-| `202611130002` | 黑名單加手動封鎖欄位 | ✅ | 待補 |
-| `202611140002` | 後台手機推播訂閱表 `admin_push_subscriptions` | 應已套用（真機推播已實測通過，需直接核對） | 待補 |
+| `202611120007` | 訂單編號改台北時區判斷日期 | ✅ | ✅ 已套用（2026-12-01 確認） |
+| `202611130001` | 黑名單計次表 | ✅ | ✅ 已套用（2026-12-01 確認） |
+| `202611130002` | 黑名單加手動封鎖欄位 | ✅ | ✅ 已套用（2026-12-01 確認） |
+| `202611140002` | 後台手機推播訂閱表 `admin_push_subscriptions` | 應已套用（真機推播已實測通過，需直接核對） | **使用者決定不貼**——這支檔案自己的開頭就寫「Production 不要貼」，這次清查刻意排除，沒有查 Production 現況 |
+| `202611180001` | `member_profiles` 手機唯一索引 | 待套用 | **卡著，不要套**——Staging 發現 2 筆手機號碼重複，使用者說要自己先處理重複資料，還沒處理完；Production 這支也跟著一起卡住，等使用者說可以才查/套 |
+| `202611180002` | 黑名單 `pair_key` 欄位（同一人手機+Email 合併顯示） | ✅ | ✅ 已套用（2026-12-01 確認） |
+| `202611190001` | 黑名單 `blocked_at`／`reason` 欄位 | ✅ | ✅ 已套用（2026-12-01 確認） |
 
-**Production 更版建議順序**（需使用者明確核准＋綠界審核通過）：先部署程式 → 依序貼 `202611110001`→`202611120003`→`0004`→`0005`→`202611120001`（下單只能走伺服器那條最後貼）→ 確認 `pg_cron` 已啟用 → Vercel Production 填入綠界正式金鑰 → 確認寄信設定 → 一筆小額真實測試。
+**Production 資料庫實際清查過程（2026-12-01/12-02，第一次真正連線到 Production 做唯讀查詢）**：
+使用者準備把 `official-next` 部署到 Production 前的「步驟①補齊 Production 資料庫」。原本以為上表這 9＋2 支都還沒套用，照原計畫要排序貼上去；但 Production 沒有留任何套用紀錄可查，所以改成「先用唯讀 SQL 查現況，查到真的缺才套」，流程：
+1. **連線方式**：`vercel env pull --environment=production` 原本被 Claude Code 的 auto-mode 分類器擋下（之後使用者核准過一次才成功執行），但執行後發現 `SUPABASE_URL`／`SUPABASE_SERVICE_ROLE_KEY`／`APP_ENV`／`SUPABASE_ENV` 全部被 Vercel 標成「Sensitive」，CLI 層級直接回傳 `[SENSITIVE]` 佔位字串，拉不到明文——**這是 Vercel 平台本身的保護，不是 Claude Code 權限問題，之後遇到同樣情況不用再嘗試繞過**。改成由使用者自己在 Production 的 Supabase SQL Editor 貼唯讀查詢、把結果貼回來，Claude 全程沒有拿到過 Production 的任何金鑰。
+2. **查詢內容**：
+   - 「環境確認」（`current_database()`/`inet_server_addr()`）先單獨跑一次，確認真的連的是 Production，不是 Staging。
+   - 逐一欄位/表/函式用 `information_schema.columns`／`to_regclass`／`pg_proc` 查存在與否（涵蓋上表全部 9 支，不含 `202611140002`／`202611180001`）——**結果全部顯示「已存在」**。
+   - 既有 `202611110003` 檔案裡本來就附的「35 個函式權限」查詢（`has_function_privilege('anon'/'authenticated'/'service_role', ...)`）直接拿來重用，貼出完整現況——結果 33 支已經是 `anon=false, authenticated=false, service_role=true`，只有 `add_to_preorder_list`／`create_preorder_registration` 是 `authenticated=true`（其餘同 false）。
+   - 用 `pg_get_functiondef('...'::regprocedure)` 把 `create_storefront_order`／`delete_community_order`／`next_storefront_order_no` 的函式內容整個印出來比對，確認是新版（例如 `next_storefront_order_no` 查到 `uses_2digit_year=true`／`uses_taipei_timezone=true`，對應 `202611120004`＋`202611120007` 都已套用）。
+3. **關鍵判讀**（不是只看查詢結果就下結論，有查程式碼交叉比對）：
+   - `create_storefront_order` 現在是 `anon=false, authenticated=false, service_role=true`，乍看跟 `202611110003` 分類C 的註解「必須保留 anon+authenticated（客人結帳不一定登入）」矛盾。查 `src/app/api/orders/route.ts:361-382` 確認：**前端從來不會直接呼叫這支 RPC**，一律先打 `/api/orders`（Next.js 伺服器路由），由伺服器用 `SUPABASE_SERVICE_ROLE_KEY` 呼叫。所以 Production 現在的鎖法才是正確、安全、guest 結帳不會壞的狀態；`202611110003` 那段註解反映的是「下單改走伺服器」完成之前的舊架構假設，已經過時。
+   - `add_to_preorder_list`／`create_preorder_registration` 保留 `authenticated=true` 是刻意的：查 `src/app/api/member/preorder-list/route.ts`／`submit/route.ts` 確認這兩支是用會員自己的登入 session（`createSupabaseRouteClient`，anon key + 使用者自己的 cookie）直接呼叫，函式內部用 `auth.uid()` 限制在呼叫者自己名下——符合 `202611110003` 分類B 的設計，不是漏鎖。
+4. **結論**：上表 9 支（黑名單四件套＋`202611110001`／`202611110003`／`202611110004`／`202611120003`／`202611120004`→`202611120007`／`202611120005`）在 Production **全部已經是最新狀態，這次「步驟①」完全沒有對 Production 執行任何 SQL**。唯一還沒解決的是 `202611180001`（卡在 Staging 重複手機號碼，使用者自己處理中）跟 `202611120001`（使用者決定測完再貼，見上表）。
+5. **之後遇到類似「不確定 Production 有沒有套過某支 SQL」的情況，照這個方法查**：先查 schema（欄位/表/函式存在與否）→ 查函式的 grants（`has_function_privilege`）→ 對有「內容版本」疑慮的函式用 `pg_get_functiondef` 印出來比對關鍵字/邏輯 → 查呼叫端程式碼交叉驗證「這個權限狀態跟現在的程式碼邏輯搭不搭」，不要只看 migration 歷史或這份文件有沒有記錄就下結論（這次證明兩者都可能沒更新）。
+
+**Production 更版建議順序**（需使用者明確核准＋綠界審核通過）：資料庫這邊已經不需要再補（見上）。剩下：Vercel Production 填入綠界正式金鑰 → 確認寄信設定 → 部署程式 → 依序完成①註冊②忘記密碼③登入④結帳（真卡小額）⑤匯款紀錄頁測試 → 測完確認沒問題才貼 `202611120001` → 確認 `pg_cron` 已啟用。
 
 ### Supabase 函式權限
 Production Security Advisor 曾抓到 35 個 `SECURITY DEFINER` 函式可被 `anon`/`authenticated` 直接呼叫（Supabase 建函式預設額外授權這兩個角色，舊 migration 只 revoke from public，沒收到這兩個）。`202611110003` 已在 Staging + Production 套用並驗證（Security Advisor 0 錯誤，6 警告，原本 72 個）。**新規則（`AGENTS.md` 第 12 條）**：今後任何新 `public` schema 函式建立時就要 `revoke ... from public, anon, authenticated`，只 revoke from public 不夠。
