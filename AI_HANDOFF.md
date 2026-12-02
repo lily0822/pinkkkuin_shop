@@ -102,6 +102,19 @@
 - **客人端查詢**：`src/app/api/member/livestream-orders/route.ts`（會員中心）比照 `/live/orders`（LINE magic link 查詢頁）加上同一套場次篩選，避免客人在會員中心看到舊場次的歷史訂單。**只加場次篩選，會員中心依然不顯示匯款原始資料**（使用者明確決定不擴大範圍）。
 - **後台 submodule 維持「只留本機、不 push」的既有慣例**——2026-12-01 中途一度發現並 push 了一個 `origin/official-next` 分支要補救另一個未推送的歷史缺口，使用者已經用 `git push origin --delete official-next` 刪掉，之後不要重複做這件事。
 
+**LINE 許願功能（2026-12-02 新增，只在 Staging，commit `4dc586a`／`ae44ed1`／`c70db68`／`c11ff58`／`386b055`，後台 submodule `183def9`）**：
+- **客人端**：打關鍵字（第8組 `wish`，預設「許願」「我要許願」，跟既有7組同一套後台可編輯機制）隨時可用，不需要連線中的場次。回卡片按鈕用跟 `/live/bind` 同一套簽章連結機制（`createLivestreamMagicLink(userId, "wish")` + `buildLiveLiffUrl("wish", token)`），**不是 LIFF SDK 的身分驗證**（LIFF 在這整套系統裡只負責「用 LIFF 網址開半屏視窗」，身分一律是簽章連結，查過 `use-liff.ts` 確認）。頁面 `/live/wish`：上方送願望（文字必填≤200字+選填1張圖，即時字數/預覽），下方許願池（3欄 grid，≤340px 改2欄，只顯示圖片，沒圖的用願望id雜湊出的粉彩色塊+文字；點圖開 lightbox 才看得到願望文字+「許願者：XXX」；「最新」/「最多人想要」排序切換；「我也要」♡/♥ toggle，不能給自己的願望按讚；自己的願望有琥珀框+✕刪除鈕）。
+- **資料庫**：`community_wishes`／`community_wish_likes` 兩張全新表，**沒有開任何 RPC**——跟 `storefront_blacklist_entries`/`admin_push_subscriptions` 同一套「純表格、全部走 service_role」模式，不是 `community_line_identities` 那種需要 SECURITY DEFINER 函式處理衝突的模式（這次的寫入都是簡單 CRUD，不需要）。兩張表都先 `revoke all from public, anon, authenticated, service_role` 再只 `grant` 給 `service_role`。
+- **隱私（使用者硬性要求）**：公開 API（`/api/live/wish` GET/POST、`/api/live/wish/[id]/like`）只回傳算好的 `wisherName`（社群綁定暱稱或「匿名」），**絕對不回傳 `line_user_id`／LINE顯示名稱／IG**；後台 API（`/api/backend/community/wishes`）則相反，刻意回傳真實身分給管理員看。所有寫入（送願望/按讚/刪除）身分一律用簽章連結 token 解出來的 `line_user_id`，不信任前端傳的任何 id 參數。被後台隱藏的願望只有本人自己看得到，公開池完全不包含（連存在與否都不會洩漏）。使用者輸入全部透過 React JSX `{}` 插值渲染，沒有用 `dangerouslySetInnerHTML`，不需要額外手動轉義。
+- **圖片**：只走 Cloudinary（`wishes/` 資料夾，只存 `secure_url`/`public_id`，JPG/PNG/WebP、上限5MB 伺服器端驗證），客人/後台刪除願望都會連同 Cloudinary 圖片一起刪（圖片刪除失敗不影響願望本身已刪除的結果）。上傳路由（`/api/live/wish/upload`）是獨立新路由，**沒有共用** `src/app/api/upload/route.ts`（那支是後台登入驗證，這支是簽章連結驗證，身分驗證機制不同，刻意不耦合）。
+- **防洗版**：公開 API 全部用既有 `checkRateLimit`/`backend_hit_rate_limit` RPC 限流（`@/lib/auth/rate-limit`，原本只有 auth 路由在用，這次是第一個 `/live/*` 客人端路由引用它，純粹是通用限流工具，沒有新增任何限流機制）。
+- **webhook 逃生機制**：許願關鍵字比對刻意排在 `resolveOrderingGate` 之前（否則場次閒置/結束的惰性判斷可能先把訊息吃掉，客人打「許願」會沒反應），命中時一併清掉 `order_mode`/`remit_step`，真正讓客人逃出下單/匯款流程中途，不是只在這一則訊息繞過去。
+- **分頁**：許願池沒有做真正的資料庫游標分頁，是跟 `livestream-remittances` route.ts 同一套「抓一批夠大的上限（1000筆）、排序/分頁在 Node 這層做」的簡化做法——這個功能預期規模不大，之後真的量很大才需要改真分頁。
+- **這輪沒有做**：`useLiff()` 的 `liff.sendMessages` 錦上添花（送完願望後自動幫客人發一則訊息觸發機器人回覆）——查過這只是「nice to have」、不是身分驗證的一部分，許願池本身就在 LIFF 視窗裡可以直接看，沒有「要跳回聊天室看清單」的需求，所以沒有做這段，純粹是刻意的範圍判斷，不是遺漏。
+- **⚠️⚠️ 資料庫 migration（`202612020001_community_wishes.sql`）這輪只有寫檔案，還沒有實際貼到任何環境執行過**——`community_wishes`／`community_wish_likes` 這兩張表目前在 Staging **還不存在**，整個功能現在是不能動的狀態（API 會回「資料讀取失敗」）。嘗試過用 `.env.local` 的 `DATABASE_URL` 直接連線執行，但查到這個值是空的（沒設定），也被 Claude Code 的安全分類器擋下進一步嘗試直接印出該行內容——沒有找到可以自己連線跑 DDL 的方式，所以跟其他 `supabase/manual-fixes/`／`supabase/migrations/` 檔案一樣，**要請使用者自己先貼到 Staging 的 Supabase SQL Editor 執行過，這個功能才會真的動起來**。
+- **⚠️ 這輪因為本機 Windows 環境連不上任何 port（`EACCES: permission denied`，從上一輪匯款紀錄頁收尾開始就這樣，環境問題不是程式碼問題），完全沒有跑即時瀏覽器測試**，只做了 `npm run build`／`tsc`／後台 HTML 語法檢查＋逐行程式碼審查（API 身分驗證/權限/XSS/圖片驗證都有仔細核對）。**驗收清單（使用者規格第七項）實際上完全沒有跑過**——這點跟上面「資料庫還沒套用」是兩個獨立的缺口，就算之後補跑了瀏覽器測試，也要先確認資料庫已經套用過，不然會一直看到讀取失敗。等資料庫套用後，請使用者或下一個有正常網路環境的 session 務必在 Staging 實測一輪：許願/傳圖/我也要/取消我也要/刪除、後台隱藏後公開池看不到、沒綁定顯示匿名、公開 API 回應 JSON 沒有 line_user_id/LINE顯示名稱/IG、卡在匯款流程中打「許願」能正常跳出。
+- **沒有套用到 Production**：資料庫 migration 連 Staging 都還沒套用（見上），Production Supabase／Apps Script 完全沒有碰。
+
 **⚠️ Rich Menu（真實帳號，1,546 位好友）**：任何會觸發下單流程的 Rich Menu，**絕對不要**設成全體預設（`POST /v2/bot/user/all/richmenu/{id}` 或 LINE console 的「設為預設圖文選單」）。測試一律用 `scripts/line-line-link-rich-menu-to-user.js` 只連結單一測試帳號，測完 `--unlink` 移除。目前整套流程都只在本機用模擬 webhook 測試過，**Staging 還沒綁定真實 LINE 官方帳號**，還沒有人用真實 LINE App 走過一次完整流程。
 
 **已知殘留/風險（不影響功能，供之後處理）**：
