@@ -34,7 +34,6 @@ create table if not exists public.community_wishes (
   image_url text,
   image_public_id text,
   status text not null default 'new' check (status in ('new', 'done')),
-  hidden boolean not null default false,
   admin_note text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),

@@ -37,11 +37,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const { data: wish, error: wishError } = await supabase
       .from("community_wishes")
-      .select("id, line_user_id, hidden")
+      .select("id, line_user_id")
       .eq("id", id)
       .maybeSingle();
     if (wishError) throw wishError;
-    if (!wish || ((wish as { hidden: boolean }).hidden && (wish as { line_user_id: string }).line_user_id !== payload.lineUserId)) {
+    if (!wish) {
       return NextResponse.json({ ok: false, error: "找不到這個願望。" }, { status: 404 });
     }
     // 自己發的願望不能按自己的「我也要」。

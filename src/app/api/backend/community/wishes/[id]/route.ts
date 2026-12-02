@@ -51,7 +51,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   }
 
   const { id } = await params;
-  let body: { status?: unknown; hidden?: unknown; adminNote?: unknown };
+  let body: { status?: unknown; adminNote?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -60,7 +60,6 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
   const patch: Record<string, unknown> = {};
   if (body.status === "new" || body.status === "done") patch.status = body.status;
-  if (typeof body.hidden === "boolean") patch.hidden = body.hidden;
   if (typeof body.adminNote === "string") patch.admin_note = body.adminNote.trim().slice(0, 500) || null;
 
   if (!Object.keys(patch).length) {

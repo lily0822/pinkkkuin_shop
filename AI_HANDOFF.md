@@ -102,23 +102,29 @@
 - **客人端查詢**：`src/app/api/member/livestream-orders/route.ts`（會員中心）比照 `/live/orders`（LINE magic link 查詢頁）加上同一套場次篩選，避免客人在會員中心看到舊場次的歷史訂單。**只加場次篩選，會員中心依然不顯示匯款原始資料**（使用者明確決定不擴大範圍）。
 - **後台 submodule 維持「只留本機、不 push」的既有慣例**——2026-12-01 中途一度發現並 push 了一個 `origin/official-next` 分支要補救另一個未推送的歷史缺口，使用者已經用 `git push origin --delete official-next` 刪掉，之後不要重複做這件事。
 
-**LINE 許願功能（2026-12-02 新增，經過三輪規格修正，只在 Staging；主倉本輪完整版本 commit 待補、後台 submodule 本輪完整版本 commit 待補；之前的歷史 commit `4dc586a`／`ae44ed1`／`c70db68`／`c11ff58`／`386b055`／`183def9`／`03b5d52`／`42a7123` 都已經被本輪取代或補齊，不要再照這些舊 commit 的內容理解現況，以下才是目前這份規格的完整現況）**：
+**LINE 許願功能（2026-12-02 新增，經過四輪規格修正，只在 Staging；之前的歷史 commit `4dc586a`／`ae44ed1`／`c70db68`／`c11ff58`／`386b055`／`183def9`／`03b5d52`／`42a7123`／`079eec6`／`e54ad14` 都已經被本輪取代或補齊，不要再照這些舊 commit 的內容理解現況，以下才是目前這份規格的完整現況）**：
 
 - **觸發**：LINE 打關鍵字（第8組 `wish`，預設「許願」「我要許願」，跟既有7組同一套後台可編輯機制）→ 回卡片，按鈕用跟 `/live/bind` 同一套簽章連結機制（`createLivestreamMagicLink(userId, "wish")` + `buildLiveLiffUrl("wish", token)`），**不是 LIFF SDK 的身分驗證**（LIFF 只負責「用 LIFF 網址開半屏視窗」，身分一律是簽章連結，查過 `use-liff.ts` 確認）。webhook 比對刻意排在 `resolveOrderingGate` 之前，命中時一併清掉 `order_mode`/`remit_step`，是客人逃出下單/匯款流程中途的逃生點。
 
-- **⚠️ 場次綁定是硬性規則**：許願必須歸屬到一個場次——有「連線中」的場次用那一場；沒有連線中但有「即將到來」的場次（`starts_at` 還沒到、取最早的那一個，`getNextUpcomingSession()`）用那一場；**兩者都沒有時整個擋住**：`/live/wish` 顯示「目前沒有開放許願的連線」且不顯示輸入區，LINE 關鍵字卡片也改回純文字同一句話（沒有按鈕）。**沒有「歸到未分場次」這種 fallback**，使用者明確決定過，不要加回去。判斷邏輯集中在 `src/lib/line/livestream-sessions.ts` 的 `resolveWishSession()`（`getCurrentSession()` 優先，否則 `getNextUpcomingSession()`），GET 池子／POST 送願望／webhook 卡片三處都呼叫同一支。`getNextUpcomingSession()` 用 `starts_at > now() ORDER BY starts_at ASC LIMIT 1`：`community_livestream_sessions` 沒有獨立的狀態/排序欄位（進行中/已結束/未開始都是拿 `starts_at`/`ends_at` 跟 `now()` 比較算出來的），所以這是唯一合理、沒有歧義的定義。客人池子只看得到「這一場」：`community_wishes.session_id` 送願望時寫入、GET 用 `.eq("session_id", session.id)` 篩選，客人完全看不到舊場次願望、也沒有切換場次的 UI；舊場次願望只有後台「許願清單」頁看得到（場次篩選下拉，**預設當前場次**——連線中優先、沒有就下一個即將到來的場次，跟客人端同一套判斷方向，只是「都沒有」時後台退回全部場次而不是像客人端一樣整個擋住；每筆列出所屬場次名稱）。
+- **⚠️ 場次綁定是硬性規則**：許願必須歸屬到一個場次——有「連線中」的場次用那一場；沒有連線中但有「即將到來」的場次（`starts_at` 還沒到、取最早的那一個，`getNextUpcomingSession()`）用那一場；**兩者都沒有時整個擋住**：`/live/wish` 顯示「目前沒有開放許願的連線」且不顯示輸入區，LINE 關鍵字卡片也改回純文字同一句話（沒有按鈕）。**沒有「歸到未分場次」這種 fallback**，使用者明確決定過，不要加回去。判斷邏輯集中在 `src/lib/line/livestream-sessions.ts` 的 `resolveWishSession()`（`getCurrentSession()` 優先，否則 `getNextUpcomingSession()`），GET 池子／POST 送願望／webhook 卡片三處都呼叫同一支。客人池子只看得到「這一場」：`community_wishes.session_id` 送願望時寫入、GET 用 `.eq("session_id", session.id)` 篩選，客人完全看不到舊場次願望、也沒有切換場次的 UI；舊場次願望只有後台「許願清單」頁看得到。
 
-- **⚠️ 必須先綁定社群帳號才能許願（這輪新增，之前沒有這條）**：視窗標題列右邊顯示目前這位客人的社群暱稱（未綁定顯示「未綁定」）。點「＋ 我要許願」時，如果還沒綁定，不會展開輸入區，改顯示「請先綁定社群帳號」提示卡（「前往綁定」／「取消」兩個按鈕）。「前往綁定」沿用既有 `/live/bind` 綁定流程，不是另外做一套身分驗證：GET `/api/live/wish` 會順便算好 `bindUrl`（`createLivestreamMagicLink(userId, "bind")` + `buildLiveLiffUrl("bind", bindToken, { next: "wish", wishToken: 原本的wish token })`），`/live/bind` 頁面新支援 `next=wish`＋`wishToken` 參數，綁定成功後不是像 `next=order` 那樣送訊息關閉 LIFF 視窗，而是 `window.location.href` 導回 `/live/wish?token=<wishToken>&openForm=1`，許願頁讀到 `openForm=1` 就自動展開輸入區（見 `live-bind-form.tsx`／`live-wish-view.tsx`）。因為一定要先綁定，**公開池完全不會出現「匿名」**——POST `/api/live/wish` 伺服器端用 `getLineUserBindingLabel(line_user_id)` 擋未綁定（403，不能只靠前端擋），已綁定客人之後若被解除綁定，他以前發過的願望許願者顯示固定文字「已解除綁定」（不是暱稱也不是匿名）。按「我也要」不受這條限制（沒綁定也能按讚，規格只要求「許願」本身要綁定）。
+- **⚠️ 必須先綁定社群帳號才能許願**：視窗標題列右邊顯示目前這位客人的社群暱稱（未綁定顯示「未綁定」）。點「＋ 我要許願」時，如果還沒綁定，不會展開輸入區，改顯示「請先綁定社群帳號」提示卡（「前往綁定」／「取消」兩個按鈕）。「前往綁定」沿用既有 `/live/bind` 綁定流程（`next=wish`＋`wishToken` 參數，綁定完成後 `window.location.href` 導回 `/live/wish?token=<wishToken>&openForm=1` 並自動展開輸入區，見 `live-bind-form.tsx`／`live-wish-view.tsx`）。POST `/api/live/wish` 伺服器端用 `getLineUserBindingLabel(line_user_id)` 擋未綁定（403，不能只靠前端擋）。已綁定客人之後若被解除綁定，他以前發過的願望許願者顯示固定文字「已解除綁定」（不是暱稱也不是匿名——公開池完全不會出現「匿名」這個字眼）。按「我也要」不受這條限制。
 
-- **視窗版面（三輪規格的最終版，跟最初兩輪完全不一樣，以下是唯一現況）**：
-  - 標題列：左邊「{場次名稱}-許願池」，右邊社群暱稱（或「未綁定」）。
-  - 預設收起，只顯示「＋ 我要許願」按鈕，下面直接接許願池；點了才展開輸入區（按鈕隨之隱藏），送出成功自動收起，也可以隨時按「收起」手動關閉（不送出）。
-  - 輸入區：最上面一排標題「商品圖片」／「商品描述」；每個願望一列——左邊 56px 虛線方框（點了選圖，選完顯示縮圖+小 ✕ 可單獨移除圖片），中間輸入框（跟方框一樣高，必填，上限 **20 字**，placeholder「最多輸入 20 個字」，**不顯示字數**），右邊兩顆直排小按鈕（上淺綠橡皮擦＝清空這一列文字+圖片、下淺紅垃圾桶＝刪除整列，**只有一列時不顯示垃圾桶**）；最多 5 列，左下「+ 一個願望」加列，右下「許願」「收起」，三顆按鈕同高（約30px）、寬度依文字、不撐滿；**整個輸入區沒有任何灰色說明文字**。一次送出可以是多列，**每一列變成一則獨立的願望記錄**（POST body 是 `{ token, items: [...] }` 陣列，不是單一願望）。
-  - 公開許願池：一行3張圖（≤340px 改2張），只顯示圖片，沒圖的用願望id雜湊出的粉彩色塊+文字；每格下方依序是「人形圖示+暱稱」（**不加「許願者：」前綴、不加括號、自己的願望也不加「（我）」**，暱稱太長用 ellipsis 截斷）→「我也要 N」按鈕（在最下面）；點圖才放大看到願望文字+「許願者：暱稱」（**這個前綴只在放大 view 出現**）；「最新」/「最多人想要」排序切換；自己的願望圖片有琥珀框+右上角✕可刪除、不能按自己的讚；後台隱藏的願望只有本人自己看得到。
+- **客人端視窗版面**：標題列左邊「{場次名稱}-許願池」、右邊社群暱稱（或「未綁定」）；預設收起只顯示「＋ 我要許願」按鈕，點了才展開輸入區（最多5列，每列56px虛線圖片框+20字輸入框+橡皮擦/垃圾桶兩顆小按鈕，只有一列時不顯示垃圾桶，一次送出可以是多列、每列變成一則獨立願望，POST body 是 `{ token, items: [...] }` 陣列），沒有任何灰色說明文字/字數顯示；公開許願池一行3張圖（≤340px 改2張），每格下方「人形圖示+暱稱」（不加「許願者：」前綴、不加括號、不加「（我）」）→「我也要 N」按鈕，點圖放大才看到願望文字+「許願者：暱稱」（這個前綴只在放大 view 出現）；自己的願望圖片有琥珀框+右上角✕可刪除、不能按自己的讚。
 
-- **資料庫**：`community_wishes`（`content` 上限改成 20 字，`char_length(content) <= 20`）／`community_wish_likes` 兩張全新表，**沒有開任何 RPC**——跟 `storefront_blacklist_entries`/`admin_push_subscriptions` 同一套「純表格、全部走 service_role」模式。兩張表都先 `revoke all from public, anon, authenticated, service_role` 再只 `grant` 給 `service_role`。`community_wishes.session_id` 參照 `community_livestream_sessions(id) on delete set null`。**⚠️⚠️ migration 這輪只有改好檔案，還沒有實際貼到任何環境執行過**——`community_wishes`／`community_wish_likes` 在 Staging **還不存在**，整個功能現在是不能動的狀態。等這個功能部署到 Staging 之後，才由使用者自己把 `202612020001_community_wishes.sql` 貼到 Staging 的 Supabase SQL Editor 執行，**這輪過程中沒有主動請使用者套用**。
+- **⚠️ 後台「許願清單」管理頁這輪整頁重新設計（取消「隱藏」功能）**：
+  - **拿掉「隱藏」**：後台不再有隱藏/取消隱藏按鈕，客人端許願池**所有願望一律公開顯示**（上面「客人端視窗版面」提到的池子不再有任何隱藏過濾邏輯），只有後台按「刪除」才會真正讓願望消失。`community_wishes` 表**沒有 `hidden` 欄位**（migration 已經移除，還沒套用到 Staging 過，直接改檔案沒有留著不用的欄位）；客人端/公開 API/後台 API 所有引用 `hidden`/`isHidden` 的程式碼都已經清掉。
+  - **打勾＝「已完成」**（再按一次改回「未完成」）取代原本「新許願／已處理」下拉：純粹方便管理員自己分辨處理過的願望，**客人端完全沒有任何變化，不通知客人**。資料庫 `status` 值仍然是 `new`/`done`，只是畫面文字改成「未完成」／「已完成」。
+  - **桌面版（>720px）**：一律是橫列卡片——左邊72px縮圖（點了放大預覽，沒圖顯示色塊+願望文字）、第一行「許願人數：N」+標題+暱稱「社群暱稱（LINE名字）」、第二行場次標籤+時間+備註輸入框（即時 debounce 存檔，不用按儲存鍵）、右邊打勾/刪除。已完成的卡片外框變綠色（`--cr-reviewed-fg`）。**桌面版沒有一般/簡約切換**。
+  - **手機版（≤720px）**：標題列右邊多一個「一般／簡約」切換（CSS 只在 ≤720px 顯示這個控制項），兩種畫面**共用同一份資料跟篩選狀態**，切換不會重打 API、不會清掉篩選/搜尋條件。
+    - 一般：56px收合列，第一行標題+人形圖示許願人數，第二行暱稱+展開鈕（▾，展開後旋轉180度），點了才看到場次/時間/備註（每筆各自獨立展開，不是全部一起）。右邊打勾/刪除直向排列（各約26px）。
+    - 簡約：固定3欄縮圖grid（不像客人端在極窄螢幕會變2欄），每格下方人形圖示+暱稱、打勾/刪除並排（各佔一半寬）；已完成的圖片右上角疊加綠色勾勾徽章（不是外框）。點圖開詳細視窗（modal）：大圖/色塊+標題、人數、暱稱、場次、時間、備註輸入框、打勾/刪除、關閉鈕。
+  - **篩選列**：狀態（全部/未完成/已完成）、排序（時間最新/人數最多）、場次（**預設當前場次**——連線中優先，沒有就下一個即將到來的場次，跟客人端 `resolveWishSession()` 同方向，差別是「都沒有」時後台退回全部場次而不是像客人端整個擋住；選項文字就是場次名稱，不加「（當前）」字樣）、搜尋（暱稱/內容）+搜尋鈕+清除鈕。桌面版一排排完；手機版字體12px、高度約30px，三個下拉同一行（場次下拉佔剩餘寬度、場次名稱過長用省略號），搜尋框+按鈕放第二行。
+  - **按鈕配色**：全部沿用既有色票（打勾綠框/已完成綠底用 `--cr-reviewed-fg`；刪除淺紅底/紅圖示/淺紅框用 `--cr-anomaly-bg`/`--cr-anomaly-fg`/`--cr-notbought-border`），這些 token 本來就有 `@media(prefers-color-scheme:dark)` 的深色覆寫，沒有另外寫死一套只在亮色模式看得清楚的新顏色。
 
-- **隱私（使用者硬性要求，維持不變）**：公開 API（`/api/live/wish` GET/POST、`/api/live/wish/[id]/like`）只回傳算好的 `wisherName`（社群綁定暱稱或「已解除綁定」），**絕對不回傳 `line_user_id`／LINE顯示名稱／IG**；後台 API（`/api/backend/community/wishes`）則相反，刻意回傳真實身分給管理員看。所有寫入身分一律用簽章連結 token 解出來的 `line_user_id`，不信任前端參數。使用者輸入全部透過 React JSX `{}` 插值渲染，沒有用 `dangerouslySetInnerHTML`。
+- **資料庫**：`community_wishes`（`content` 上限 20 字；**沒有 `hidden` 欄位**）／`community_wish_likes` 兩張全新表，**沒有開任何 RPC**——跟 `storefront_blacklist_entries`/`admin_push_subscriptions` 同一套「純表格、全部走 service_role」模式。兩張表都先 `revoke all from public, anon, authenticated, service_role` 再只 `grant` 給 `service_role`。`community_wishes.session_id` 參照 `community_livestream_sessions(id) on delete set null`。**⚠️⚠️ migration 這輪只有改好檔案，還沒有實際貼到任何環境執行過**——`community_wishes`／`community_wish_likes` 在 Staging **還不存在**，整個功能現在是不能動的狀態。等這個功能部署到 Staging 之後，才由使用者自己把 `202612020001_community_wishes.sql` 貼到 Staging 的 Supabase SQL Editor 執行，**這輪過程中沒有主動請使用者套用**。
+
+- **隱私（使用者硬性要求，維持不變）**：公開 API（`/api/live/wish` GET/POST、`/api/live/wish/[id]/like`）只回傳算好的 `wisherName`（社群綁定暱稱或「已解除綁定」），**絕對不回傳 `line_user_id`／LINE顯示名稱／IG**；後台 API（`/api/backend/community/wishes`）則相反，刻意回傳真實身分給管理員看。所有寫入身分一律用簽章連結 token 解出來的 `line_user_id`，不信任前端參數。使用者輸入全部透過 React JSX `{}` 插值渲染（客人端）／`escapeHtml()`（後台），沒有用 `dangerouslySetInnerHTML`/`innerHTML`。
 
 - **圖片**：只走 Cloudinary（`wishes/` 資料夾，只存 `secure_url`/`public_id`，JPG/PNG/WebP、上限5MB 伺服器端驗證），刪除願望會連同 Cloudinary 圖片一起刪。上傳路由（`/api/live/wish/upload`）獨立，不共用 `src/app/api/upload/route.ts`。
 
@@ -126,7 +132,7 @@
 
 - **這輪沒有做**：`useLiff()` 的 `liff.sendMessages`／`liff.closeWindow()` 之類的錦上添花（除了綁定流程本身既有的 `next=order` 那段不受影響）——許願視窗全程是普通網頁導航（`window.location.href`），不依賴 LIFF SDK，跟整套系統「LIFF 只是 URL 包裝」的既有原則一致。
 
-- **⚠️ 這輪因為本機 Windows 環境連不上任何 port（`EACCES: permission denied`），完全沒有跑即時瀏覽器測試**，只做了 `npm run build`／`tsc`／後台 HTML 內嵌 script 語法檢查＋逐行程式碼審查。**驗收清單完全沒有跑過**——這點跟上面「資料庫還沒套用」是兩個獨立的缺口。等資料庫套用後，請務必在 Staging 實測一輪：未綁定點「＋我要許願」出現綁定提示→前往綁定→綁定完成自動回到許願視窗並展開輸入區；一次送出多個願望變成多筆獨立記錄；已綁定客人被後台/其他方式解除綁定後，他的舊願望顯示「已解除綁定」；20字上限/圖片上傳/刪除/我也要/取消我也要；後台隱藏後公開池看不到；公開 API JSON 沒有 line_user_id/LINE顯示名稱/IG；場次情境（連線中歸當場、空檔期歸下一場、都沒有時擋住送出並顯示提示文字、客人看不到舊場次）；後台場次篩選預設當前場次且可切換；卡在匯款流程中打「許願」能正常跳出。
+- **⚠️ 這輪因為本機 Windows 環境連不上任何 port（`EACCES: permission denied`），完全沒有跑即時瀏覽器測試**，只做了 `npm run build`／`tsc`／後台 HTML 內嵌 script 語法檢查＋逐行程式碼審查。**驗收清單完全沒有跑過**——這點跟上面「資料庫還沒套用」是兩個獨立的缺口。等資料庫套用後，請務必在 Staging 實測一輪：未綁定點「＋我要許願」出現綁定提示→前往綁定→綁定完成自動回到許願視窗並展開輸入區；一次送出多個願望變成多筆獨立記錄；已綁定客人被後台/其他方式解除綁定後，他的舊願望顯示「已解除綁定」；20字上限/圖片上傳/刪除/我也要/取消我也要；公開 API JSON 沒有 line_user_id/LINE顯示名稱/IG；場次情境（連線中歸當場、空檔期歸下一場、都沒有時擋住送出並顯示提示文字、客人看不到舊場次）；後台場次篩選預設當前場次且可切換；後台打勾切換完成/未完成（確認客人端畫面完全不受影響）；後台手機版一般/簡約切換＋展開鈕/詳細視窗；後台刪除連同 Cloudinary 圖片一起刪；卡在匯款流程中打「許願」能正常跳出。
 
 - **沒有套用到 Production**：資料庫 migration 連 Staging 都還沒套用，Production Supabase／Apps Script 完全沒有碰。
 

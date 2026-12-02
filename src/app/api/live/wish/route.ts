@@ -25,7 +25,6 @@ type WishRow = {
   image_url: string | null;
   image_public_id: string | null;
   status: string;
-  hidden: boolean;
   created_at: string;
 };
 
@@ -87,15 +86,15 @@ export async function GET(request: NextRequest) {
 
     const { data: rows, error } = await supabase
       .from("community_wishes")
-      .select("id, line_user_id, content, image_url, image_public_id, status, hidden, created_at")
+      .select("id, line_user_id, content, image_url, image_public_id, status, created_at")
       .eq("session_id", session.id)
       .order("created_at", { ascending: false })
       .limit(FETCH_LIMIT);
     if (error) throw error;
 
-    // 隱藏邏輯：後台隱藏的願望只有本人自己看得到，其他人完全看不到
-    // （連「存在過」都不能從 API 回應推測出來）。
-    const visible = ((rows as WishRow[] | null) || []).filter((row) => !row.hidden || row.line_user_id === viewerId);
+    // 「隱藏」功能已經拿掉——客人端許願池全部願望都公開顯示，只有後台
+    // 按刪除才會真正消失，這裡不再過濾任何東西。
+    const visible = (rows as WishRow[] | null) || [];
 
     const { data: likeRows } = await supabase
       .from("community_wish_likes")
@@ -126,7 +125,6 @@ export async function GET(request: NextRequest) {
       content: row.content,
       imageUrl: row.image_url,
       isMine: row.line_user_id === viewerId,
-      isHidden: row.hidden,
       likeCount: likeCountByWish.get(row.id) || 0,
       likedByMe: likedByViewer.has(row.id),
       wisherName: wisherDisplayName(bindings.get(row.line_user_id)),
@@ -226,7 +224,6 @@ export async function POST(request: NextRequest) {
       content: row.content,
       imageUrl: row.image_url,
       isMine: true,
-      isHidden: false,
       likeCount: 0,
       likedByMe: false,
       wisherName,

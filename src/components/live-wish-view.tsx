@@ -7,7 +7,6 @@ type Wish = {
   content: string;
   imageUrl: string | null;
   isMine: boolean;
-  isHidden: boolean;
   likeCount: number;
   likedByMe: boolean;
   wisherName: string;
@@ -77,11 +76,6 @@ function WishTile({ wish, onOpen }: { wish: Wish; onOpen: (wish: Wish) => void }
           <p className="line-clamp-4 text-center text-xs font-bold text-penguin-gray">{wish.content}</p>
         </div>
       )}
-      {wish.isHidden ? (
-        <span className="absolute left-1 top-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-bold text-white">
-          審核中／已隱藏
-        </span>
-      ) : null}
     </button>
   );
 }

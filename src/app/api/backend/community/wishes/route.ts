@@ -35,7 +35,6 @@ type WishRow = {
   image_url: string | null;
   image_public_id: string | null;
   status: string;
-  hidden: boolean;
   admin_note: string | null;
   created_at: string;
   updated_at: string;
@@ -66,7 +65,7 @@ export async function GET(request: NextRequest) {
     const supabase = createSupabaseServiceClient();
     const { data: rows, error } = await supabase
       .from("community_wishes")
-      .select("id, line_user_id, session_id, content, image_url, image_public_id, status, hidden, admin_note, created_at, updated_at")
+      .select("id, line_user_id, session_id, content, image_url, image_public_id, status, admin_note, created_at, updated_at")
       .order("created_at", { ascending: false })
       .limit(FETCH_LIMIT);
     if (error) throw error;
@@ -109,7 +108,6 @@ export async function GET(request: NextRequest) {
         content: row.content,
         imageUrl: row.image_url,
         status: row.status,
-        hidden: row.hidden,
         adminNote: row.admin_note,
         likeCount: likeCountByWish.get(row.id) || 0,
         createdAt: row.created_at,
