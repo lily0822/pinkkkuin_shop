@@ -6,13 +6,13 @@ const guideSections = [
   ["付款方式", "目前支援信用卡付款，付款時會前往綠界的付款頁，本站不會儲存您的卡號。"],
   ["出貨方式", "可使用 7-11 超商取貨、面交，其他方式會依商品尺寸與活動調整。"],
   ["瑕疵與退換貨", "日本商品可能存在初始小刮痕、包裝壓痕、外盒運送痕跡等情況，完美主義者請斟酌下單。"],
-  ["代購風險", "預購或連線商品可能遇到官方缺貨、延期出貨、限購、砍單等情況，若無法成功購入，會協助退款或改單。"],
+  ["代購風險", "連線代購商品可能遇到官方缺貨、延期出貨、限購、砍單等情況，若無法成功購入，會協助退款或改單。"],
 ] as const;
 
 export default function GuidePage() {
   return (
     <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-      <SectionHeading title="購物須知" description="下單前請先閱讀代購、預購、現貨與退換貨規則。" />
+      <SectionHeading title="購物須知" description="下單前請先閱讀代購、現貨與退換貨規則。" />
       <div className="mt-7 divide-y divide-border rounded-[8px] border border-border bg-white">
         {guideSections.map(([title, content]) => (
           <section key={title} className="p-5">
