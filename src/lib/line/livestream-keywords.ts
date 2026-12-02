@@ -43,7 +43,8 @@ export type LivestreamKeywordGroup =
   | "cancel"
   | "order_query"
   | "photo_confirm"
-  | "remittance_cancel";
+  | "remittance_cancel"
+  | "wish";
 
 export const LIVESTREAM_KEYWORD_GROUPS: LivestreamKeywordGroup[] = [
   "bind",
@@ -53,6 +54,7 @@ export const LIVESTREAM_KEYWORD_GROUPS: LivestreamKeywordGroup[] = [
   "order_query",
   "photo_confirm",
   "remittance_cancel",
+  "wish",
 ];
 
 export const LIVESTREAM_KEYWORD_GROUP_LABELS: Record<LivestreamKeywordGroup, string> = {
@@ -63,6 +65,7 @@ export const LIVESTREAM_KEYWORD_GROUP_LABELS: Record<LivestreamKeywordGroup, str
   order_query: "查詢訂單觸發詞",
   photo_confirm: "傳照片確認觸發詞",
   remittance_cancel: "取消匯款觸發詞",
+  wish: "許願觸發詞",
 };
 
 // 社群綁定功能上線這輪：「綁定」「開通」「加入社群」「註冊」從 order
@@ -80,6 +83,7 @@ export const DEFAULT_LIVESTREAM_KEYWORDS: Record<LivestreamKeywordGroup, string[
   order_query: ["查詢訂單"],
   photo_confirm: ["傳好了", "好了", "傳完了", "完成"],
   remittance_cancel: ["取消匯款"],
+  wish: ["許願", "我要許願"],
 };
 
 export type LivestreamKeywords = Record<LivestreamKeywordGroup, string[]>;
@@ -94,6 +98,7 @@ export const DEFAULT_LIVESTREAM_KEYWORD_ENABLED: LivestreamKeywordEnabled = {
   order_query: true,
   photo_confirm: true,
   remittance_cancel: true,
+  wish: true,
 };
 
 export type LivestreamKeywordSettings = {

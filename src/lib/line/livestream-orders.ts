@@ -1883,6 +1883,44 @@ async function handleBindTrigger(
   }
 }
 
+// LINE 許願功能：隨時可用，不需要連線中的場次、不需要先綁定——跟
+// handleBindTrigger 同一套簽章連結機制（createLivestreamMagicLink +
+// buildLiveLiffUrl），purpose 用新的 "wish"，不跟 bind/order-confirm/
+// order-edit 共用 token。這支完全不碰 community_line_bot_states，許願
+// 是無狀態的一次性動作，不需要任何多步驟狀態機。
+async function handleWishTrigger(
+  userId: string,
+  replyToken: string | undefined,
+  templates: LivestreamReplyTemplates,
+) {
+  const wishToken = createLivestreamMagicLink(userId, "wish");
+  const wishUrl = buildLiveLiffUrl("wish", wishToken);
+
+  const bubble = {
+    type: "bubble",
+    body: {
+      type: "box",
+      layout: "vertical",
+      spacing: "md",
+      contents: [
+        { type: "text", text: renderLivestreamReplyTemplate(templates.wish_card_title), weight: "bold", size: "lg" },
+        { type: "text", text: renderLivestreamReplyTemplate(templates.wish_card_body), wrap: true, size: "sm", color: "#6b7280" },
+      ],
+    },
+    footer: buildCuteButtonFooter([
+      {
+        key: "wish",
+        label: renderLivestreamReplyTemplate(templates.wish_button_open),
+        action: { type: "uri", label: renderLivestreamReplyTemplate(templates.wish_button_open), uri: wishUrl },
+      },
+    ]),
+  };
+
+  if (replyToken) {
+    await sendLineReply(replyToken, [{ type: "flex", altText: renderLivestreamReplyTemplate(templates.wish_card_title), contents: bubble }]);
+  }
+}
+
 async function handleTextMessage(
   supabase: SupabaseService,
   userId: string,
@@ -1895,6 +1933,22 @@ async function handleTextMessage(
   const state = await getBotState(supabase, userId);
   const templates = await getLivestreamReplyTemplates();
   const { keywords, enabled } = await getLivestreamKeywordSettings();
+
+  // LINE 許願功能：比對順序刻意排在 resolveOrderingGate 之前——如果放
+  // 在它後面，場次閒置/結束的惰性判斷可能先把這則訊息吃掉（回覆閒置/
+  // 結束提示、return false），客人的「許願」會完全沒有反應。許願隨時
+  // 可用、不需要連線中的場次，命中就直接回卡片；順便清掉下單模式
+  // （order_mode）跟匯款流程（remit_step）兩種狀態（如果客人剛好卡在
+  // 其中之一），真正做到「逃生」而不是只在這一則訊息繞過去，不然客人
+  // 看完許願牆回來，下一則訊息還是會被原本卡住的流程攔截。許願本身是
+  // 無狀態的一次性動作，不需要再往下走任何分派。
+  if (matchesEnabledGroup(text, keywords, enabled, "wish")) {
+    if (state.order_mode !== null || state.remit_step !== null) {
+      await setBotState(supabase, userId, { order_mode: null, ...clearRemitState() });
+    }
+    await handleWishTrigger(userId, replyToken, templates);
+    return;
+  }
 
   // 連線代購下單改版：閒置／場次結束的惰性判斷放在最前面，只有
   // order_mode==="ordering" 才會真的做事，其餘情況直接通過，對下面的

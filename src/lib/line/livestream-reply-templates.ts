@@ -44,7 +44,10 @@ export type LivestreamReplyTemplateKey =
   | "bind_button_bind"
   | "bind_button_edit"
   | "order_requires_bind_title"
-  | "order_requires_bind_body";
+  | "order_requires_bind_body"
+  | "wish_card_title"
+  | "wish_card_body"
+  | "wish_button_open";
 
 export const LIVESTREAM_REPLY_TEMPLATE_KEYS: LivestreamReplyTemplateKey[] = [
   "order_no_session",
@@ -80,6 +83,9 @@ export const LIVESTREAM_REPLY_TEMPLATE_KEYS: LivestreamReplyTemplateKey[] = [
   "bind_button_edit",
   "order_requires_bind_title",
   "order_requires_bind_body",
+  "wish_card_title",
+  "wish_card_body",
+  "wish_button_open",
 ];
 
 export type LivestreamReplyTemplates = Record<LivestreamReplyTemplateKey, string>;
@@ -121,6 +127,9 @@ export const DEFAULT_LIVESTREAM_REPLY_TEMPLATES: LivestreamReplyTemplates = {
   bind_button_edit: "修改",
   order_requires_bind_title: "先綁定一下社群帳號",
   order_requires_bind_body: "第一次下單前，請先讓賣家知道你是社群裡的誰，只要填一次。",
+  wish_card_title: "許願牆",
+  wish_card_body: "想要什麼都可以說說看，也可以看看大家都許了什麼願望！",
+  wish_button_open: "打開許願牆",
 };
 
 function sanitizeTemplates(input: Partial<Record<LivestreamReplyTemplateKey, unknown>>): LivestreamReplyTemplates {
