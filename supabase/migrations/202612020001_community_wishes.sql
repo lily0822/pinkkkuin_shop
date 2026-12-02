@@ -38,7 +38,7 @@ create table if not exists public.community_wishes (
   admin_note text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  constraint community_wishes_content_length check (char_length(content) <= 200)
+  constraint community_wishes_content_length check (char_length(content) <= 20)
 );
 
 create index if not exists community_wishes_created_at_idx

@@ -17,8 +17,9 @@ type LiveBindFormProps = {
   mode: "bind" | "edit";
   current: LiveBindCurrent | null;
   identity: LiveCustomerIdentity;
-  next: "order" | null;
+  next: "order" | "wish" | null;
   orderKeyword: string | null;
+  wishToken?: string | null;
 };
 
 type Screen = "notice" | "form" | "success";
@@ -46,7 +47,7 @@ function displayValue(binding: LiveBindCurrent) {
 // 失敗或不在 LIFF 內，絕不能讓綁定本身跟著失敗，這一步純粹是錦上添花。
 type LiffSendOutcome = "idle" | "sent" | "skipped" | "failed";
 
-export function LiveBindForm({ token, mode, current, identity, next, orderKeyword }: LiveBindFormProps) {
+export function LiveBindForm({ token, mode, current, identity, next, orderKeyword, wishToken }: LiveBindFormProps) {
   const [binding, setBinding] = useState<LiveBindCurrent | null>(current);
   const [screen, setScreen] = useState<Screen>(() => {
     if (mode === "bind" && current) return "notice";
@@ -75,6 +76,17 @@ export function LiveBindForm({ token, mode, current, identity, next, orderKeywor
       cancelled = true;
     };
   }, [successBinding, next, orderKeyword, trySendMessageAndClose]);
+
+  // next="wish"（從許願視窗「請先綁定社群帳號」的【前往綁定】按鈕進來）
+  // ——綁定完成後不是像 next="order" 那樣送訊息、關閉 LIFF 視窗，而是
+  // 導回原本那個許願頁（用 wishToken，purpose="wish" 的簽章連結，跟這裡
+  // 綁定用的 purpose="bind" token 不是同一個），並帶 openForm=1 讓許願頁
+  // 自動展開輸入區——這個頁面本身還在同一個瀏覽器/LIFF webview 裡，純
+  // 粹是換頁，不需要 liff.closeWindow()。
+  useEffect(() => {
+    if (!successBinding || next !== "wish" || !wishToken) return;
+    window.location.href = `/live/wish?token=${encodeURIComponent(wishToken)}&openForm=1`;
+  }, [successBinding, next, wishToken]);
 
   const canSubmit = Boolean(normalizeLiveBindingValue(formType, formValue)) && !submitting;
 
@@ -127,6 +139,14 @@ export function LiveBindForm({ token, mode, current, identity, next, orderKeywor
       event.preventDefault();
       handleSubmit();
     }
+  }
+
+  if (screen === "success" && successBinding && next === "wish") {
+    return (
+      <main className="flex min-h-[50vh] items-center justify-center bg-white px-4">
+        <p className="text-sm font-bold text-penguin-gray">綁定完成，正在回到許願視窗...</p>
+      </main>
+    );
   }
 
   if (screen === "success" && successBinding) {

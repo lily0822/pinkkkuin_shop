@@ -13,11 +13,18 @@ type Wish = {
   wisherName: string;
 };
 
+type WishSession = { id: string; name: string };
 type SortMode = "new" | "likes";
 
-type WishSession = { id: string; name: string };
+type ComposerRow = {
+  key: string;
+  content: string;
+  imageFile: File | null;
+  previewUrl: string;
+};
 
-const MAX_CONTENT_LENGTH = 200;
+const MAX_CONTENT_LENGTH = 20;
+const MAX_ROWS = 5;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
@@ -32,6 +39,23 @@ function colorForWish(id: string): string {
     hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
   }
   return PASTEL_COLORS[hash % PASTEL_COLORS.length];
+}
+
+function newRowKey(): string {
+  return Math.random().toString(36).slice(2);
+}
+
+function emptyRow(): ComposerRow {
+  return { key: newRowKey(), content: "", imageFile: null, previewUrl: "" };
+}
+
+function PersonIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <circle cx="12" cy="8" r="4" fill="currentColor" />
+      <path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z" fill="currentColor" />
+    </svg>
+  );
 }
 
 function WishTile({ wish, onOpen }: { wish: Wish; onOpen: (wish: Wish) => void }) {
@@ -62,13 +86,20 @@ function WishTile({ wish, onOpen }: { wish: Wish; onOpen: (wish: Wish) => void }
   );
 }
 
-export function LiveWishView({ token }: { token: string }) {
-  const [content, setContent] = useState("");
-  const [imageFile, setImageFile] = useState<File | null>(null);
-  const [imagePreviewUrl, setImagePreviewUrl] = useState("");
-  const [myDisplayName, setMyDisplayName] = useState("");
+export function LiveWishView({ token, autoOpenComposer }: { token: string; autoOpenComposer?: boolean }) {
+  const [session, setSession] = useState<WishSession | "none" | null>(null);
+  const [bindingLoaded, setBindingLoaded] = useState(false);
+  const [myBindingName, setMyBindingName] = useState<string | null>(null);
+  const [bindUrl, setBindUrl] = useState("");
+
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [showBindPrompt, setShowBindPrompt] = useState(false);
+  const [rows, setRows] = useState<ComposerRow[]>(() => [emptyRow()]);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
+  const pendingRowKeyRef = useRef<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const didAutoOpenRef = useRef(false);
 
   const [wishes, setWishes] = useState<Wish[]>([]);
   const [sort, setSort] = useState<SortMode>("new");
@@ -77,14 +108,8 @@ export function LiveWishView({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [poolError, setPoolError] = useState("");
-  // null＝還在載入中／讀取失敗；{id, name}＝目前這場；"none"＝API 確認
-  // 過沒有任何可歸屬的場次（既沒連線中也沒即將到來）——這三種狀態要
-  // 分清楚，不能用同一個 null 代表「還沒載入」跟「確定沒有場次」，不然
-  // 畫面會在載入中那一瞬間就誤顯示「目前沒有開放許願的連線」。
-  const [session, setSession] = useState<WishSession | "none" | null>(null);
 
   const [lightboxWish, setLightboxWish] = useState<Wish | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadPool = useCallback(
     async (targetPage: number, targetSort: SortMode, append: boolean) => {
@@ -97,13 +122,31 @@ export function LiveWishView({ token }: { token: string }) {
           { cache: "no-store" },
         );
         const result = (await response.json().catch(() => null)) as
-          | { ok?: boolean; error?: string; session?: WishSession | null; wishes?: Wish[]; hasMore?: boolean; myDisplayName?: string }
+          | {
+              ok?: boolean;
+              error?: string;
+              session?: WishSession | null;
+              wishes?: Wish[];
+              hasMore?: boolean;
+              myBindingName?: string | null;
+              bindUrl?: string;
+            }
           | null;
         if (!response.ok || !result?.ok) throw new Error(result?.error || "許願池讀取失敗，請稍後再試。");
         setSession(result.session || "none");
         setWishes((prev) => (append ? [...prev, ...(result.wishes || [])] : result.wishes || []));
         setHasMore(Boolean(result.hasMore));
-        setMyDisplayName(result.myDisplayName || "匿名");
+        setMyBindingName(result.myBindingName ?? null);
+        setBindUrl(result.bindUrl || "");
+        setBindingLoaded(true);
+
+        // 從綁定頁導回來（openForm=1）而且確認已經綁定過了，自動展開輸入
+        // 區，不用客人自己再按一次「＋ 我要許願」。只在第一次成功載入時
+        // 做一次（didAutoOpenRef 防止切換排序/翻頁時又重新展開）。
+        if (!append && autoOpenComposer && !didAutoOpenRef.current && result.myBindingName) {
+          didAutoOpenRef.current = true;
+          setComposerOpen(true);
+        }
       } catch (error) {
         setPoolError(error instanceof Error ? error.message : "許願池讀取失敗，請稍後再試。");
       } finally {
@@ -111,7 +154,7 @@ export function LiveWishView({ token }: { token: string }) {
         setLoadingMore(false);
       }
     },
-    [token],
+    [token, autoOpenComposer],
   );
 
   useEffect(() => {
@@ -132,10 +175,46 @@ export function LiveWishView({ token }: { token: string }) {
     loadPool(nextPage, sort, true);
   }
 
+  function handleOpenComposerClick() {
+    if (!bindingLoaded) return;
+    if (!myBindingName) {
+      setShowBindPrompt(true);
+      return;
+    }
+    setComposerOpen(true);
+  }
+
+  function handleGoBind() {
+    if (bindUrl) window.location.href = bindUrl;
+  }
+
+  function updateRow(key: string, patch: Partial<ComposerRow>) {
+    setRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+  }
+
+  function handleAddRow() {
+    setRows((prev) => (prev.length >= MAX_ROWS ? prev : [...prev, emptyRow()]));
+  }
+
+  function handleEraseRow(key: string) {
+    updateRow(key, { content: "", imageFile: null, previewUrl: "" });
+  }
+
+  function handleRemoveRow(key: string) {
+    setRows((prev) => (prev.length > 1 ? prev.filter((row) => row.key !== key) : prev));
+  }
+
+  function handlePickImageClick(key: string) {
+    pendingRowKeyRef.current = key;
+    fileInputRef.current?.click();
+  }
+
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
+    const key = pendingRowKeyRef.current;
     event.target.value = "";
-    if (!file) return;
+    pendingRowKeyRef.current = null;
+    if (!file || !key) return;
     if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
       setFormError("圖片格式只接受 JPG、PNG、WebP。");
       return;
@@ -145,56 +224,62 @@ export function LiveWishView({ token }: { token: string }) {
       return;
     }
     setFormError("");
-    setImageFile(file);
-    setImagePreviewUrl(URL.createObjectURL(file));
+    updateRow(key, { imageFile: file, previewUrl: URL.createObjectURL(file) });
   }
 
-  function handleRemoveImage() {
-    setImageFile(null);
-    setImagePreviewUrl("");
+  function handleRemoveRowImage(key: string, event: React.MouseEvent) {
+    event.stopPropagation();
+    updateRow(key, { imageFile: null, previewUrl: "" });
+  }
+
+  function closeComposer() {
+    setComposerOpen(false);
+    setFormError("");
+    setRows([emptyRow()]);
   }
 
   async function handleSubmit() {
     setFormError("");
-    const trimmed = content.trim();
-    if (!trimmed) {
-      setFormError("請輸入願望內容。");
-      return;
-    }
-    if (trimmed.length > MAX_CONTENT_LENGTH) {
-      setFormError(`願望內容請在 ${MAX_CONTENT_LENGTH} 字以內。`);
+    const trimmedRows = rows.map((row) => ({ ...row, content: row.content.trim() }));
+    if (trimmedRows.some((row) => !row.content)) {
+      setFormError("每個願望都要填內容。");
       return;
     }
 
     setSubmitting(true);
     try {
-      let imageUrl: string | null = null;
-      let imagePublicId: string | null = null;
-      if (imageFile) {
-        const uploadForm = new FormData();
-        uploadForm.append("token", token);
-        uploadForm.append("file", imageFile);
-        const uploadResponse = await fetch("/api/live/wish/upload", { method: "POST", body: uploadForm });
-        const uploadResult = (await uploadResponse.json().catch(() => null)) as
-          | { ok?: boolean; error?: string; imageUrl?: string; imagePublicId?: string }
-          | null;
-        if (!uploadResponse.ok || !uploadResult?.ok) throw new Error(uploadResult?.error || "圖片上傳失敗，請稍後再試。");
-        imageUrl = uploadResult.imageUrl || null;
-        imagePublicId = uploadResult.imagePublicId || null;
-      }
+      const items = await Promise.all(
+        trimmedRows.map(async (row) => {
+          let imageUrl: string | null = null;
+          let imagePublicId: string | null = null;
+          if (row.imageFile) {
+            const uploadForm = new FormData();
+            uploadForm.append("token", token);
+            uploadForm.append("file", row.imageFile);
+            const uploadResponse = await fetch("/api/live/wish/upload", { method: "POST", body: uploadForm });
+            const uploadResult = (await uploadResponse.json().catch(() => null)) as
+              | { ok?: boolean; error?: string; imageUrl?: string; imagePublicId?: string }
+              | null;
+            if (!uploadResponse.ok || !uploadResult?.ok) throw new Error(uploadResult?.error || "圖片上傳失敗，請稍後再試。");
+            imageUrl = uploadResult.imageUrl || null;
+            imagePublicId = uploadResult.imagePublicId || null;
+          }
+          return { content: row.content, imageUrl, imagePublicId };
+        }),
+      );
 
       const response = await fetch("/api/live/wish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, content: trimmed, imageUrl, imagePublicId }),
+        body: JSON.stringify({ token, items }),
       });
-      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; wish?: Wish } | null;
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; wishes?: Wish[] } | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "送出失敗，請稍後再試。");
 
-      setContent("");
-      handleRemoveImage();
-      if (sort === "new" && result.wish) {
-        setWishes((prev) => [result.wish as Wish, ...prev]);
+      setRows([emptyRow()]);
+      setComposerOpen(false);
+      if (sort === "new" && result.wishes) {
+        setWishes((prev) => [...result.wishes!, ...prev]);
       } else {
         loadPool(1, sort, false);
         setPage(1);
@@ -265,8 +350,14 @@ export function LiveWishView({ token }: { token: string }) {
 
   return (
     <main className="px-4 pb-10 pt-3">
-      <div className="mx-auto w-full max-w-md space-y-5">
-        <h1 className="text-lg font-black text-penguin-gray">{pageTitle}</h1>
+      <div className="mx-auto w-full max-w-md space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="truncate text-base font-black text-penguin-gray">{pageTitle}</h1>
+          <span className="flex max-w-[112px] shrink-0 items-center gap-1 text-xs font-bold text-penguin-gray">
+            <PersonIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{bindingLoaded ? myBindingName || "未綁定" : "..."}</span>
+          </span>
+        </div>
 
         {sessionBlocked ? (
           <section className="rounded-2xl border-2 border-penguin-peach bg-white p-4 text-center">
@@ -274,140 +365,234 @@ export function LiveWishView({ token }: { token: string }) {
           </section>
         ) : (
           <>
-        <section className="rounded-2xl border-2 border-penguin-peach bg-white p-4">
-          <div className="mt-3">
-            <textarea
-              value={content}
-              onChange={(event) => setContent(event.target.value.slice(0, MAX_CONTENT_LENGTH))}
-              rows={3}
-              placeholder="想要什麼都可以說說看..."
-              className="w-full rounded-xl border-2 border-penguin-peach px-3 py-2 text-sm font-bold text-penguin-gray outline-none focus:border-penguin-pink"
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={handleFileChange}
             />
-            <div className="mt-1 text-right text-xs font-bold text-gray-400">
-              {content.length} / {MAX_CONTENT_LENGTH}
-            </div>
-          </div>
 
-          {imagePreviewUrl ? (
-            <div className="mt-2 flex items-center gap-3">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={imagePreviewUrl} alt="預覽圖片" className="h-16 w-16 rounded-lg object-cover" />
-              <button type="button" onClick={handleRemoveImage} className="text-xs font-bold text-penguin-pink-dark underline">
-                移除
-              </button>
-            </div>
-          ) : (
-            <div className="mt-2">
-              <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleFileChange} />
+            {showBindPrompt ? (
+              <section className="rounded-2xl border-2 border-penguin-pink-dark bg-penguin-pink-light p-4">
+                <h2 className="text-sm font-black text-penguin-gray">請先綁定社群帳號</h2>
+                <p className="mt-1 text-xs font-bold text-penguin-gray">綁定一次就好，許願池上會顯示你的社群暱稱。</p>
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleGoBind}
+                    className="h-[30px] rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white"
+                  >
+                    前往綁定
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBindPrompt(false)}
+                    className="h-[30px] rounded-full border-2 border-penguin-peach px-4 text-xs font-bold text-penguin-gray"
+                  >
+                    取消
+                  </button>
+                </div>
+              </section>
+            ) : !composerOpen ? (
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex h-9 items-center rounded-full border-2 border-penguin-peach px-3 text-xs font-bold text-penguin-gray"
+                onClick={handleOpenComposerClick}
+                className="h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md"
               >
-                + 加一張圖片（選填）
+                ＋ 我要許願
               </button>
-            </div>
-          )}
+            ) : (
+              <section className="rounded-2xl border-2 border-penguin-peach bg-white p-3">
+                <div className="grid grid-cols-[56px_1fr_26px] gap-2 px-0.5 text-xs font-bold text-penguin-gray">
+                  <span className="text-center">商品圖片</span>
+                  <span>商品描述</span>
+                  <span />
+                </div>
 
-          <p className="mt-3 text-xs font-bold leading-5 text-penguin-gray">
-            會顯示你綁定的社群暱稱：{myDisplayName}（沒綁定會顯示「匿名」）
-          </p>
+                <div className="mt-2 space-y-3">
+                  {rows.map((row) => (
+                    <div key={row.key} className="grid grid-cols-[56px_1fr_26px] items-stretch gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handlePickImageClick(row.key)}
+                        aria-label="加一張圖片"
+                        className="relative h-14 w-14 overflow-hidden rounded-xl border-2 border-dashed border-penguin-pink-dark bg-penguin-pink-light"
+                      >
+                        {row.previewUrl ? (
+                          <>
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={row.previewUrl} alt="" className="h-full w-full object-cover" />
+                            <span
+                              role="button"
+                              aria-label="移除這張圖片"
+                              onClick={(event) => handleRemoveRowImage(row.key, event)}
+                              className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-[10px] font-black text-white"
+                            >
+                              ✕
+                            </span>
+                          </>
+                        ) : (
+                          <span className="flex h-full w-full items-center justify-center text-2xl font-normal leading-none text-penguin-pink-dark">
+                            +
+                          </span>
+                        )}
+                      </button>
 
-          {formError ? <p className="mt-2 text-xs font-bold text-red-500">{formError}</p> : null}
+                      <textarea
+                        value={row.content}
+                        onChange={(event) => updateRow(row.key, { content: event.target.value.slice(0, MAX_CONTENT_LENGTH) })}
+                        maxLength={MAX_CONTENT_LENGTH}
+                        placeholder="最多輸入 20 個字"
+                        className="h-14 resize-none rounded-xl border-2 border-penguin-peach px-2.5 py-1.5 text-sm font-bold text-penguin-gray outline-none focus:border-penguin-pink"
+                      />
 
-          <button
-            type="button"
-            onClick={handleSubmit}
-            disabled={submitting}
-            className="mt-3 h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md transition disabled:cursor-wait disabled:opacity-60"
-          >
-            {submitting ? "送出中..." : "送出願望"}
-          </button>
-        </section>
-
-        <section>
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-black text-penguin-gray">許願池</h2>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                aria-pressed={sort === "new"}
-                onClick={() => handleSortChange("new")}
-                className={`rounded-full px-3 py-1 text-xs font-bold ${sort === "new" ? "bg-penguin-pink-dark text-white" : "border border-penguin-peach text-penguin-gray"}`}
-              >
-                最新
-              </button>
-              <button
-                type="button"
-                aria-pressed={sort === "likes"}
-                onClick={() => handleSortChange("likes")}
-                className={`rounded-full px-3 py-1 text-xs font-bold ${sort === "likes" ? "bg-penguin-pink-dark text-white" : "border border-penguin-peach text-penguin-gray"}`}
-              >
-                最多人想要
-              </button>
-            </div>
-          </div>
-
-          {loading ? (
-            <p className="mt-4 text-center text-xs font-bold text-gray-400">載入中...</p>
-          ) : poolError ? (
-            <p className="mt-4 text-center text-xs font-bold text-red-500">{poolError}</p>
-          ) : wishes.length === 0 ? (
-            <p className="mt-4 text-center text-xs font-bold text-gray-400">還沒有人許願，當第一個吧！</p>
-          ) : (
-            <>
-              <div className="mt-3 grid grid-cols-3 gap-2 max-[340px]:grid-cols-2">
-                {wishes.map((wish) => (
-                  <div key={wish.id} className="space-y-1">
-                    <div className="relative">
-                      <WishTile wish={wish} onOpen={setLightboxWish} />
-                      {wish.isMine ? (
+                      <div className="flex flex-col justify-between gap-1">
                         <button
                           type="button"
-                          onClick={() => handleDelete(wish)}
-                          aria-label="刪除這個願望"
-                          className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-xs font-black text-white"
+                          onClick={() => handleEraseRow(row.key)}
+                          aria-label="清空這一列的文字與圖片"
+                          title="清空這一列的文字與圖片"
+                          className="flex h-[26px] w-[26px] items-center justify-center rounded-lg border border-[#bfe3cc] bg-[#e4f4ea] text-[#1f7a45]"
                         >
-                          ✕
+                          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                            <path d="M16.2 3.6l4.2 4.2a1.6 1.6 0 010 2.3L11 19.5H6.2l-2.6-2.6a1.6 1.6 0 010-2.3L13.9 3.6a1.6 1.6 0 012.3 0zM9.3 19.5h11.2v1.5H9.3z" fill="currentColor" />
+                          </svg>
                         </button>
-                      ) : null}
+                        {rows.length > 1 ? (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRow(row.key)}
+                            aria-label="刪除這一個願望"
+                            title="刪除這一個願望"
+                            className="flex h-[26px] w-[26px] items-center justify-center rounded-lg border border-[#f4c4c4] bg-[#fde8e8] text-[#b3302f]"
+                          >
+                            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                              <path d="M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z" fill="currentColor" />
+                            </svg>
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
-                    <p className="truncate text-center text-[11px] font-bold text-penguin-gray">
-                      許願者：{wish.wisherName}
-                      {wish.isMine ? "（我）" : ""}
-                    </p>
+                  ))}
+                </div>
+
+                {formError ? <p className="mt-2 text-xs font-bold text-red-500">{formError}</p> : null}
+
+                <div className="mt-3 flex items-center gap-2">
+                  {rows.length < MAX_ROWS ? (
                     <button
                       type="button"
-                      disabled={wish.isMine}
-                      onClick={() => handleToggleLike(wish)}
-                      className={`flex w-full items-center justify-center gap-1 rounded-full border px-2 py-1 text-xs font-bold ${
-                        wish.isMine
-                          ? "cursor-not-allowed border-gray-200 text-gray-300"
-                          : wish.likedByMe
-                            ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark"
-                            : "border-penguin-peach text-penguin-gray"
-                      }`}
+                      onClick={handleAddRow}
+                      className="h-[30px] shrink-0 rounded-lg border border-dashed border-penguin-pink-dark px-3 text-xs font-bold text-penguin-pink-dark"
                     >
-                      <span>{wish.likedByMe ? "♥" : "♡"}</span>
-                      <span>我也要 {wish.likeCount}</span>
+                      + 一個願望
+                    </button>
+                  ) : null}
+                  <div className="ml-auto flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSubmit}
+                      disabled={submitting}
+                      className="h-[30px] shrink-0 rounded-lg bg-penguin-pink-dark px-4 text-xs font-black text-white disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {submitting ? "送出中..." : "許願"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={closeComposer}
+                      className="h-[30px] shrink-0 rounded-lg border-2 border-penguin-peach px-4 text-xs font-bold text-penguin-gray"
+                    >
+                      收起
                     </button>
                   </div>
-                ))}
+                </div>
+              </section>
+            )}
+
+            <section>
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-black text-penguin-gray">大家的願望</h2>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    aria-pressed={sort === "new"}
+                    onClick={() => handleSortChange("new")}
+                    className={`rounded-full px-3 py-1 text-xs font-bold ${sort === "new" ? "bg-penguin-pink-dark text-white" : "border border-penguin-peach text-penguin-gray"}`}
+                  >
+                    最新
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={sort === "likes"}
+                    onClick={() => handleSortChange("likes")}
+                    className={`rounded-full px-3 py-1 text-xs font-bold ${sort === "likes" ? "bg-penguin-pink-dark text-white" : "border border-penguin-peach text-penguin-gray"}`}
+                  >
+                    最多人想要
+                  </button>
+                </div>
               </div>
 
-              {hasMore ? (
-                <button
-                  type="button"
-                  onClick={handleLoadMore}
-                  disabled={loadingMore}
-                  className="mt-4 h-10 w-full rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray disabled:opacity-60"
-                >
-                  {loadingMore ? "載入中..." : "載入更多"}
-                </button>
-              ) : null}
-            </>
-          )}
-        </section>
+              {loading ? (
+                <p className="mt-4 text-center text-xs font-bold text-gray-400">載入中...</p>
+              ) : poolError ? (
+                <p className="mt-4 text-center text-xs font-bold text-red-500">{poolError}</p>
+              ) : wishes.length === 0 ? (
+                <p className="mt-4 text-center text-xs font-bold text-gray-400">還沒有人許願，當第一個吧！</p>
+              ) : (
+                <>
+                  <div className="mt-3 grid grid-cols-3 gap-2 max-[340px]:grid-cols-2">
+                    {wishes.map((wish) => (
+                      <div key={wish.id} className="space-y-1">
+                        <div className="relative">
+                          <WishTile wish={wish} onOpen={setLightboxWish} />
+                          {wish.isMine ? (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(wish)}
+                              aria-label="刪除這個願望"
+                              className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-xs font-black text-white"
+                            >
+                              ✕
+                            </button>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-penguin-gray">
+                          <PersonIcon className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{wish.wisherName}</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={wish.isMine}
+                          onClick={() => handleToggleLike(wish)}
+                          className={`flex w-full items-center justify-center gap-1 rounded-full border px-2 py-1 text-xs font-bold ${
+                            wish.isMine
+                              ? "cursor-not-allowed border-gray-200 text-gray-300"
+                              : wish.likedByMe
+                                ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark"
+                                : "border-penguin-peach text-penguin-gray"
+                          }`}
+                        >
+                          <span>{wish.likedByMe ? "♥" : "♡"}</span>
+                          <span>我也要 {wish.likeCount}</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {hasMore ? (
+                    <button
+                      type="button"
+                      onClick={handleLoadMore}
+                      disabled={loadingMore}
+                      className="mt-4 h-10 w-full rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray disabled:opacity-60"
+                    >
+                      {loadingMore ? "載入中..." : "載入更多"}
+                    </button>
+                  ) : null}
+                </>
+              )}
+            </section>
           </>
         )}
       </div>
@@ -432,10 +617,7 @@ export function LiveWishView({ token }: { token: string }) {
               </div>
             )}
             <p className="mt-3 text-sm font-bold leading-6 text-penguin-gray">{lightboxWish.content}</p>
-            <p className="mt-2 text-xs font-bold text-gray-500">
-              許願者：{lightboxWish.wisherName}
-              {lightboxWish.isMine ? "（我）" : ""}
-            </p>
+            <p className="mt-2 text-xs font-bold text-gray-500">許願者：{lightboxWish.wisherName}</p>
             <div className="mt-3 flex items-center justify-between">
               <button
                 type="button"

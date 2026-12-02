@@ -1,14 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
-import { getLineUserBindingLabelsBatch } from "@/lib/line/live-bindings";
+import { createLivestreamMagicLink, verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
+import { buildLiveLiffUrl } from "@/lib/line/liff-url";
+import { getLineUserBindingLabel, getLineUserBindingLabelsBatch } from "@/lib/line/live-bindings";
 import { resolveWishSession } from "@/lib/line/livestream-sessions";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const MAX_CONTENT_LENGTH = 200;
+const MAX_CONTENT_LENGTH = 20;
+const MAX_ITEMS_PER_SUBMIT = 5;
 const PAGE_SIZE = 12;
 // 這個功能預期規模不大（社群許願，不是公開留言板），比照
 // livestream-remittances route.ts 的做法：抓一批夠大的上限回來，排序/
@@ -27,12 +29,12 @@ type WishRow = {
   created_at: string;
 };
 
-// 公開 API 的硬性資安要求（使用者規格明確要求）：絕對不能回傳
-// line_user_id／LINE 顯示名稱／IG 這些欄位本身，只能回傳算好的暱稱
-// 字串或「匿名」——這支函式是唯一把 line_user_id 轉成公開顯示名稱的
-// 地方，呼叫端（下面的 GET）組 response 時不會再帶出 lineUserId 本身。
+// 許願現在一定要先綁定社群帳號才能送出（使用者這輪新規格），所以
+// 「沒有綁定」只會發生在「當時綁定過、後來被解除綁定」這種情況，不是
+// 「本來就沒綁定也能匿名許願」——顯示文字改成固定的「已解除綁定」，
+// 不再是「匿名」。
 function wisherDisplayName(binding: { type: "nickname" | "ig"; value: string } | undefined): string {
-  return binding?.value?.trim() || "匿名";
+  return binding?.value?.trim() || "已解除綁定";
 }
 
 export async function GET(request: NextRequest) {
@@ -55,14 +57,32 @@ export async function GET(request: NextRequest) {
   try {
     const supabase = createSupabaseServiceClient();
 
+    // 標題列右邊要顯示這位客人目前的社群暱稱（沒有綁定顯示「未綁定」），
+    // 而且「我要許願」按鈕點下去要先判斷有沒有綁定——沒有綁定的話前端
+    // 要先顯示「請先綁定社群帳號」，所以這裡順便把「前往綁定」要用的
+        // 連結算好回傳，不用前端另外呼叫一支 API 才能拿到。綁定頁 token
+    // purpose 是 "bind"，跟許願頁自己的 "wish" token 是分開的兩個簽章連結
+    // ——綁定完成後靠 next=wish + wishToken 參數導回許願頁（見
+    // live-bind-form.tsx），不是重複使用同一個 token。
+    const myBinding = await getLineUserBindingLabel(viewerId);
+    const bindToken = createLivestreamMagicLink(viewerId, "bind");
+    const bindUrl = buildLiveLiffUrl("bind", bindToken, { next: "wish", wishToken: token });
+
     // 客人端只看得到「這一場」的願望——當下連線中的場次，沒有連線中就是
     // 最近一個即將到來的場次；兩者都沒有就整個沒有場次可看，回傳空池子
     // 讓前端顯示「目前沒有開放許願的連線」，不是回錯誤（這不是失敗，是
     // 正常的業務狀態）。這支跟 POST 寫入願望用同一套 resolveWishSession，
-        // 不會兩邊各自判斷、結果對不起來。
+    // 不會兩邊各自判斷、結果對不起來。
     const session = await resolveWishSession(supabase);
     if (!session) {
-      return NextResponse.json({ ok: true, session: null, wishes: [], hasMore: false, myDisplayName: "" });
+      return NextResponse.json({
+        ok: true,
+        session: null,
+        wishes: [],
+        hasMore: false,
+        myBindingName: myBinding?.value?.trim() || null,
+        bindUrl,
+      });
     }
 
     const { data: rows, error } = await supabase
@@ -117,7 +137,8 @@ export async function GET(request: NextRequest) {
       session: { id: session.id, name: session.name },
       wishes,
       hasMore: start + PAGE_SIZE < sorted.length,
-      myDisplayName: wisherDisplayName(bindings.get(viewerId)),
+      myBindingName: myBinding?.value?.trim() || null,
+      bindUrl,
     });
   } catch {
     return NextResponse.json({ ok: false, error: "許願池讀取失敗，請稍後再試。" }, { status: 500 });
@@ -125,7 +146,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  let body: { token?: unknown; content?: unknown; imageUrl?: unknown; imagePublicId?: unknown };
+  let body: { token?: unknown; items?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -143,13 +164,34 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "許願太頻繁了，請稍後再試。" }, { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } });
   }
 
-  const content = typeof body.content === "string" ? body.content.trim() : "";
-  if (!content) return NextResponse.json({ ok: false, error: "請輸入願望內容。" }, { status: 400 });
-  if (content.length > MAX_CONTENT_LENGTH) {
-    return NextResponse.json({ ok: false, error: `願望內容請在 ${MAX_CONTENT_LENGTH} 字以內。` }, { status: 400 });
+  // 一次送出可以是多個願望（每一列最後是一則獨立的願望記錄），但一定
+  // 要先綁定才能許願——前端已經會先擋，這裡是伺服器端權威判斷，不能只
+  // 信任前端：未綁定一律拒絕，不寫入任何一筆。
+  const myBinding = await getLineUserBindingLabel(payload.lineUserId);
+  if (!myBinding) {
+    return NextResponse.json({ ok: false, error: "請先綁定社群帳號才能許願。" }, { status: 403 });
   }
-  const imageUrl = typeof body.imageUrl === "string" && body.imageUrl.startsWith("https://res.cloudinary.com/") ? body.imageUrl : null;
-  const imagePublicId = imageUrl && typeof body.imagePublicId === "string" ? body.imagePublicId : null;
+
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  if (!rawItems.length) {
+    return NextResponse.json({ ok: false, error: "請至少填寫一個願望。" }, { status: 400 });
+  }
+  if (rawItems.length > MAX_ITEMS_PER_SUBMIT) {
+    return NextResponse.json({ ok: false, error: `一次最多只能許 ${MAX_ITEMS_PER_SUBMIT} 個願望。` }, { status: 400 });
+  }
+
+  const items: { content: string; imageUrl: string | null; imagePublicId: string | null }[] = [];
+  for (const raw of rawItems) {
+    const item = raw as { content?: unknown; imageUrl?: unknown; imagePublicId?: unknown };
+    const content = typeof item.content === "string" ? item.content.trim() : "";
+    if (!content) return NextResponse.json({ ok: false, error: "每個願望都要填內容。" }, { status: 400 });
+    if (content.length > MAX_CONTENT_LENGTH) {
+      return NextResponse.json({ ok: false, error: `每個願望請在 ${MAX_CONTENT_LENGTH} 字以內。` }, { status: 400 });
+    }
+    const imageUrl = typeof item.imageUrl === "string" && item.imageUrl.startsWith("https://res.cloudinary.com/") ? item.imageUrl : null;
+    const imagePublicId = imageUrl && typeof item.imagePublicId === "string" ? item.imagePublicId : null;
+    items.push({ content, imageUrl, imagePublicId });
+  }
 
   try {
     const supabase = createSupabaseServiceClient();
@@ -165,31 +207,32 @@ export async function POST(request: NextRequest) {
 
     const { data, error } = await supabase
       .from("community_wishes")
-      .insert({
-        line_user_id: payload.lineUserId,
-        session_id: session.id,
-        content,
-        image_url: imageUrl,
-        image_public_id: imagePublicId,
-      })
-      .select("id, created_at")
-      .single();
+      .insert(
+        items.map((item) => ({
+          line_user_id: payload.lineUserId,
+          session_id: session.id,
+          content: item.content,
+          image_url: item.imageUrl,
+          image_public_id: item.imagePublicId,
+        })),
+      )
+      .select("id, content, image_url");
     if (error) throw error;
 
-    const binding = await getLineUserBindingLabelsBatch([payload.lineUserId]);
-    return NextResponse.json({
-      ok: true,
-      wish: {
-        id: (data as { id: string }).id,
-        content,
-        imageUrl,
-        isMine: true,
-        isHidden: false,
-        likeCount: 0,
-        likedByMe: false,
-        wisherName: wisherDisplayName(binding.get(payload.lineUserId)),
-      },
-    });
+    const createdRows = (data as { id: string; content: string; image_url: string | null }[] | null) || [];
+    const wisherName = wisherDisplayName(myBinding);
+    const wishes = createdRows.map((row) => ({
+      id: row.id,
+      content: row.content,
+      imageUrl: row.image_url,
+      isMine: true,
+      isHidden: false,
+      likeCount: 0,
+      likedByMe: false,
+      wisherName,
+    }));
+
+    return NextResponse.json({ ok: true, wishes });
   } catch {
     return NextResponse.json({ ok: false, error: "送出失敗，請稍後再試。" }, { status: 500 });
   }
