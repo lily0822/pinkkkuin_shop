@@ -141,9 +141,9 @@
 
 - **部署現況**：資料庫 migration 已經套用到 Staging 跟 Production 並驗證成功；主倉／後台 submodule 的程式碼都已經 push 到 GitHub `official-next`。**Vercel 的實際部署（Staging 跟 Production）由使用者自己操作**，這幾輪都沒有人幫她 deploy。
 
-## 二之二、連線下單視窗（2026-12-03 新增，**進行中，還沒做完**，取代舊的傳照片下單流程——只在本機/Staging，沒有碰 Production，沒有新資料表/欄位，不需要 SQL migration）
+## 二之二、連線下單視窗（2026-12-03 新增，取代舊的傳照片下單流程——三段都已完成並本機 commit，只在本機，**沒有 push、沒有部署到任何環境**，沒有碰 Production；有 1 支 SQL migration 檔案待套用，見下方「補上第一段的落差」）
 
-**目標**：用跟許願視窗同一套「簽章連結＋LIFF 開視窗」做法，做一個三分頁（下單／我的訂單／匯款）合一的新網頁，取代原本「LINE 對話傳照片→傳好了→確認頁」那一串步驟。**這輪只做完「新視窗本身」，還沒把 LINE 關鍵字接過去、也還沒停用舊流程的關鍵字**——目前新視窗還沒有任何入口可以從 LINE 打開（下一輪才做），這輪的東西都是新增檔案，完全不影響現有任何功能。
+**目標**：用跟許願視窗同一套「簽章連結＋LIFF 開視窗」做法，做一個三分頁（下單／我的訂單／匯款）合一的新網頁，取代原本「LINE 對話傳照片→傳好了→確認頁」那一串步驟。三段都已完成：①新視窗本體（下單/我的訂單/匯款三分頁＋圈選合成照片）②四組關鍵字改開新視窗＋舊流程（聊天室傳照片暫存、逐步問答匯款）只關入口、程式碼完整保留③LIFF 認人備援（固定網址／圖文選單打開視窗時，沒有簽章連結 token 就用 LIFF ID token 換一個出來）。**三段分開 commit**（主倉 `0bd6f40` 第一輪視窗本體／`8269892` 第一段文字與推播／`828aeec` 第二段關鍵字整合／LIFF 認人這一段的 commit 見下方），方便使用者只想上到某一段就只部署到那個 commit。
 
 - **⚠️ 開工前發現兩個跟使用者原始規格假設不一樣的地方，已經回報並拿到使用者明確決定**（細節見本輪對話，不要自己再假設別的方案）：
   1. **場次判斷分兩層**：視窗本身（標題、我的訂單/匯款分頁）用「連線中或下一場」（`resolveCurrentOrUpcomingSession()`，見下方），但「送出訂單」這個動作維持 `submit_livestream_order` RPC 原本的規則——**場次必須真的連線中才能送**，空檔期時「送出訂單」按鈕直接擋住、顯示「連線還沒開始，開始後才能送出訂單。」，**沒有修改這支 RPC**。
@@ -187,6 +187,20 @@
 - **LINE 聊天室「查詢訂單」卡片的付款狀態標籤**（`buildQueryItemRow` 顯示的 `settlement.paymentChip.label`）這輪補上跟新視窗一致的「已申報（核對中）」判斷——`handleOrderManageTrigger` 現在會先查一次 `getUnreviewedRemittanceOrderIds()`，套用 `applyRemittanceReviewStatus()` 到每一列的 settlement，`buildQueryChipBox`/`QUERY_CHIP_TONE_BG` 也新增了 `confirming` tone 的顏色（跟 `attention` 同一組淺橘色）。這條路徑現在已經不是正常客人會走到的（四組關鍵字都改開新視窗了），但舊卡片按鈕仍然可能觸發它，所以還是修了，不是只做新視窗那邊。
 - **⚠️ 推播「1分鐘合併」機制重新確認過，上一輪的做法確實不夠**：Web Push 的 `tag` 機制只保證裝置「畫面顯示」新通知蓋掉舊通知，**不保證裝置本身不會每次送達都響鈴/震動**（那是瀏覽器/作業系統層的行為，伺服器端的 `tag`/`renotify` 設定管不到、而且這個專案沒有真實裝置可以實測確認）。改成**伺服器端真的判斷要不要發送**：`community_line_bot_states` 新增兩個欄位 `order_push_last_sent_at`/`remittance_push_last_sent_at`（見 `supabase/migrations/202612030001_community_push_merge_window.sql`，**還沒套用，SQL 待使用者自己貼**），60 秒內已經發送過就直接跳過這次（不更新欄位，讓下一次真的發送時的合計區間還是從上一次算起，內容不會漏），60 秒外才真的呼叫 `sendAdminPush` 並更新欄位。**沒有用記憶體快取**——Vercel serverless 環境下個別請求的記憶體不保證跨次共享/存活，記憶體快取在這裡不可靠，所以選擇加兩個 per-customer 的 timestamp 欄位（不是塞進 `schedule_settings` 那種單列 KV，因為那張表是「一個 type 一整列 JSON」，高頻逐客戶更新的話不同客人同時送出會有互相覆蓋寫入的風險，`community_line_bot_states` 本來就是一個客人一列，天然沒有這個問題）。
   - **⚠️ 已知限制，老實講**：這個專案的推播發送是跟下單/匯款流程同步處理，沒有任何排程/背景任務機制（沒有 `pg_cron` 或類似的東西）。如果 60 秒視窗內的最後一次送出之後，沒有人再觸發下一次送出動作，被跳過的內容**不會自動在 60 秒後補送一則**——只有在下一次「任何人」（實務上通常是同一個客人）送出訂單/匯款時，才會把累積的內容一起送出去。這是在沒有排程基礎設施的前提下，能做到「同客人短時間連續送出不洗通知」的版本；如果需要「保證最終一定會補送一則」，需要額外的排程機制（例如新增一個 `pg_cron` 工作），這輪沒有做，也沒有新增資料庫函式。
+
+### LIFF 認人備援（2026-12-03 第四次，第三段）
+
+**目標**：圖文選單／固定網址（例如 `https://liff.line.me/{LIFF_ID}/order`）打開視窗時沒有簽章連結 token，這段讓視窗改用 LIFF ID token 認人、換出一支一般的簽章連結 token，之後整個頁面/API 走跟「從 LINE 卡片按鈕點進來」完全相同的路徑——**簽章連結 token 永遠是主要機制，LIFF ID token 只是在網址沒帶 token 時的備援**，不是改用 LIFF 當身分來源。
+
+- **流程**：`src/lib/line/use-liff.ts` 新增 `getIdToken()`（沒登入先 `liff.login()`，再 `liff.getIDToken()`）→ 新元件 `src/components/live-liff-auth-gate.tsx` 用這個 token POST `src/app/api/live/liff-auth/route.ts` → 新函式 `src/lib/line/liff-id-token.ts::verifyLiffIdToken()` 呼叫 LINE 官方的 `https://api.line.me/oauth2/v2.1/verify` 驗證簽章/`aud`/效期（不是自己手刻 JWT 驗簽）→ 驗證通過後呼叫既有 `createLivestreamMagicLink(userId, purpose)` 換出一支一般的簽章連結 token → 整頁 `window.location.replace` 導回同一個路徑＋這支 token，讓頁面重新渲染成跟平常一樣。
+- **套用範圍**：下單視窗（`/live/order`，含 `tab` 參數會保留）、許願視窗（`/live/wish`）、綁定頁（`/live/bind`，固定網址進來不帶 `next`/`wishToken`/`orderToken`，綁完就停在綁定頁本身，不會有「綁完要導去哪裡」的語意——這是刻意決定，固定網址進來代表客人是主動要綁定，不是被某個流程導過來）。
+- **判斷順序**：網址有 token 但驗證失敗（簽章連結過期）→ 直接顯示「連結已過期」，**不會**嘗試 LIFF（因為這代表客人是從 LINE 卡片按鈕進來的，不是固定網址，LIFF 認人失敗了也沒有其他路可退）；網址完全沒有 token → 才走 LIFF 認人備援；LIFF 認人本身失敗（不在 LINE 裡／拿不到 ID token／伺服器驗證失敗）→ 顯示「請在 LINE 裡開啟」（確定不在 LIFF 環境時）或「請從 LINE 重新開啟」（在 LIFF 環境但認人過程出錯）。**不在 LINE 裡打開固定網址時沒有做任何自訂登入流程**，就是純粹的錯誤畫面，照規格要求。
+- **安全性**：`/api/live/liff-auth` 的 `purpose` 參數限制在白名單（`order-window`/`wish`/`bind` 三種，拒絕任意字串，避免被拿去換出 `order-confirm`/`order-edit` 這種舊流程專用的 token）；這支路由本身也套了既有的 `checkRateLimit`（同 IP 5 分鐘 30 次）。**所有既有的寫入 API 完全沒有改**——不管客人是走簽章連結進來還是走 LIFF 認人備援換出 token 進來，後續寫入動作一律用簽章連結 token 解出來的 `line_user_id`，從來不信任前端自己傳的任何身分參數，這點本來就是整套系統的既有原則，這段沒有新增例外。
+- **⚠️ 使用者需要自己做的設定**：
+  1. **新環境變數 `LINE_LOGIN_CHANNEL_ID`**（伺服器端用，**不是** LIFF ID，是 LIFF 所在的 LINE Login channel「Pinkkkuin Member」的 Channel ID）——在 LINE Developers Console 的「Pinkkkuin Member」channel 基本設定頁可以找到，**不要寫死在程式碼、不要 commit 真實值**，兩個環境（Staging/Production）如果用不同的 LIFF app 就要分別設定對應的值到 Vercel 的環境變數。
+  2. **`NEXT_PUBLIC_LIFF_ID`（既有變數，這次變成前後端都要用）**：原本只有伺服器端組 `https://liff.line.me/...` 網址時用到，這次新增的 `live-liff-auth-gate.tsx` 在瀏覽器端也要用它做 `liff.init({liffId})`（Next.js 會把 `NEXT_PUBLIC_*` 直接打包進前端），所以**一定要設成瀏覽器也能讀到的環境變數**（這點 Vercel 本來就會自動處理，只是提醒這個變數現在不能只存在伺服器端）。使用者有兩個 LIFF app：連線下單（正式）`2011439114-0iUOPMzM`、連線下單（測試）`2011439114-TRoWuo6K`——Production 環境請設正式的那個，Staging/Preview 請設測試的那個，**不要兩邊設成一樣**，否則測試環境的客人會被導去正式 LIFF app（或反過來）。
+  3. **圖文選單固定網址**：在 LINE 官方帳號後台的圖文選單設定裡，網址填 `https://liff.line.me/{LIFF_ID}/order`（下單分頁）、`https://liff.line.me/{LIFF_ID}/order?tab=mine`（我的訂單分頁）、`https://liff.line.me/{LIFF_ID}/order?tab=pay`（匯款分頁）、`https://liff.line.me/{LIFF_ID}/wish`（許願頁），`{LIFF_ID}` 換成實際要用的那個 LIFF app ID（正式帳號用正式 LIFF ID）。
+- **⚠️ 這段完全沒有辦法在這個環境實測，比平常的「本機連不上 port」限制更徹底**：不只是沒辦法跑瀏覽器，這個環境**沒有真實的 LINE App／LIFF 執行環境，也沒有真實的 LINE 登入狀態**，所以 `liff.init()`/`liff.isInClient()`/`liff.getIDToken()`/LINE 官方驗證端點的來回、圖文選單固定網址實際點擊行為，全部都只做到「程式碼邏輯審查＋`npm run build`／`tsc` 通過」，**完全沒有任何一步跟真實 LINE 用過**。部署後請務必實機測試：①在 LINE App 裡點圖文選單固定網址（三個下單分頁參數＋許願頁）確認能正常開啟並正確顯示內容；②同一組固定網址貼到手機瀏覽器（不透過 LINE）打開，確認顯示「請在 LINE 裡開啟」；③故意用一支已經過期的簽章連結網址（不是固定網址）開視窗，確認顯示「連結已過期」而不是卡住或嘗試 LIFF；④確認 LIFF 認人換出來的身分跟原本用簽章連結進來的身分是同一個人（例如先用 LINE 卡片按鈕確認目前的綁定暱稱，再用固定網址打開同一支視窗比對暱稱是否一致）。
 
 **⚠️ Rich Menu（真實帳號，1,546 位好友）**：任何會觸發下單流程的 Rich Menu，**絕對不要**設成全體預設（`POST /v2/bot/user/all/richmenu/{id}` 或 LINE console 的「設為預設圖文選單」）。測試一律用 `scripts/line-line-link-rich-menu-to-user.js` 只連結單一測試帳號，測完 `--unlink` 移除。目前整套流程都只在本機用模擬 webhook 測試過，**Staging 還沒綁定真實 LINE 官方帳號**，還沒有人用真實 LINE App 走過一次完整流程。
 

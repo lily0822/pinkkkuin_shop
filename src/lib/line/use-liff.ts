@@ -85,5 +85,26 @@ export function useLiff() {
     return true;
   }, [status]);
 
-  return { status, trySendMessageAndClose, tryClose };
+  // LIFF 認人（2026-12-03 新增）：固定網址（liff.line.me/{id}/order 之類，
+  // 不帶簽章連結 token）打開視窗時，用這支拿 ID token 送到伺服器換成
+  // 一般的簽章連結，不是自己驗證 token——伺服器端才是權威驗證（見
+  // /api/live/liff-auth）。status 不是 "ready" 就回 null，呼叫端據此
+  // 判斷要不要顯示「請在 LINE 裡開啟」。isInClient()=true 但還沒登入
+  // （理論上從 LINE App 開啟通常已經是登入狀態，這裡只是防呆）才會呼叫
+  // liff.login()——這是 LIFF SDK 本身的標準登入流程，不是另外自己刻一套
+  // 登入機制，跟「外部瀏覽器不自己做登入」這條規則不衝突（外部瀏覽器
+  // 一開始 isInClient() 就是 false，status 不會是 "ready"，不會走到這裡）。
+  const getIdToken = useCallback(async (): Promise<string | null> => {
+    if (status !== "ready" || !liffRef.current) return null;
+    try {
+      if (!liffRef.current.isLoggedIn()) {
+        await liffRef.current.login();
+      }
+      return liffRef.current.getIDToken();
+    } catch {
+      return null;
+    }
+  }, [status]);
+
+  return { status, trySendMessageAndClose, tryClose, getIdToken };
 }

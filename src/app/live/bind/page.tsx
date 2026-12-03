@@ -4,6 +4,7 @@ import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { getLiveCustomerIdentity } from "@/lib/line/live-customer-identity";
 import { getLivestreamKeywordSettings } from "@/lib/line/livestream-keywords";
 import { LiveErrorScreen } from "@/components/live-error-screen";
+import { LiveLiffAuthGate } from "@/components/live-liff-auth-gate";
 import { LiveBindForm, type LiveBindCurrent } from "@/components/live-bind-form";
 import type { LiveBindingType } from "@/lib/line/live-identity-validation";
 
@@ -25,6 +26,14 @@ export default async function LiveBindPage({
   const token = params?.token || "";
   const payload = verifyLivestreamMagicLink(token, "bind");
   if (!payload) {
+    // 固定網址（給圖文選單用）沒有帶 token——走 LIFF 認人備援；真的帶了
+    // token 但驗證失敗才顯示錯誤畫面。綁定頁的 next/wishToken/
+    // orderToken 這些「綁完要導去哪裡」的參數，固定網址進來的情境下
+    // 沒有意義（客人是主動要綁定，不是被某個流程導過來），所以這裡
+    // 固定導回 /live/bind 本身，不帶任何 next 參數。
+    if (!token) {
+      return <LiveLiffAuthGate purpose="bind" targetPath="/live/bind" />;
+    }
     return <LiveErrorScreen title="連結已過期" message="請回到 LINE 重新輸入「綁定」。" />;
   }
 
