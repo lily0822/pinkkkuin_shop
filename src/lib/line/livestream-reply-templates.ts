@@ -47,7 +47,12 @@ export type LivestreamReplyTemplateKey =
   | "order_requires_bind_body"
   | "wish_card_title"
   | "wish_card_body"
-  | "wish_button_open";
+  | "wish_button_open"
+  | "order_window_card_title"
+  | "order_window_card_body"
+  | "order_window_button_open"
+  | "order_window_legacy_photo_title"
+  | "order_window_legacy_photo_body";
 
 export const LIVESTREAM_REPLY_TEMPLATE_KEYS: LivestreamReplyTemplateKey[] = [
   "order_no_session",
@@ -86,6 +91,11 @@ export const LIVESTREAM_REPLY_TEMPLATE_KEYS: LivestreamReplyTemplateKey[] = [
   "wish_card_title",
   "wish_card_body",
   "wish_button_open",
+  "order_window_card_title",
+  "order_window_card_body",
+  "order_window_button_open",
+  "order_window_legacy_photo_title",
+  "order_window_legacy_photo_body",
 ];
 
 export type LivestreamReplyTemplates = Record<LivestreamReplyTemplateKey, string>;
@@ -130,6 +140,11 @@ export const DEFAULT_LIVESTREAM_REPLY_TEMPLATES: LivestreamReplyTemplates = {
   wish_card_title: "許願牆",
   wish_card_body: "想要什麼都可以說說看，也可以看看大家都許了什麼願望！",
   wish_button_open: "打開許願牆",
+  order_window_card_title: "連線下單視窗",
+  order_window_card_body: "下單、查訂單、匯款都在這個視窗裡完成，按下面的按鈕打開看看！",
+  order_window_button_open: "打開視窗",
+  order_window_legacy_photo_title: "下單改用視窗",
+  order_window_legacy_photo_body: "下單方式改版囉！請按下面的按鈕打開下單視窗，不用再傳照片給我。",
 };
 
 function sanitizeTemplates(input: Partial<Record<LivestreamReplyTemplateKey, unknown>>): LivestreamReplyTemplates {

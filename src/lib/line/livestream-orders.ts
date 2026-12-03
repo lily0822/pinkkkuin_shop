@@ -36,7 +36,9 @@ import {
   effectiveLivestreamQuantity,
   computeLivestreamPurchaseChip,
   computeLivestreamSettlement,
+  applyRemittanceReviewStatus,
 } from "./livestream-pricing";
+import { getUnreviewedRemittanceOrderIds } from "./livestream-remittance-review";
 import { buildLiveLiffUrl } from "./liff-url";
 import { getLineUserBindingLabel } from "./live-bindings";
 import { buildCuteButtonFooter, type CuteButtonSpec } from "./flex-buttons";
@@ -257,13 +259,19 @@ type BotState = {
   remit_bank: LivestreamBankAccountKey | null;
   remit_expected_amount: number | null;
   remit_order_ids: string[] | null;
+  // 連線下單視窗上線後：舊的「聊天室直接傳照片」方式停用，客人傳照片
+  // 一律回覆「下單改用視窗」提示卡，這個欄位記上次回覆這張卡片的時間，
+  // 同一位客人 10 分鐘內只回覆一次（見 handleImageMessage），避免連續
+  // 傳多張照片時洗版。跟 order_mode/order_last_activity_at 這組舊欄位
+  // 完全獨立，不互相影響。
+  legacy_photo_notice_sent_at: string | null;
 };
 
 async function getBotState(supabase: SupabaseService, userId: string): Promise<BotState> {
   const { data } = await supabase
     .from("community_line_bot_states")
     .select(
-      "order_mode, order_session_id, order_last_activity_at, order_burst_replied, remit_step, remit_kind, remit_bank, remit_expected_amount, remit_order_ids",
+      "order_mode, order_session_id, order_last_activity_at, order_burst_replied, remit_step, remit_kind, remit_bank, remit_expected_amount, remit_order_ids, legacy_photo_notice_sent_at",
     )
     .eq("line_user_id", userId)
     .maybeSingle();
@@ -285,6 +293,7 @@ async function getBotState(supabase: SupabaseService, userId: string): Promise<B
     remit_expected_amount:
       row?.remit_expected_amount === null || row?.remit_expected_amount === undefined ? null : Number(row.remit_expected_amount),
     remit_order_ids: Array.isArray(row?.remit_order_ids) ? row.remit_order_ids : null,
+    legacy_photo_notice_sent_at: typeof row?.legacy_photo_notice_sent_at === "string" ? row.legacy_photo_notice_sent_at : null,
   };
 }
 
@@ -498,12 +507,67 @@ async function handleOrderRequiresBindTrigger(
 }
 
 // ---------------------------------------------------------------------------
-// 功能二：LINE 圖片下單——改版後不再做任何自動辨識（商品名稱/價格都交給
-// 客人自己在確認頁填），照片全程安靜暫存成 order_status='staged'，只有
-// 每一輪的「第一張」回一次「收到囉」。
+// 功能二：LINE 圖片下單——2026-12-03 連線下單視窗上線後，這個「聊天室
+// 直接傳照片」的舊下單方式整個停用（只關入口，不刪程式碼，見下面
+// handleImageMessageLegacyStaging 原樣保留）。客人在聊天室傳照片時
+// 一律回覆「下單改用視窗」提示卡，引導去新視窗的「下單」分頁；同一位
+// 客人 10 分鐘內只回覆一次（legacy_photo_notice_sent_at），避免連續
+// 傳多張照片時洗版。刻意不檢查 order_mode/resolveOrderingGate——這些
+// 是舊流程才有意義的狀態，新行為對任何客人傳任何照片都一樣，不管他
+// 有沒有按過舊的「我要下單」。
 // ---------------------------------------------------------------------------
 
 async function handleImageMessage(
+  supabase: SupabaseService,
+  userId: string,
+  replyToken: string | undefined,
+  messageId: string,
+) {
+  if (!messageId) return;
+  if (!replyToken) return;
+
+  const state = await getBotState(supabase, userId);
+  const lastNoticeAt = state.legacy_photo_notice_sent_at;
+  if (lastNoticeAt && Date.now() - new Date(lastNoticeAt).getTime() < 10 * 60 * 1000) return;
+
+  const templates = await getLivestreamReplyTemplates();
+  const token = createLivestreamMagicLink(userId, "order-window");
+  const url = buildLiveLiffUrl("order", token);
+
+  const bubble = {
+    type: "bubble",
+    body: {
+      type: "box",
+      layout: "vertical",
+      spacing: "md",
+      contents: [
+        { type: "text", text: renderLivestreamReplyTemplate(templates.order_window_legacy_photo_title), weight: "bold", size: "lg" },
+        { type: "text", text: renderLivestreamReplyTemplate(templates.order_window_legacy_photo_body), wrap: true, size: "sm", color: "#6b7280" },
+      ],
+    },
+    footer: buildCuteButtonFooter([
+      {
+        key: "order-window",
+        label: renderLivestreamReplyTemplate(templates.order_window_button_open),
+        action: { type: "uri", label: renderLivestreamReplyTemplate(templates.order_window_button_open), uri: url },
+      },
+    ]),
+  };
+
+  await sendLineReply(replyToken, [
+    { type: "flex", altText: renderLivestreamReplyTemplate(templates.order_window_legacy_photo_title), contents: bubble },
+  ]);
+  await setBotState(supabase, userId, { legacy_photo_notice_sent_at: new Date().toISOString() });
+}
+
+// 舊版「聊天室直接傳照片」下單——2026-12-03 起不再被呼叫（上面的新
+// handleImageMessage 取代了它在 webhook 分派裡的位置），但程式碼完整
+// 保留，只是改個名字避免跟新函式同名：舊流程還沒驗證穩定前不刪除，
+// 真的要還原「傳照片直接暫存」這個行為的話，把 webhook 分派（功能二
+// 區塊最前面那個呼叫點）改回呼叫這支就好，不用重寫。照片暫存成
+// order_status='staged' 的客人端清理邏輯（場次結束清暫存照片等）
+// 完全沒有跟著動，跟這支函式有沒有被呼叫無關。
+async function handleImageMessageLegacyStaging(
   supabase: SupabaseService,
   userId: string,
   replyToken: string | undefined,
@@ -739,6 +803,7 @@ const QUERY_CHIP_TONE_BG: Record<string, string> = {
   partial: "#fff9df",
   paid: "#ffebf1",
   attention: "#fff4e6",
+  confirming: "#fff4e6",
 };
 
 // 「看扭到什麼」小按鈕——比 flex-buttons.ts 的 buildCuteButton 更小一號
@@ -787,7 +852,7 @@ function buildQueryChipBox(label: string, tone: string): object {
 // 用 shouldShowGachaResultButton 判斷要不要多顯示一顆「看扭到什麼」
 // postback 按鈕，點了才用另一個 postback（action=gacha_result）回傳
 // 圖片訊息，不在這裡處理。
-async function buildQueryItemRow(row: OrderManageRow, hasPhoto: boolean): Promise<object> {
+async function buildQueryItemRow(row: OrderManageRow, hasPhoto: boolean, unreviewedOrderIds: Set<string>): Promise<object> {
   const imageUrl =
     hasPhoto && row.photo_storage_path
       ? await createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, CAROUSEL_IMAGE_SIGNED_URL_TTL_SECONDS)
@@ -798,14 +863,17 @@ async function buildQueryItemRow(row: OrderManageRow, hasPhoto: boolean): Promis
   const priceText = effectiveUnitPrice === null ? `單價未定 × ${quantityText}` : `NT$${effectiveUnitPrice} × ${quantityText}`;
 
   const purchaseChip = computeLivestreamPurchaseChip(row.purchased_quantity, row.quantity);
-  const settlement = computeLivestreamSettlement({
-    effectiveUnitPrice,
-    quantity: row.quantity,
-    purchasedQuantity: row.purchased_quantity,
-    paidAmount: row.paid_amount,
-    refundedAt: row.refunded_at,
-    refundedAmount: row.refunded_amount,
-  });
+  const settlement = applyRemittanceReviewStatus(
+    computeLivestreamSettlement({
+      effectiveUnitPrice,
+      quantity: row.quantity,
+      purchasedQuantity: row.purchased_quantity,
+      paidAmount: row.paid_amount,
+      refundedAt: row.refunded_at,
+      refundedAmount: row.refunded_amount,
+    }),
+    unreviewedOrderIds.has(row.id),
+  );
 
   const rowContents: object[] = [];
   if (imageUrl) {
@@ -883,6 +951,7 @@ async function buildQueryBubbles(
   unpaidFooter: object | null,
   unpaidFooterLines: object[],
   paidFooterLines: object[],
+  unreviewedOrderIds: Set<string>,
 ): Promise<{ bubble: Record<string, unknown>; rowCount: number }[]> {
   const result: { bubble: Record<string, unknown>; rowCount: number }[] = [];
   let globalIndex = 0;
@@ -902,7 +971,7 @@ async function buildQueryBubbles(
         chunk.map((row) => {
           const photoForThisRow = globalIndex < QUERY_PHOTO_CUTOFF;
           globalIndex += 1;
-          return buildQueryItemRow(row, photoForThisRow);
+          return buildQueryItemRow(row, photoForThisRow, unreviewedOrderIds);
         }),
       );
 
@@ -984,19 +1053,24 @@ async function handleOrderManageTrigger(
     return;
   }
 
+  const unreviewedOrderIds = await getUnreviewedRemittanceOrderIds(supabase, userId);
+
   type Enriched = { row: OrderManageRow; settlement: ReturnType<typeof computeLivestreamSettlement> };
   const enriched: Enriched[] = rows.map((row) => {
     const effectiveUnitPrice = effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price);
     return {
       row,
-      settlement: computeLivestreamSettlement({
+      settlement: applyRemittanceReviewStatus(
+        computeLivestreamSettlement({
         effectiveUnitPrice,
         quantity: row.quantity,
         purchasedQuantity: row.purchased_quantity,
         paidAmount: row.paid_amount,
         refundedAt: row.refunded_at,
         refundedAmount: row.refunded_amount,
-      }),
+        }),
+        unreviewedOrderIds.has(row.id),
+      ),
     };
   });
 
@@ -1096,7 +1170,7 @@ async function handleOrderManageTrigger(
     }
   }
 
-  const built = await buildQueryBubbles(sessionName, rows.length, unpaidRows, paidRows, unpaidFooter, unpaidFooterLines, paidFooterLines);
+  const built = await buildQueryBubbles(sessionName, rows.length, unpaidRows, paidRows, unpaidFooter, unpaidFooterLines, paidFooterLines, unreviewedOrderIds);
 
   // 把 bubble 依實測位元組大小切成最多 QUERY_MAX_MESSAGES 則訊息：目前這
   // 則訊息加上下一張 bubble 會超過門檻，就把目前這則收起來、從下一張
@@ -1932,6 +2006,58 @@ async function handleWishTrigger(
   }
 }
 
+// 連線下單視窗（2026-12-03 新增）：「我要下單」「查詢訂單」「取消
+// 訂單」「我要匯款」四組關鍵字現在都回同一張卡片（文字可後台編輯），
+// 按鈕用簽章連結+LIFF 開視窗，差別只在 tab 參數決定開哪個分頁——跟
+// 許願卡片同一套做法（resolveCurrentOrUpcomingSession 判斷場次、
+// 沒有場次時回純文字，不給按鈕）。綁定提示在視窗內部處理（視窗自己的
+// bootstrap API 會回報綁定狀態），這裡的卡片不用先檢查綁定，跟許願
+// 視窗的做法一致。
+async function handleOrderWindowTrigger(
+  supabase: SupabaseService,
+  userId: string,
+  replyToken: string | undefined,
+  templates: LivestreamReplyTemplates,
+  tab: "order" | "mine" | "pay",
+) {
+  const session = await resolveCurrentOrUpcomingSession(supabase);
+  if (!session) {
+    if (replyToken) {
+      await sendLineReply(replyToken, [{ type: "text", text: "目前沒有開放下單的連線" }]);
+    }
+    return;
+  }
+
+  const orderToken = createLivestreamMagicLink(userId, "order-window");
+  const orderUrl = buildLiveLiffUrl("order", orderToken, tab === "order" ? undefined : { tab });
+
+  const bubble = {
+    type: "bubble",
+    body: {
+      type: "box",
+      layout: "vertical",
+      spacing: "md",
+      contents: [
+        { type: "text", text: renderLivestreamReplyTemplate(templates.order_window_card_title), weight: "bold", size: "lg" },
+        { type: "text", text: renderLivestreamReplyTemplate(templates.order_window_card_body), wrap: true, size: "sm", color: "#6b7280" },
+      ],
+    },
+    footer: buildCuteButtonFooter([
+      {
+        key: "order-window",
+        label: renderLivestreamReplyTemplate(templates.order_window_button_open),
+        action: { type: "uri", label: renderLivestreamReplyTemplate(templates.order_window_button_open), uri: orderUrl },
+      },
+    ]),
+  };
+
+  if (replyToken) {
+    await sendLineReply(replyToken, [
+      { type: "flex", altText: renderLivestreamReplyTemplate(templates.order_window_card_title), contents: bubble },
+    ]);
+  }
+}
+
 async function handleTextMessage(
   supabase: SupabaseService,
   userId: string,
@@ -2030,13 +2156,21 @@ async function handleTextMessage(
     return;
   }
 
+  // 2026-12-03：「我要下單」「查詢訂單」「取消訂單」「我要匯款」四組
+  // 關鍵字改成都開連線下單視窗（分別導到下單/我的訂單/我的訂單/匯款
+  // 分頁），不再各自維持原本的逐步問答邏輯（handleOrderTrigger／
+  // handleRemitStartLive／handleOrderManageTrigger 三支函式完整保留，
+  // 只是不再從這裡被呼叫——舊的 postback，例如查詢訂單卡片上的
+  // 【我要匯款】按鈕 action=remit_quickstart、匯款卡片的
+  // action=remit_start，走的是 handlePostback 另外的分派路徑，不是
+  // 這裡的文字關鍵字比對，所以舊卡片按鈕不受這次改動影響，繼續能用）。
   if (matchesOrderGroupExcludingBindWords(text, keywords, enabled)) {
-    await handleOrderTrigger(supabase, userId, replyToken, templates, keywords);
+    await handleOrderWindowTrigger(supabase, userId, replyToken, templates, "order");
     return;
   }
 
   if (matchesEnabledGroup(text, keywords, enabled, "remittance")) {
-    await handleRemitStartLive(supabase, userId, replyToken, templates);
+    await handleOrderWindowTrigger(supabase, userId, replyToken, templates, "pay");
     return;
   }
 
@@ -2044,7 +2178,7 @@ async function handleTextMessage(
     matchesEnabledGroup(text, keywords, enabled, "cancel") ||
     matchesEnabledGroup(text, keywords, enabled, "order_query")
   ) {
-    await handleOrderManageTrigger(supabase, userId, replyToken, templates);
+    await handleOrderWindowTrigger(supabase, userId, replyToken, templates, "mine");
     return;
   }
 

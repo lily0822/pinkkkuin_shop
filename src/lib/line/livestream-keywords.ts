@@ -90,18 +90,25 @@ export type LivestreamKeywords = Record<LivestreamKeywordGroup, string[]>;
 
 export type LivestreamKeywordEnabled = Record<LivestreamKeywordGroup, boolean>;
 
-// wish 這組預設停用——跟其他七組不同，要管理員自己手動在後台開啟才會
-// 生效（其他七組維持預設啟用，行為不變）。sanitizeEnabled 缺漏/型別
-//不對時的 fallback 就是直接讀這個表（見下方），不是另外寫死
-// true/false，所以這裡改了，缺漏時的預設值會自動跟著對。
+// wish 這組預設停用——跟其他組不同，要管理員自己手動在後台開啟才會
+// 生效。2026-12-03 連線下單視窗上線後，photo_confirm（「傳好了」，舊
+// 傳照片下單流程專用）跟 remittance_cancel（「取消匯款」，舊逐步問答
+// 匯款流程專用）兩組也改成預設停用——新視窗不需要這兩個步驟式關鍵字
+// （舊流程只關入口、不刪程式碼，見 livestream-orders.ts 的
+// handleImageMessageLegacyStaging／handleRemitLast5Submission 等函式）。
+// bind/order/remittance/cancel/order_query 這五組維持預設啟用，行為
+// 不變（這五組的關鍵字命中後現在都改成開連線下單視窗，不是停用）。
+// sanitizeEnabled 缺漏/型別不對時的 fallback 就是直接讀這個表（見
+// 下方），不是另外寫死 true/false，所以這裡改了，缺漏時的預設值會
+// 自動跟著對。
 export const DEFAULT_LIVESTREAM_KEYWORD_ENABLED: LivestreamKeywordEnabled = {
   bind: true,
   order: true,
   remittance: true,
   cancel: true,
   order_query: true,
-  photo_confirm: true,
-  remittance_cancel: true,
+  photo_confirm: false,
+  remittance_cancel: false,
   wish: false,
 };
 
