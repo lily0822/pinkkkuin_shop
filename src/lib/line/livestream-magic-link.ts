@@ -17,7 +17,11 @@ import crypto from "crypto";
 // LINE 訊息裡的按鈕，不是公開貼出去的東西。
 const TTL_MS = 60 * 60 * 1000;
 
-export type LivestreamMagicLinkPurpose = "order-confirm" | "order-edit" | "bind" | "wish";
+// order-window：2026-12-03 新增的「連線下單視窗」（下單/我的訂單/匯款
+// 三分頁合一），跟舊流程的 order-confirm（/live/confirm 傳照片確認頁）
+// order-edit（/live/orders 查詢/取消舊頁）刻意是不同 purpose，互不相通
+// ——新舊兩套流程並存期間，任何一邊的連結都不該能冒充另一邊使用。
+export type LivestreamMagicLinkPurpose = "order-confirm" | "order-edit" | "bind" | "wish" | "order-window";
 
 type LivestreamMagicLinkPayload = {
   lineUserId: string;

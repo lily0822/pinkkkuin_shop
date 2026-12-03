@@ -3,7 +3,7 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { createLivestreamMagicLink, verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { buildLiveLiffUrl } from "@/lib/line/liff-url";
 import { getLineUserBindingLabel, getLineUserBindingLabelsBatch } from "@/lib/line/live-bindings";
-import { resolveWishSession } from "@/lib/line/livestream-sessions";
+import { resolveCurrentOrUpcomingSession } from "@/lib/line/livestream-sessions";
 import { getLivestreamKeywordSettings } from "@/lib/line/livestream-keywords";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 
@@ -71,9 +71,9 @@ export async function GET(request: NextRequest) {
     // 客人端只看得到「這一場」的願望——當下連線中的場次，沒有連線中就是
     // 最近一個即將到來的場次；兩者都沒有就整個沒有場次可看，回傳空池子
     // 讓前端顯示「目前沒有開放許願的連線」，不是回錯誤（這不是失敗，是
-    // 正常的業務狀態）。這支跟 POST 寫入願望用同一套 resolveWishSession，
+    // 正常的業務狀態）。這支跟 POST 寫入願望用同一套 resolveCurrentOrUpcomingSession，
     // 不會兩邊各自判斷、結果對不起來。
-    const session = await resolveWishSession(supabase);
+    const session = await resolveCurrentOrUpcomingSession(supabase);
     if (!session) {
       return NextResponse.json({
         ok: true,
@@ -210,7 +210,7 @@ export async function POST(request: NextRequest) {
     // 願望內容這段時間，場次狀態可能已經變化（例如下一場也還沒排好）。
     // 使用者明確決定：沒有任何場次（既沒連線中也沒即將到來）時整個擋
     // 住，不接受任何 fallback。
-    const session = await resolveWishSession(supabase);
+    const session = await resolveCurrentOrUpcomingSession(supabase);
     if (!session) {
       return NextResponse.json({ ok: false, error: "目前沒有開放許願的連線。" }, { status: 409 });
     }

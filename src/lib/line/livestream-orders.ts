@@ -29,7 +29,7 @@ import {
   type LivestreamReplyTemplateKey,
   type LivestreamReplyTemplates,
 } from "./livestream-reply-templates";
-import { getCurrentSession, getCurrentOrMostRecentSession, resolveWishSession } from "./livestream-sessions";
+import { getCurrentSession, getCurrentOrMostRecentSession, resolveCurrentOrUpcomingSession } from "./livestream-sessions";
 import { createLivestreamMagicLink } from "./livestream-magic-link";
 import {
   effectiveLivestreamUnitPrice,
@@ -1887,7 +1887,7 @@ async function handleBindTrigger(
 // （createLivestreamMagicLink + buildLiveLiffUrl），purpose 用新的
 // "wish"，不跟 bind/order-confirm/order-edit 共用 token。這支完全不碰
 // community_line_bot_states，許願是無狀態的一次性動作，不需要任何多
-// 步驟狀態機。但「許願」本身需要有場次可歸屬（見 resolveWishSession）：
+// 步驟狀態機。但「許願」本身需要有場次可歸屬（見 resolveCurrentOrUpcomingSession）：
 // 沒有連線中、也沒有即將到來的場次時，使用者明確決定整個擋住，不給
 // 按鈕，直接回純文字「目前沒有開放許願的連線」。
 async function handleWishTrigger(
@@ -1896,7 +1896,7 @@ async function handleWishTrigger(
   replyToken: string | undefined,
   templates: LivestreamReplyTemplates,
 ) {
-  const session = await resolveWishSession(supabase);
+  const session = await resolveCurrentOrUpcomingSession(supabase);
   if (!session) {
     if (replyToken) {
       await sendLineReply(replyToken, [{ type: "text", text: "目前沒有開放許願的連線" }]);
@@ -1953,7 +1953,7 @@ async function handleTextMessage(
   // 做到「逃生」而不是只在這一則訊息繞過去，不然客人看完許願牆回來，
   // 下一則訊息還是會被原本卡住的流程攔截。許願本身是無狀態的一次性
   // 動作，不需要再往下走任何分派。是否真的能許願（有沒有場次可歸屬）
-  // 由 handleWishTrigger 內部的 resolveWishSession 判斷，這裡不重複判斷。
+  // 由 handleWishTrigger 內部的 resolveCurrentOrUpcomingSession 判斷，這裡不重複判斷。
   if (matchesEnabledGroup(text, keywords, enabled, "wish")) {
     if (state.order_mode !== null || state.remit_step !== null) {
       await setBotState(supabase, userId, { order_mode: null, ...clearRemitState() });

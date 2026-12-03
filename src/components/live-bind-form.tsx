@@ -17,9 +17,10 @@ type LiveBindFormProps = {
   mode: "bind" | "edit";
   current: LiveBindCurrent | null;
   identity: LiveCustomerIdentity;
-  next: "order" | "wish" | null;
+  next: "order" | "wish" | "order-window" | null;
   orderKeyword: string | null;
   wishToken?: string | null;
+  orderWindowToken?: string | null;
 };
 
 type Screen = "notice" | "form" | "success";
@@ -47,7 +48,7 @@ function displayValue(binding: LiveBindCurrent) {
 // 失敗或不在 LIFF 內，絕不能讓綁定本身跟著失敗，這一步純粹是錦上添花。
 type LiffSendOutcome = "idle" | "sent" | "skipped" | "failed";
 
-export function LiveBindForm({ token, mode, current, identity, next, orderKeyword, wishToken }: LiveBindFormProps) {
+export function LiveBindForm({ token, mode, current, identity, next, orderKeyword, wishToken, orderWindowToken }: LiveBindFormProps) {
   const [binding, setBinding] = useState<LiveBindCurrent | null>(current);
   const [screen, setScreen] = useState<Screen>(() => {
     if (mode === "bind" && current) return "notice";
@@ -87,6 +88,16 @@ export function LiveBindForm({ token, mode, current, identity, next, orderKeywor
     if (!successBinding || next !== "wish" || !wishToken) return;
     window.location.href = `/live/wish?token=${encodeURIComponent(wishToken)}&openForm=1`;
   }, [successBinding, next, wishToken]);
+
+  // next="order-window"（下單視窗「請先綁定社群帳號」的【前往綁定】
+  // 按鈕）——跟 next="wish" 同一套做法，導回原本的下單視窗頁
+  // （orderWindowToken，purpose="order-window"），不需要帶 openForm
+  // 這種參數：下單視窗沒有「收起的輸入區」這個概念，回去就直接看到
+  // 完整的三分頁視窗。
+  useEffect(() => {
+    if (!successBinding || next !== "order-window" || !orderWindowToken) return;
+    window.location.href = `/live/order?token=${encodeURIComponent(orderWindowToken)}`;
+  }, [successBinding, next, orderWindowToken]);
 
   const canSubmit = Boolean(normalizeLiveBindingValue(formType, formValue)) && !submitting;
 
@@ -145,6 +156,14 @@ export function LiveBindForm({ token, mode, current, identity, next, orderKeywor
     return (
       <main className="flex min-h-[50vh] items-center justify-center bg-white px-4">
         <p className="text-sm font-bold text-penguin-gray">綁定完成，正在回到許願視窗...</p>
+      </main>
+    );
+  }
+
+  if (screen === "success" && successBinding && next === "order-window") {
+    return (
+      <main className="flex min-h-[50vh] items-center justify-center bg-white px-4">
+        <p className="text-sm font-bold text-penguin-gray">綁定完成，正在回到下單視窗...</p>
       </main>
     );
   }

@@ -1,0 +1,1066 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+type Tab = "order" | "mine" | "pay";
+
+type OrderRow = {
+  key: string;
+  stagedId: string | null;
+  imageFile: File | null;
+  previewUrl: string;
+  uploading: boolean;
+  quantity: number;
+  unitPrice: string;
+  gacha: boolean;
+  marked: boolean;
+};
+
+type MineItem = {
+  id: string;
+  orderNumber: string | null;
+  photoUrl: string | null;
+  gachaResultImageUrl: string | null;
+  quantity: number;
+  unitPrice: number | null;
+  purchaseChip: { label: string; tone: "pending" | "done" | "out" | "partial" };
+  paymentChip: { label: string; tone: "pending" | "paid" | "attention" };
+  cancellable: boolean;
+  createdAt: string;
+};
+
+type PayItem = {
+  id: string;
+  orderNumber: string | null;
+  photoUrl: string | null;
+  quantity: number;
+  unitPrice: number | null;
+  purchaseChip: { label: string; tone: string };
+  paymentChip: { label: string; tone: string };
+  owed: number;
+  paidAmount: number;
+  isShortage: boolean;
+};
+
+type Bank = { key: string; label: string; code: string; account: string };
+
+const MAX_ROWS = 20;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const CANVAS_SIZE = 800;
+
+function newRowKey(): string {
+  return Math.random().toString(36).slice(2);
+}
+
+function emptyRow(): OrderRow {
+  return {
+    key: newRowKey(),
+    stagedId: null,
+    imageFile: null,
+    previewUrl: "",
+    uploading: false,
+    quantity: 1,
+    unitPrice: "",
+    gacha: false,
+    marked: false,
+  };
+}
+
+function money(n: number): string {
+  return `NT$ ${Math.round(n).toLocaleString("zh-TW")}`;
+}
+
+function formatOrderTime(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function PersonIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <circle cx="12" cy="8" r="4" fill="currentColor" />
+      <path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z" fill="currentColor" />
+    </svg>
+  );
+}
+
+// 圈選想要的商品——canvas 畫面就是最終合成圖本身（照片先畫上去當底，
+// 紅圈直接畫在上面，不是分離的覆蓋層），「完成」時直接把這個 canvas
+// 轉成 Blob 上傳，不用另外做合成這一步。畫布內容來源用客人本機選的
+// 原始檔案（而不是伺服器簽章網址）——避免 canvas cross-origin tainted
+// 的風險（本機 blob URL 一定同源），也不用多一趟網路來回才能開始畫。
+function CircleEditorModal({
+  file,
+  onClose,
+  onDone,
+}: {
+  file: File;
+  onClose: () => void;
+  onDone: (blob: Blob | null) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const drawingRef = useRef(false);
+  const strokeCountRef = useRef(0);
+  const imageRef = useRef<HTMLImageElement | null>(null);
+
+  const drawBackground = useCallback(() => {
+    const canvas = canvasRef.current;
+    const img = imageRef.current;
+    if (!canvas || !img) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    ctx.drawImage(img, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
+  }, []);
+
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      imageRef.current = img;
+      drawBackground();
+    };
+    img.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file, drawBackground]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    function point(event: PointerEvent): [number, number] {
+      const rect = canvas!.getBoundingClientRect();
+      return [((event.clientX - rect.left) * CANVAS_SIZE) / rect.width, ((event.clientY - rect.top) * CANVAS_SIZE) / rect.height];
+    }
+
+    function handlePointerDown(event: PointerEvent) {
+      const ctx = canvas!.getContext("2d");
+      if (!ctx) return;
+      drawingRef.current = true;
+      canvas!.setPointerCapture(event.pointerId);
+      const [x, y] = point(event);
+      ctx.strokeStyle = "#e11d48";
+      ctx.lineWidth = CANVAS_SIZE / 75;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      strokeCountRef.current += 1;
+    }
+    function handlePointerMove(event: PointerEvent) {
+      if (!drawingRef.current) return;
+      const ctx = canvas!.getContext("2d");
+      if (!ctx) return;
+      const [x, y] = point(event);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+    function handlePointerUp() {
+      drawingRef.current = false;
+    }
+
+    canvas.addEventListener("pointerdown", handlePointerDown);
+    canvas.addEventListener("pointermove", handlePointerMove);
+    canvas.addEventListener("pointerup", handlePointerUp);
+    canvas.addEventListener("pointercancel", handlePointerUp);
+    return () => {
+      canvas.removeEventListener("pointerdown", handlePointerDown);
+      canvas.removeEventListener("pointermove", handlePointerMove);
+      canvas.removeEventListener("pointerup", handlePointerUp);
+      canvas.removeEventListener("pointercancel", handlePointerUp);
+    };
+  }, []);
+
+  function handleClear() {
+    strokeCountRef.current = 0;
+    drawBackground();
+  }
+
+  function handleDone() {
+    if (strokeCountRef.current === 0) {
+      onDone(null);
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      onDone(null);
+      return;
+    }
+    canvas.toBlob((blob) => onDone(blob), "image/jpeg", 0.9);
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="w-full max-w-xs rounded-2xl bg-white p-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-black text-penguin-gray">圈選想要的商品</h2>
+          <button type="button" onClick={onClose} aria-label="關閉" className="flex h-7 w-7 items-center justify-center rounded-full border border-penguin-peach text-xs text-penguin-gray">
+            ✕
+          </button>
+        </div>
+        <canvas
+          ref={canvasRef}
+          width={CANVAS_SIZE}
+          height={CANVAS_SIZE}
+          className="mt-3 aspect-square w-full touch-none rounded-xl border border-penguin-peach"
+          style={{ cursor: "crosshair" }}
+          aria-label="照片，可用手指或滑鼠畫圈"
+        />
+        <p className="mt-2 text-xs font-bold text-gray-400">用手指把想要的商品圈起來，可以畫多個圈。</p>
+        <div className="mt-3 flex gap-2">
+          <button type="button" onClick={handleClear} className="h-9 flex-1 rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray">
+            清除重畫
+          </button>
+          <button type="button" onClick={handleDone} className="h-9 flex-1 rounded-full bg-penguin-pink-dark text-xs font-black text-white">
+            完成
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function LiveOrderView({ token, initialTab }: { token: string; initialTab: Tab }) {
+  const [session, setSession] = useState<{ id: string; name: string } | "none" | null>(null);
+  const [isLive, setIsLive] = useState(false);
+  const [bindingLoaded, setBindingLoaded] = useState(false);
+  const [myBindingName, setMyBindingName] = useState<string | null>(null);
+  const [bindUrl, setBindUrl] = useState("");
+  const [showBindPrompt, setShowBindPrompt] = useState(false);
+  const [myItemCount, setMyItemCount] = useState(0);
+
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [toast, setToast] = useState("");
+
+  // ----- 下單分頁 -----
+  const [rows, setRows] = useState<OrderRow[]>(() => [emptyRow()]);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const [showPriceErrors, setShowPriceErrors] = useState(false);
+  const [circleEditorKey, setCircleEditorKey] = useState<string | null>(null);
+  const pendingRowKeyRef = useRef<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // ----- 我的訂單分頁 -----
+  const [mineItems, setMineItems] = useState<MineItem[]>([]);
+  const [mineLoading, setMineLoading] = useState(false);
+  const [mineLoaded, setMineLoaded] = useState(false);
+  const [mineFilter, setMineFilter] = useState("");
+  const [cancelTarget, setCancelTarget] = useState<MineItem | null>(null);
+  const [gachaPreviewUrl, setGachaPreviewUrl] = useState<string | null>(null);
+
+  // ----- 匯款分頁 -----
+  const [payLoaded, setPayLoaded] = useState(false);
+  const [payLoading, setPayLoading] = useState(false);
+  const [unpaidItems, setUnpaidItems] = useState<PayItem[]>([]);
+  const [paidItems, setPaidItems] = useState<PayItem[]>([]);
+  const [unpaidTotal, setUnpaidTotal] = useState(0);
+  const [paidTotal, setPaidTotal] = useState(0);
+  const [banks, setBanks] = useState<Bank[]>([]);
+  const [selectedBankKey, setSelectedBankKey] = useState("");
+  const [payAmount, setPayAmount] = useState("");
+  const [payLast5, setPayLast5] = useState("");
+  const [payError, setPayError] = useState("");
+  const [paySubmitting, setPaySubmitting] = useState(false);
+  const [payDone, setPayDone] = useState(false);
+  const [peekList, setPeekList] = useState<"unpaid" | "paid" | null>(null);
+
+  function showToast(text: string) {
+    setToast(text);
+    window.setTimeout(() => setToast((current) => (current === text ? "" : current)), 2400);
+  }
+
+  const loadBootstrap = useCallback(async () => {
+    try {
+      const response = await fetch(`/api/live/order?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+      const result = (await response.json().catch(() => null)) as
+        | {
+            ok?: boolean;
+            error?: string;
+            session?: { id: string; name: string } | null;
+            isLive?: boolean;
+            myBindingName?: string | null;
+            bindUrl?: string;
+            myItemCount?: number;
+          }
+        | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "視窗讀取失敗，請稍後再試。");
+      setSession(result.session || "none");
+      setIsLive(Boolean(result.isLive));
+      setMyBindingName(result.myBindingName ?? null);
+      setBindUrl(result.bindUrl || "");
+      setMyItemCount(result.myItemCount || 0);
+      setBindingLoaded(true);
+    } catch {
+      setBindingLoaded(true);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    loadBootstrap();
+  }, [loadBootstrap]);
+
+  const loadMine = useCallback(async () => {
+    setMineLoading(true);
+    try {
+      const response = await fetch(`/api/live/order/items?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; items?: MineItem[] } | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "訂單讀取失敗，請稍後再試。");
+      setMineItems(result.items || []);
+      setMineLoaded(true);
+    } catch {
+      setMineLoaded(true);
+    } finally {
+      setMineLoading(false);
+    }
+  }, [token]);
+
+  const loadPay = useCallback(async () => {
+    setPayLoading(true);
+    try {
+      const response = await fetch(`/api/live/order/remittance?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+      const result = (await response.json().catch(() => null)) as
+        | { ok?: boolean; error?: string; unpaidItems?: PayItem[]; paidItems?: PayItem[]; unpaidTotal?: number; paidTotal?: number; banks?: Bank[] }
+        | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款資料讀取失敗，請稍後再試。");
+      setUnpaidItems(result.unpaidItems || []);
+      setPaidItems(result.paidItems || []);
+      setUnpaidTotal(result.unpaidTotal || 0);
+      setPaidTotal(result.paidTotal || 0);
+      setBanks(result.banks || []);
+      setPayLoaded(true);
+    } catch {
+      setPayLoaded(true);
+    } finally {
+      setPayLoading(false);
+    }
+  }, [token]);
+
+  function switchTab(next: Tab) {
+    setTab(next);
+    if (next === "mine" && !mineLoaded) loadMine();
+    if (next === "pay" && !payLoaded) loadPay();
+  }
+
+  useEffect(() => {
+    if (initialTab === "mine") loadMine();
+    if (initialTab === "pay") loadPay();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在首次掛載依初始分頁預載一次
+  }, []);
+
+  function handleOpenComposerGate() {
+    if (!bindingLoaded) return false;
+    if (!myBindingName) {
+      setShowBindPrompt(true);
+      return false;
+    }
+    return true;
+  }
+
+  function updateRow(key: string, patch: Partial<OrderRow>) {
+    setRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+  }
+
+  async function uploadRowPhoto(key: string, file: File, existingStagedId: string | null) {
+    updateRow(key, { uploading: true });
+    try {
+      const form = new FormData();
+      form.append("token", token);
+      form.append("file", file);
+      if (existingStagedId) form.append("rowId", existingStagedId);
+      const response = await fetch("/api/live/order/photo", { method: "POST", body: form });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; id?: string; photoUrl?: string } | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "照片上傳失敗，請稍後再試。");
+      updateRow(key, {
+        uploading: false,
+        stagedId: result.id || existingStagedId,
+        previewUrl: result.photoUrl || URL.createObjectURL(file),
+      });
+    } catch (error) {
+      updateRow(key, { uploading: false });
+      setSubmitError(error instanceof Error ? error.message : "照片上傳失敗，請稍後再試。");
+    }
+  }
+
+  function handlePickImageClick(key: string) {
+    if (!handleOpenComposerGate()) return;
+    pendingRowKeyRef.current = key;
+    fileInputRef.current?.click();
+  }
+
+  function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files || []);
+    const key = pendingRowKeyRef.current;
+    event.target.value = "";
+    pendingRowKeyRef.current = null;
+    if (!files.length || !key) return;
+    if (files.some((file) => !ALLOWED_IMAGE_TYPES.includes(file.type))) {
+      setSubmitError("圖片格式只接受 JPG、PNG、WebP。");
+      return;
+    }
+    if (files.some((file) => file.size > MAX_IMAGE_BYTES)) {
+      setSubmitError("圖片大小不能超過 5MB。");
+      return;
+    }
+    setSubmitError("");
+
+    setRows((prev) => {
+      const index = prev.findIndex((row) => row.key === key);
+      if (index < 0) return prev;
+      const availableSlots = MAX_ROWS - prev.length;
+      const extra = Math.max(0, Math.min(files.length - 1, availableSlots));
+      const [firstFile, ...rest] = files;
+      const newRows = rest.slice(0, extra).map((file) => ({ ...emptyRow(), imageFile: file }));
+      const next = [...prev];
+      next[index] = { ...next[index], imageFile: firstFile, previewUrl: URL.createObjectURL(firstFile) };
+      next.splice(index + 1, 0, ...newRows);
+      return next;
+    });
+
+    // 第一張（原本點開的那一列）在這裡直接觸發上傳；多選時額外新增的
+    // 列是在上面 setRows 裡用新的 key 建立的，那些列的上傳交給下面的
+    // useEffect 統一處理（setRows 的 updater 必須是純函式，不能在裡面
+    // 直接呼叫非同步的上傳）。
+    uploadRowPhoto(key, files[0], null);
+  }
+
+  // 多選照片新增的額外列，各自的 imageFile 是在 setRows 當下直接塞進去
+  // 的（不是透過 input change 事件），要靠這個 effect 統一找出「有圖
+  // 片檔案、但還沒有 stagedId、也還沒在上傳中」的列，自動觸發上傳——
+  // 避免在上面的 setRows updater 裡夾雜非同步呼叫（updater 必須是純
+  // 函式）。
+  useEffect(() => {
+    rows.forEach((row) => {
+      if (row.imageFile && !row.stagedId && !row.uploading && row.previewUrl.startsWith("blob:")) {
+        uploadRowPhoto(row.key, row.imageFile, null);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只看 rows 本身的內容變化，uploadRowPhoto 是穩定的
+  }, [rows]);
+
+  async function handleRemoveRowPhoto(key: string) {
+    const row = rows.find((r) => r.key === key);
+    if (row?.stagedId) {
+      try {
+        await fetch(`/api/live/order/photo?token=${encodeURIComponent(token)}&id=${encodeURIComponent(row.stagedId)}`, { method: "DELETE" });
+      } catch {
+        // 清理失敗不擋住畫面上的動作，頂多留一筆孤兒 staged 列，不影響
+        // 客人送出訂單（送出時只處理畫面上還存在的列）。
+      }
+    }
+    updateRow(key, { stagedId: null, imageFile: null, previewUrl: "", marked: false });
+  }
+
+  function handleEraseRow(key: string) {
+    handleRemoveRowPhoto(key);
+    updateRow(key, { quantity: 1, unitPrice: "", gacha: false });
+  }
+
+  function handleRemoveRow(key: string) {
+    if (rows.length <= 1) return;
+    const row = rows.find((r) => r.key === key);
+    if (row?.stagedId) {
+      fetch(`/api/live/order/photo?token=${encodeURIComponent(token)}&id=${encodeURIComponent(row.stagedId)}`, { method: "DELETE" }).catch(() => {});
+    }
+    setRows((prev) => prev.filter((r) => r.key !== key));
+  }
+
+  function handleAddRow() {
+    if (!handleOpenComposerGate()) return;
+    setRows((prev) => (prev.length >= MAX_ROWS ? prev : [...prev, emptyRow()]));
+  }
+
+  function handleCircleDone(blob: Blob | null) {
+    const key = circleEditorKey;
+    setCircleEditorKey(null);
+    if (!key || !blob) {
+      if (key) showToast("沒有圈選，照片維持原樣");
+      return;
+    }
+    const row = rows.find((r) => r.key === key);
+    if (!row?.stagedId) return;
+    const file = new File([blob], "circled.jpg", { type: "image/jpeg" });
+    updateRow(key, { marked: true, previewUrl: URL.createObjectURL(blob) });
+    uploadRowPhoto(key, file, row.stagedId);
+  }
+
+  const totalQuantity = rows.reduce((sum, row) => sum + row.quantity, 0);
+  const totalAmount = rows.reduce((sum, row) => sum + row.quantity * (Number(row.unitPrice) || 0), 0);
+  const missingPriceCount = rows.filter((row) => !Number(row.unitPrice)).length;
+
+  async function handleSubmitOrder() {
+    setShowPriceErrors(true);
+    setSubmitError("");
+    if (missingPriceCount > 0) return;
+    if (!isLive) {
+      setSubmitError("連線還沒開始，開始後才能送出訂單。");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const items = rows.map((row) => ({
+        id: row.stagedId,
+        quantity: row.quantity,
+        unitPrice: Number(row.unitPrice) || 0,
+        category: row.gacha ? "gacha" : "general",
+      }));
+      const response = await fetch("/api/live/order/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, items }),
+      });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!response.ok || !result?.ok) {
+        if (result?.error === "session_not_active") {
+          setSubmitError("連線還沒開始，開始後才能送出訂單。");
+        } else {
+          setSubmitError(result?.error || "送出失敗，請稍後再試一次。");
+        }
+        return;
+      }
+
+      setRows([emptyRow()]);
+      setShowPriceErrors(false);
+      showToast("訂單已送出");
+      switchTab("mine");
+      loadMine();
+      loadBootstrap();
+    } catch {
+      setSubmitError("送出失敗，請稍後再試一次。");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleConfirmCancel() {
+    if (!cancelTarget) return;
+    const target = cancelTarget;
+    setCancelTarget(null);
+    try {
+      const response = await fetch(`/api/live/order/${encodeURIComponent(target.id)}?token=${encodeURIComponent(token)}`, { method: "DELETE" });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "取消失敗，請稍後再試。");
+      setMineItems((prev) => prev.filter((item) => item.id !== target.id));
+      showToast(`已取消 #${target.orderNumber || ""}`);
+      loadBootstrap();
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "取消失敗，請稍後再試。");
+    }
+  }
+
+  function selectBank(bank: Bank) {
+    setSelectedBankKey(bank.key);
+  }
+
+  async function handleCopyAccount(bank: Bank) {
+    try {
+      await navigator.clipboard.writeText(bank.account);
+      showToast("已複製帳號");
+    } catch {
+      showToast("複製失敗，請手動選取帳號文字");
+    }
+  }
+
+  async function handleSubmitRemittance() {
+    setPayError("");
+    if (!selectedBankKey) {
+      setPayError("請選擇匯款銀行。");
+      return;
+    }
+    if (!/^\d{5}$/.test(payLast5)) {
+      setPayError("轉帳帳號末五碼要是 5 位數字。");
+      return;
+    }
+    if (!/^\d+$/.test(payAmount.trim()) || Number(payAmount) <= 0) {
+      setPayError("請輸入你實際匯款的正整數金額。");
+      return;
+    }
+
+    setPaySubmitting(true);
+    try {
+      const response = await fetch("/api/live/order/remittance/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, bankKey: selectedBankKey, amount: Number(payAmount), last5: payLast5 }),
+      });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款申報失敗，請稍後再試一次。");
+      setPayDone(true);
+      loadPay();
+      loadBootstrap();
+    } catch (error) {
+      setPayError(error instanceof Error ? error.message : "匯款申報失敗，請稍後再試一次。");
+    } finally {
+      setPaySubmitting(false);
+    }
+  }
+
+  const mineFiltered = mineFilter
+    ? mineItems.filter((item) => {
+        if (mineFilter === "買到了") return item.purchaseChip.tone === "done" || item.purchaseChip.tone === "partial";
+        if (mineFilter === "缺貨") return item.purchaseChip.tone === "out";
+        if (mineFilter === "採買中") return item.purchaseChip.tone === "pending";
+        return true;
+      })
+    : mineItems;
+
+  useEffect(() => {
+    if (!cancelTarget && !gachaPreviewUrl && !circleEditorKey && !peekList) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setCancelTarget(null);
+      setGachaPreviewUrl(null);
+      setPeekList(null);
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [cancelTarget, gachaPreviewUrl, circleEditorKey, peekList]);
+
+  const sessionBlocked = session === "none";
+  const pageTitle = session && session !== "none" ? `${session.name}-下單` : "連線下單";
+  const circleEditorRow = circleEditorKey ? rows.find((row) => row.key === circleEditorKey) : null;
+  const peekItems = peekList === "unpaid" ? unpaidItems.filter((item) => !item.isShortage) : paidItems;
+  const peekShortage = peekList === "unpaid" ? unpaidItems.filter((item) => item.isShortage) : [];
+  const peekTotal = peekList === "unpaid" ? unpaidTotal : paidTotal;
+
+  return (
+    <main className="px-4 pb-10 pt-3">
+      <div className="mx-auto w-full max-w-md space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="truncate text-base font-black text-penguin-gray">{pageTitle}</h1>
+          <span className="flex max-w-[112px] shrink-0 items-center gap-1 text-xs font-bold text-penguin-gray">
+            <PersonIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{bindingLoaded ? myBindingName || "未綁定" : "..."}</span>
+          </span>
+        </div>
+
+        {sessionBlocked ? (
+          <section className="rounded-2xl border-2 border-penguin-peach bg-white p-4 text-center">
+            <p className="text-sm font-bold text-penguin-gray">目前沒有開放下單的連線</p>
+          </section>
+        ) : (
+          <>
+            <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={handleFileChange} />
+
+            {showBindPrompt ? (
+              <section className="rounded-2xl border-2 border-penguin-pink-dark bg-penguin-pink-light p-4">
+                <h2 className="text-sm font-black text-penguin-gray">請先綁定社群帳號</h2>
+                <p className="mt-1 text-xs font-bold text-penguin-gray">綁定一次就好，賣家才認得出你是誰。</p>
+                <div className="mt-3 flex items-center gap-2">
+                  <button type="button" onClick={() => bindUrl && (window.location.href = bindUrl)} className="h-[30px] rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white">
+                    前往綁定
+                  </button>
+                  <button type="button" onClick={() => setShowBindPrompt(false)} className="h-[30px] rounded-full border-2 border-penguin-peach px-4 text-xs font-bold text-penguin-gray">
+                    取消
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 rounded-full border-2 border-penguin-peach bg-white p-1 text-xs font-bold text-penguin-gray">
+                  <button type="button" onClick={() => switchTab("order")} className={`rounded-full py-1.5 ${tab === "order" ? "bg-penguin-pink-dark text-white" : ""}`}>
+                    下單
+                  </button>
+                  <button type="button" onClick={() => switchTab("mine")} className={`relative rounded-full py-1.5 ${tab === "mine" ? "bg-penguin-pink-dark text-white" : ""}`}>
+                    我的訂單
+                    {myItemCount > 0 ? (
+                      <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-penguin-pink-dark px-1 text-[10px] font-bold text-white">
+                        {myItemCount}
+                      </span>
+                    ) : null}
+                  </button>
+                  <button type="button" onClick={() => switchTab("pay")} className={`rounded-full py-1.5 ${tab === "pay" ? "bg-penguin-pink-dark text-white" : ""}`}>
+                    匯款
+                  </button>
+                </div>
+
+                {tab === "order" ? (
+                  <section className="space-y-3">
+                    <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-700">點 + 可一次選取多張照片，多商品請圈選想要的</p>
+
+                    <div className="space-y-3">
+                      {rows.map((row) => {
+                        const priceMissing = showPriceErrors && !Number(row.unitPrice);
+                        return (
+                          <div key={row.key} className="grid grid-cols-[56px_1fr_26px] items-start gap-2 rounded-2xl border-2 border-penguin-peach bg-white p-2">
+                            <div className="relative h-14 w-14">
+                              <button
+                                type="button"
+                                onClick={() => (row.previewUrl ? setCircleEditorKey(row.key) : handlePickImageClick(row.key))}
+                                aria-label={row.previewUrl ? "圈選想要的商品" : "選擇照片，可一次選多張"}
+                                className="h-full w-full overflow-hidden rounded-xl border-2 border-dashed border-penguin-pink-dark bg-penguin-pink-light"
+                              >
+                                {row.previewUrl ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img src={row.previewUrl} alt="" className="h-full w-full object-cover" />
+                                ) : row.uploading ? (
+                                  <span className="flex h-full w-full items-center justify-center text-[10px] font-bold text-penguin-pink-dark">上傳中</span>
+                                ) : (
+                                  <span className="flex h-full w-full items-center justify-center text-2xl font-normal leading-none text-penguin-pink-dark">+</span>
+                                )}
+                              </button>
+                              {row.previewUrl ? (
+                                <span className="pointer-events-none absolute right-0.5 bottom-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-penguin-pink-dark text-[9px] text-white">
+                                  ✎
+                                </span>
+                              ) : null}
+                              {row.marked ? <span className="pointer-events-none absolute inset-1 rounded-full border-[3px] border-red-600" /> : null}
+                            </div>
+
+                            <div className="min-w-0 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="inline-flex items-center overflow-hidden rounded-lg border border-penguin-peach">
+                                  <button
+                                    type="button"
+                                    disabled={row.quantity <= 1}
+                                    onClick={() => updateRow(row.key, { quantity: Math.max(1, row.quantity - 1) })}
+                                    className="h-7 w-7 text-sm font-bold text-penguin-pink-dark disabled:opacity-40"
+                                  >
+                                    －
+                                  </button>
+                                  <b className="w-7 text-center text-xs font-bold text-penguin-gray">{row.quantity}</b>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRow(row.key, { quantity: Math.min(99, row.quantity + 1) })}
+                                    className="h-7 w-7 text-sm font-bold text-penguin-pink-dark"
+                                  >
+                                    ＋
+                                  </button>
+                                </span>
+                                <span className="inline-flex items-center gap-1 text-xs text-penguin-gray">
+                                  NT$
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    placeholder="單價"
+                                    value={row.unitPrice}
+                                    onChange={(event) => updateRow(row.key, { unitPrice: event.target.value.replace(/\D/g, "").slice(0, 7) })}
+                                    className={`h-7 w-16 rounded-lg border-2 px-1.5 text-right text-xs font-bold text-penguin-gray outline-none ${priceMissing ? "border-red-500" : "border-penguin-peach"}`}
+                                  />
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <label className="flex items-center gap-1 text-xs font-bold text-penguin-gray">
+                                  <input type="checkbox" checked={row.gacha} onChange={(event) => updateRow(row.key, { gacha: event.target.checked })} className="h-3.5 w-3.5" />
+                                  扭蛋
+                                </label>
+                                <span className="ml-auto text-xs font-bold text-gray-400">小計 {money(row.quantity * (Number(row.unitPrice) || 0))}</span>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-col gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleEraseRow(row.key)}
+                                aria-label="清空這一列"
+                                title="清空這一列"
+                                className="flex h-[26px] w-[26px] items-center justify-center rounded-lg border border-[#bfe3cc] bg-[#e4f4ea] text-[#1f7a45]"
+                              >
+                                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                                  <path d="M16.2 3.6l4.2 4.2a1.6 1.6 0 010 2.3L11 19.5H6.2l-2.6-2.6a1.6 1.6 0 010-2.3L13.9 3.6a1.6 1.6 0 012.3 0zM9.3 19.5h11.2v1.5H9.3z" fill="currentColor" />
+                                </svg>
+                              </button>
+                              {rows.length > 1 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveRow(row.key)}
+                                  aria-label="刪除這一列"
+                                  title="刪除這一列"
+                                  className="flex h-[26px] w-[26px] items-center justify-center rounded-lg border border-[#f4c4c4] bg-[#fde8e8] text-[#b3302f]"
+                                >
+                                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                                    <path d="M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z" fill="currentColor" />
+                                  </svg>
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {rows.length < MAX_ROWS ? (
+                        <button type="button" onClick={handleAddRow} className="h-[30px] shrink-0 rounded-lg border border-dashed border-penguin-pink-dark px-3 text-xs font-bold text-penguin-pink-dark">
+                          + 一個商品
+                        </button>
+                      ) : null}
+                      <span className="ml-auto text-xs font-bold text-penguin-gray">
+                        共 {totalQuantity} 件　預估 {money(totalAmount)}
+                      </span>
+                    </div>
+
+                    {showPriceErrors && missingPriceCount > 0 ? (
+                      <p className="text-xs font-bold text-red-500">還有 {missingPriceCount} 樣沒填單價</p>
+                    ) : null}
+                    {submitError ? <p className="text-xs font-bold text-red-500">{submitError}</p> : null}
+
+                    <button
+                      type="button"
+                      onClick={handleSubmitOrder}
+                      disabled={submitting}
+                      className="h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {submitting ? "送出中..." : "送出訂單"}
+                    </button>
+                  </section>
+                ) : null}
+
+                {tab === "mine" ? (
+                  <section className="space-y-3">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-t-xl rounded-bl-none rounded-br-xl border border-penguin-peach bg-penguin-pink-light px-3 py-1 text-xs font-bold text-penguin-pink-dark">
+                        全部商品
+                      </span>
+                      <select
+                        value={mineFilter}
+                        onChange={(event) => setMineFilter(event.target.value)}
+                        className="ml-auto h-8 rounded-lg border border-penguin-peach bg-white px-2 text-xs font-bold text-penguin-gray"
+                        aria-label="篩選採買狀態"
+                      >
+                        <option value="">全部</option>
+                        <option value="買到了">買到了</option>
+                        <option value="缺貨">缺貨</option>
+                        <option value="採買中">採買中</option>
+                      </select>
+                    </div>
+
+                    {mineLoading ? (
+                      <p className="py-6 text-center text-xs font-bold text-gray-400">載入中...</p>
+                    ) : !mineFiltered.length ? (
+                      <p className="py-6 text-center text-xs font-bold text-gray-400">沒有符合的商品</p>
+                    ) : (
+                      <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
+                        {mineFiltered.map((item) => (
+                          <div key={item.id} className="flex gap-2 p-3">
+                            {item.photoUrl ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img src={item.photoUrl} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover" />
+                            ) : (
+                              <div className="h-12 w-12 shrink-0 rounded-lg bg-penguin-pink-light" />
+                            )}
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-black text-penguin-gray">#{item.orderNumber || "?"}</span>
+                                <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-500">{item.purchaseChip.label}</span>
+                                <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-500">{item.paymentChip.label}</span>
+                                <span className="ml-auto shrink-0 text-[10px] font-bold text-gray-400">{formatOrderTime(item.createdAt)}</span>
+                              </div>
+                              <div className="flex items-center gap-2 text-xs font-bold text-penguin-gray">
+                                <span>
+                                  數量 {item.quantity}・NT$ {(item.unitPrice || 0).toLocaleString("zh-TW")}
+                                </span>
+                                {item.gachaResultImageUrl ? (
+                                  <button type="button" onClick={() => setGachaPreviewUrl(item.gachaResultImageUrl)} className="text-penguin-pink-dark underline">
+                                    看扭到什麼
+                                  </button>
+                                ) : null}
+                                {item.cancellable ? (
+                                  <button type="button" onClick={() => setCancelTarget(item)} className="ml-auto shrink-0 rounded-lg border border-[#f4c4c4] bg-[#fde8e8] px-2 py-1 text-[11px] font-bold text-[#b3302f]">
+                                    取消這項
+                                  </button>
+                                ) : (
+                                  <span className="ml-auto shrink-0 text-[11px] font-bold text-gray-400">已鎖定</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-xs font-bold text-gray-400">已採買或已進入匯款的商品不能修改、取消。</p>
+                  </section>
+                ) : null}
+
+                {tab === "pay" ? (
+                  <section className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded-2xl border border-penguin-peach bg-white p-3">
+                        <p className="text-xs font-bold text-gray-400">尚未匯款</p>
+                        <p className="text-lg font-black text-amber-600">{money(unpaidTotal)}</p>
+                        <button type="button" onClick={() => setPeekList("unpaid")} className="mt-1 text-xs font-bold text-penguin-pink-dark underline">
+                          查看未匯款商品 ›
+                        </button>
+                      </div>
+                      <div className="rounded-2xl border border-penguin-peach bg-white p-3">
+                        <p className="text-xs font-bold text-gray-400">已匯款</p>
+                        <p className="text-lg font-black text-green-600">{money(paidTotal)}</p>
+                        <button type="button" onClick={() => setPeekList("paid")} className="mt-1 text-xs font-bold text-penguin-pink-dark underline">
+                          查看已匯款商品 ›
+                        </button>
+                      </div>
+                    </div>
+
+                    {payLoading ? (
+                      <p className="py-6 text-center text-xs font-bold text-gray-400">載入中...</p>
+                    ) : unpaidTotal <= 0 && !unpaidItems.length ? (
+                      <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有待匯款的訂單</p>
+                    ) : payDone ? (
+                      <div className="rounded-2xl border border-green-200 bg-green-50 p-3 text-center text-xs font-bold text-green-700">
+                        已收到你的匯款資料，我們會盡快核對，謝謝你！
+                      </div>
+                    ) : (
+                      <>
+                        <div>
+                          <p className="mb-1.5 text-xs font-bold text-penguin-gray">匯到哪一家銀行？</p>
+                          <div className="flex gap-2">
+                            {banks.map((bank) => (
+                              <button
+                                key={bank.key}
+                                type="button"
+                                onClick={() => selectBank(bank)}
+                                className={`flex-1 rounded-xl border-2 py-2 text-sm font-bold ${selectedBankKey === bank.key ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark" : "border-penguin-peach text-penguin-gray"}`}
+                              >
+                                {bank.label}
+                              </button>
+                            ))}
+                          </div>
+                          {selectedBankKey ? (
+                            <div className="mt-2 flex items-center gap-2 rounded-xl border border-dashed border-penguin-peach px-3 py-2 text-sm font-bold text-penguin-gray">
+                              <span>
+                                ({banks.find((b) => b.key === selectedBankKey)?.code})　{banks.find((b) => b.key === selectedBankKey)?.account}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const bank = banks.find((b) => b.key === selectedBankKey);
+                                  if (bank) handleCopyAccount(bank);
+                                }}
+                                className="ml-auto rounded-lg border border-penguin-peach px-2 py-1 text-xs font-bold text-penguin-pink-dark"
+                              >
+                                複製
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-xs font-bold text-penguin-gray">你匯的金額</label>
+                          <div className="flex items-center gap-1 rounded-xl border-2 border-penguin-peach px-3 py-1.5">
+                            <span className="text-xs text-gray-400">NT$</span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              placeholder="輸入你實際匯款的金額"
+                              value={payAmount}
+                              onChange={(event) => setPayAmount(event.target.value.replace(/\D/g, ""))}
+                              className="flex-1 border-0 text-sm font-bold text-penguin-gray outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-xs font-bold text-penguin-gray">轉帳帳號末五碼</label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={5}
+                            placeholder="例如 31201"
+                            value={payLast5}
+                            onChange={(event) => setPayLast5(event.target.value.replace(/\D/g, "").slice(0, 5))}
+                            className="h-10 w-full rounded-xl border-2 border-penguin-peach px-3 text-sm font-bold text-penguin-gray outline-none"
+                          />
+                        </div>
+
+                        {payError ? <p className="text-xs font-bold text-red-500">{payError}</p> : null}
+
+                        <button
+                          type="button"
+                          onClick={handleSubmitRemittance}
+                          disabled={paySubmitting}
+                          className="h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md disabled:cursor-wait disabled:opacity-60"
+                        >
+                          {paySubmitting ? "送出中..." : "送出匯款資料"}
+                        </button>
+                      </>
+                    )}
+                  </section>
+                ) : null}
+              </>
+            )}
+          </>
+        )}
+      </div>
+
+      {circleEditorKey && circleEditorRow?.imageFile ? (
+        <CircleEditorModal file={circleEditorRow.imageFile} onClose={() => setCircleEditorKey(null)} onDone={handleCircleDone} />
+      ) : null}
+
+      {gachaPreviewUrl ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" onClick={() => setGachaPreviewUrl(null)}>
+          <button type="button" aria-label="關閉" onClick={() => setGachaPreviewUrl(null)} className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-lg font-black text-penguin-gray">
+            ✕
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={gachaPreviewUrl} alt="扭到的商品" className="max-h-[80vh] max-w-full rounded-xl object-contain" onClick={(event) => event.stopPropagation()} />
+        </div>
+      ) : null}
+
+      {cancelTarget ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={(event) => event.target === event.currentTarget && setCancelTarget(null)}>
+          <div className="w-full max-w-xs rounded-2xl bg-white p-4">
+            <h2 className="text-sm font-black text-penguin-gray">確定要取消 #{cancelTarget.orderNumber || ""} 嗎？</h2>
+            <p className="mt-2 text-xs font-bold text-gray-400">取消後這個商品會從訂單裡拿掉，無法復原。</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => setCancelTarget(null)} className="h-9 flex-1 rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray">
+                不取消
+              </button>
+              <button type="button" onClick={handleConfirmCancel} className="h-9 flex-1 rounded-full bg-red-500 text-xs font-black text-white">
+                確定取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {peekList ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={(event) => event.target === event.currentTarget && setPeekList(null)}>
+          <div className="flex max-h-[80vh] w-full max-w-xs flex-col rounded-2xl bg-white p-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-black text-penguin-gray">
+                {peekList === "unpaid" ? "未匯款商品" : "已匯款商品"}（{peekItems.length} 件）
+              </h2>
+              <button type="button" onClick={() => setPeekList(null)} aria-label="關閉" className="flex h-7 w-7 items-center justify-center rounded-full border border-penguin-peach text-xs text-penguin-gray">
+                ✕
+              </button>
+            </div>
+            <div className="mt-2 flex-1 space-y-2 overflow-y-auto">
+              {[...peekItems, ...peekShortage].map((item) => (
+                <div key={item.id} className={`flex items-center gap-2 border-b border-dashed border-penguin-peach/50 pb-2 ${item.isShortage ? "opacity-50" : ""}`}>
+                  {item.photoUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={item.photoUrl} alt="" className="h-9 w-9 shrink-0 rounded-lg object-cover" />
+                  ) : (
+                    <div className="h-9 w-9 shrink-0 rounded-lg bg-penguin-pink-light" />
+                  )}
+                  <div className="min-w-0 flex-1 text-xs font-bold text-penguin-gray">
+                    <div>#{item.orderNumber || "?"}</div>
+                    <div className="text-[11px] text-gray-400">
+                      {item.isShortage ? "缺貨，不用匯　" : ""}
+                      {item.quantity} × NT$ {(item.unitPrice || 0).toLocaleString("zh-TW")}
+                    </div>
+                  </div>
+                  <span className={`text-xs font-bold ${item.isShortage ? "text-gray-400 line-through" : "text-penguin-gray"}`}>
+                    {money(peekList === "unpaid" ? item.owed : item.paidAmount)}
+                  </span>
+                </div>
+              ))}
+              {!peekItems.length && !peekShortage.length ? <p className="py-4 text-center text-xs font-bold text-gray-400">沒有{peekList === "unpaid" ? "未匯款" : "已匯款"}的商品</p> : null}
+            </div>
+            <div className="mt-2 flex items-center justify-between border-t border-penguin-peach pt-2 text-sm font-black">
+              <span className="text-penguin-gray">{peekList === "unpaid" ? "應匯合計" : "已匯款合計"}</span>
+              <span className={peekList === "paid" ? "text-green-600" : "text-amber-600"}>{money(peekTotal)}</span>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div className="fixed inset-x-4 bottom-6 z-50 mx-auto max-w-xs rounded-xl bg-penguin-gray px-4 py-2.5 text-center text-xs font-bold text-white shadow-lg">{toast}</div>
+      ) : null}
+    </main>
+  );
+}

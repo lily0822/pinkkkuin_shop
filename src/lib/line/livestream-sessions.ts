@@ -64,17 +64,23 @@ export async function getNextUpcomingSession(supabase: SupabaseService): Promise
   return (data as LivestreamSession | null) || null;
 }
 
-// LINE 許願功能：許願視窗要讀「當下連線中的場次」，沒有連線中的話就用
-// 「最近一個即將到來的場次」——跟 getCurrentOrMostRecentSession 刻意是
-// 不同方向（後者「往過去找」，給查詢訂單在連線結束後還看得到剛結束
+// 「連線中或下一場」——給客人端全螢幕視窗類功能（許願視窗、下單視窗）
+// 當下該顯示/綁定哪一場用：有連線中的場次就是那一場；沒有的話退一步
+// 用「最近一個即將到來的場次」。跟 getCurrentOrMostRecentSession 刻意
+// 是不同方向（後者「往過去找」，給查詢訂單在連線結束後還看得到剛結束
 // 那一場用；這支「往未來找」，連線結束、下一場還沒開始的空檔期，客人
-// 一樣可以許願，但應該歸到即將開始的下一場，不是已經結束的上一場——
-// 許願內容通常是對下一場的期待，不是已經結束那場的事後補登）。兩者都
-// 沒有（連下一場都還沒排）回傳 null——呼叫端（webhook 卡片／視窗頁／
-// 送出願望 API）這時一律擋住，顯示「目前沒有開放許願的連線」，不接受
-// 任何 fallback（使用者已經明確決定這個行為，不要自己發明「歸到未分
-// 場次」之類的替代方案）。
-export async function resolveWishSession(supabase: SupabaseService): Promise<LivestreamSession | null> {
+// 一樣可以打開視窗，內容歸到即將開始的下一場，不是已經結束的上一場）。
+// 兩者都沒有（連下一場都還沒排）回傳 null——呼叫端這時一律擋住整個
+// 視窗，顯示「目前沒有開放＊的連線」，不接受任何 fallback。
+//
+// 這支原本叫 resolveWishSession，只給許願視窗用；下單視窗（2026-12-03
+// 新增）沿用同一套邏輯，改成這個通用名字，兩個 feature 共用同一支，
+// 不要各自重寫一份。**只用在「視窗要不要開、標題顯示哪一場」這個層次
+// ——實際送出動作（許願本身／下單 submit_livestream_order）各自有自己
+// 的場次有效性規則，不是都適用這支的「連線中或下一場」判斷**（下單
+// 送出時場次必須是「真的連線中」，比這支嚴格，見
+// src/app/api/live/order/submit/route.ts 的說明）。
+export async function resolveCurrentOrUpcomingSession(supabase: SupabaseService): Promise<LivestreamSession | null> {
   const current = await getCurrentSession(supabase);
   if (current) return current;
   return getNextUpcomingSession(supabase);

@@ -141,6 +141,29 @@
 
 - **部署現況**：資料庫 migration 已經套用到 Staging 跟 Production 並驗證成功；主倉／後台 submodule 的程式碼都已經 push 到 GitHub `official-next`。**Vercel 的實際部署（Staging 跟 Production）由使用者自己操作**，這幾輪都沒有人幫她 deploy。
 
+## 二之二、連線下單視窗（2026-12-03 新增，**進行中，還沒做完**，取代舊的傳照片下單流程——只在本機/Staging，沒有碰 Production，沒有新資料表/欄位，不需要 SQL migration）
+
+**目標**：用跟許願視窗同一套「簽章連結＋LIFF 開視窗」做法，做一個三分頁（下單／我的訂單／匯款）合一的新網頁，取代原本「LINE 對話傳照片→傳好了→確認頁」那一串步驟。**這輪只做完「新視窗本身」，還沒把 LINE 關鍵字接過去、也還沒停用舊流程的關鍵字**——目前新視窗還沒有任何入口可以從 LINE 打開（下一輪才做），這輪的東西都是新增檔案，完全不影響現有任何功能。
+
+- **⚠️ 開工前發現兩個跟使用者原始規格假設不一樣的地方，已經回報並拿到使用者明確決定**（細節見本輪對話，不要自己再假設別的方案）：
+  1. **場次判斷分兩層**：視窗本身（標題、我的訂單/匯款分頁）用「連線中或下一場」（`resolveCurrentOrUpcomingSession()`，見下方），但「送出訂單」這個動作維持 `submit_livestream_order` RPC 原本的規則——**場次必須真的連線中才能送**，空檔期時「送出訂單」按鈕直接擋住、顯示「連線還沒開始，開始後才能送出訂單。」，**沒有修改這支 RPC**。
+  2. **下單照片維持 Supabase Storage 私有 bucket**（`community-livestream-photos`，`uploadPrivateFile`/`createSignedUrl`），**沒有改成 Cloudinary**——跟舊流程/現有後台讀圖方式一致，圈選合成後的照片一樣走這套上傳。
+- **`resolveWishSession()` 重新命名成 `resolveCurrentOrUpcomingSession()`**（`src/lib/line/livestream-sessions.ts`），改成許願視窗跟下單視窗共用同一支，不是各自寫一份——**只用在「視窗要不要開、標題顯示哪一場」這個層次，不是送出動作的場次有效性判斷**（兩個 feature 的送出規則本來就不一樣，見上面第1點）。
+- **`submit_livestream_order` RPC 本身完全沒有改**，但它的設計跟新視窗的 UI 本來就不是直接對應：這支 RPC 的 `p_items` 每一項的 `id` 必須是「已經存在、`order_status='staged'` 的舊列」，**只會 UPDATE，不會 INSERT**（舊流程裡 staged 列是客人在 LINE 對話傳照片那一步建立的）。新視窗客人是在網頁上直接選照片，不是在 LINE 對話裡傳——所以 `/api/live/order/photo`（選照片/圈選合成上傳）跟 `/api/live/order/submit`（沒選過照片、純靠數量/單價/扭蛋填出來的列）都會**自己先 INSERT 一筆 staged 列**（欄位寫法比照 `livestream-orders.ts::handleImageMessage` 建立 staged 列時的寫法），拿到 id 之後才真正呼叫這支 RPC 做最後送出，RPC 本身一行都沒動。
+- **圖片圈選（canvas 畫紅圈）**：縮圖右下角鉛筆圖示點了開圈選視窗，`<canvas>`（內部座標 800×800）用 `pointerdown`/`pointermove`/`pointerup` + `beginPath`/`lineTo`/`stroke` 畫紅色粗線圓頭圓角線條，「清除重畫」/「完成」。**canvas 背景圖來源故意用客人本機選的原始檔案（`URL.createObjectURL`），不是伺服器簽章網址**——避免 canvas 跨來源「tainted」導致 `toBlob()` 失敗的風險（本機 blob URL 一定同源）。「完成」時直接把整個 canvas（照片+紅圈已經是同一張圖）`toBlob()` 轉成檔案，用同一個 `/api/live/order/photo`（帶 `rowId`）覆蓋上傳，取代原本的照片——不是另外疊一層覆蓋圖再合成，canvas 本身畫的時候就已經是最終合成結果。沒有圈選（`toBlob` 前沒有畫過線）一樣可以送出，不是必填。
+- **後台既有欄位確認過用途、沒有動**：`community_livestream_orders.gacha_result_image_url`（「看扭到什麼」按鈕用的扭蛋結果照片，後台上傳）跟舊的傳照片下單流程是**兩個獨立的東西**，不是要清除的舊流程殘留——這次新版「我的訂單」分頁**判斷後決定保留**這個按鈕（沿用既有 `shouldShowGachaResultButton()` 判斷），不然客人扭過的商品會突然看不到結果圖，是我自己的實作判斷，規格裡沒提到要拿掉或保留，但移除會是不必要的功能倒退。
+- **已經做好的檔案**：
+  - `src/lib/line/livestream-magic-link.ts` 新增 purpose `"order-window"`；`src/lib/line/liff-url.ts` 的 `buildLiveLiffUrl` 新增 subPath `"order"`；`src/components/live-entry.tsx` 的 LIFF 入口允許清單補上 `order`（跟上一輪許願漏掉 `wish` 同一種 bug，這次先加上，不要漏）。
+  - `src/app/live/bind/page.tsx`／`src/components/live-bind-form.tsx` 新增 `next="order-window"` + `orderToken` 參數，綁定完成導回 `/live/order?token=...`（跟 `next="wish"` 同一套做法，刻意不跟舊流程的 `next="order"` 共用值，避免搞混）。
+  - 新 API（都在 `src/app/api/live/order/`）：`route.ts`（GET 開窗資料：顯示用場次、是否真的連線中、綁定狀態、「我的訂單」紅點數字）、`photo/route.ts`（POST 上傳/圈選覆蓋上傳＋建立 staged 列，DELETE 清空一列）、`submit/route.ts`（POST 送出訂單）、`items/route.ts`（GET「我的訂單」清單，沿用 `livestream-pricing.ts` 的結算公式跟 `/live/orders` 頁同一套場次範圍 `getCurrentOrMostRecentSession()`）、`[id]/route.ts`（DELETE 取消一項，鎖定條件跟既有 `/api/live/orders/update` 完全一致）、`remittance/route.ts`（GET 匯款分頁資料）、`remittance/submit/route.ts`（POST 送出匯款，沿用 `submit_livestream_remittance` RPC，伺服器端重新查一次 owed>0 的訂單 id，不信任前端）。
+  - `src/app/live/order/page.tsx` + `src/components/live-order-view.tsx`（三分頁視窗本體，含圈選 canvas 子元件 `CircleEditorModal`）。
+- **商品編號「#N」顯示**：`product_name` 實際存的是「{LINE顯示名稱}-商品{N}」（RPC 內部邏輯，沒有獨立的數字欄位），新視窗用正規表達式取尾端數字顯示成 `#N`，不顯示完整字串——這是新增的小工具函式，沒有改資料庫。
+- **採買狀態三態對應**：`computeLivestreamPurchaseChip()` 實際回傳的 tone 有四種（`pending`/`done`/`out`/`partial`），規格只要求「採買中／買到了／缺貨」三個篩選選項——新視窗把 `partial`（買到一部分）併進「買到了」篩選，`pending`→採買中、`out`→缺貨，這是我自己的判斷，規格沒有明確提到部分採買這個情境怎麼歸類。
+- **這輪完全沒有做**：
+  1. 【五、關鍵字整合】——「查詢訂單」「取消訂單」「我要匯款」改成開新視窗（導向對應分頁）、「我要下單」改成開新視窗而不是進入舊的 `order_mode`、「傳好了」「取消匯款」停用。這些都要動 `livestream-orders.ts` 的 webhook 分派邏輯，風險比單純新增檔案高，刻意留到下一輪，**新視窗目前完全沒有任何 LINE 入口**。
+  2. 後台「社群連線訂單」管理頁的任何調整（這輪沒有改後台 HTML，`.backend-product-publish` 子模組這輪沒有任何變動）。
+  3. 即時瀏覽器測試——跟許願功能同樣的環境限制（本機連不上任何 port），只做了 `npm run build`／`tsc` 通過，圈選 canvas 的互動、多圖上傳分列、綁定導回流程完全沒有手動測過，下一輪接關鍵字之前應該要找機會測一次。
+
 **⚠️ Rich Menu（真實帳號，1,546 位好友）**：任何會觸發下單流程的 Rich Menu，**絕對不要**設成全體預設（`POST /v2/bot/user/all/richmenu/{id}` 或 LINE console 的「設為預設圖文選單」）。測試一律用 `scripts/line-line-link-rich-menu-to-user.js` 只連結單一測試帳號，測完 `--unlink` 移除。目前整套流程都只在本機用模擬 webhook 測試過，**Staging 還沒綁定真實 LINE 官方帳號**，還沒有人用真實 LINE App 走過一次完整流程。
 
 **已知殘留/風險（不影響功能，供之後處理）**：
