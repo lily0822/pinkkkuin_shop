@@ -4,6 +4,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 type Tab = "order" | "mine" | "pay";
 
+// 圈選的筆畫資料——每一筆是一串座標點，x/y 都是相對原圖（canvas 800×800
+// 那個固定座標系）的 0~1 比例，不是螢幕像素，重新打開圈選視窗時不管
+// 視窗/螢幕大小不同，重畫出來的位置都不會跑掉。
+type Stroke = { x: number; y: number }[];
+
 type OrderRow = {
   key: string;
   stagedId: string | null;
@@ -14,6 +19,7 @@ type OrderRow = {
   unitPrice: string;
   gacha: boolean;
   marked: boolean;
+  strokes: Stroke[];
 };
 
 type MineItem = {
@@ -64,6 +70,7 @@ function emptyRow(): OrderRow {
     unitPrice: "",
     gacha: false,
     marked: false,
+    strokes: [],
   };
 }
 
@@ -118,19 +125,25 @@ function PersonIcon({ className }: { className?: string }) {
 // 的風險（本機 blob URL 一定同源），也不用多一趟網路來回才能開始畫。
 function CircleEditorModal({
   file,
+  initialStrokes,
   onClose,
   onDone,
 }: {
   file: File;
+  initialStrokes: Stroke[];
   onClose: () => void;
-  onDone: (blob: Blob | null) => void;
+  onDone: (blob: Blob | null, strokes: Stroke[]) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
-  const strokeCountRef = useRef(0);
   const imageRef = useRef<HTMLImageElement | null>(null);
+  // 進來時先把既有筆畫複製一份當工作副本——「清除重畫」清的是這份，不
+  // 是傳進來的 initialStrokes 本身；沒按「完成」直接關閉視窗的話，這份
+  // 工作副本整個丟棄，row.strokes 不會被動到。
+  const strokesRef = useRef<Stroke[]>(initialStrokes.map((stroke) => stroke.map((p) => ({ ...p }))));
+  const currentStrokeRef = useRef<Stroke | null>(null);
 
-  const drawBackground = useCallback(() => {
+  const redrawAll = useCallback(() => {
     const canvas = canvasRef.current;
     const img = imageRef.current;
     if (!canvas || !img) return;
@@ -138,6 +151,17 @@ function CircleEditorModal({
     if (!ctx) return;
     ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
     ctx.drawImage(img, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    ctx.strokeStyle = "#e11d48";
+    ctx.lineWidth = CANVAS_SIZE / 75;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    strokesRef.current.forEach((stroke) => {
+      if (stroke.length < 2) return;
+      ctx.beginPath();
+      ctx.moveTo(stroke[0].x * CANVAS_SIZE, stroke[0].y * CANVAS_SIZE);
+      stroke.slice(1).forEach((p) => ctx.lineTo(p.x * CANVAS_SIZE, p.y * CANVAS_SIZE));
+      ctx.stroke();
+    });
   }, []);
 
   useEffect(() => {
@@ -145,11 +169,15 @@ function CircleEditorModal({
     const img = new Image();
     img.onload = () => {
       imageRef.current = img;
-      drawBackground();
+      // 用原始照片當底圖重新畫一次，再把上面存的筆畫（上次圈過的圈）
+      // 疊回去——這是修「再次打開變回原圖、圈不見了」這個問題的關鍵，
+      // 底圖永遠是客人原始選的那張照片（file 這個 prop 本身就是原始
+      // 照片，從來沒有被圈選後的合成圖覆蓋過，見 handleCircleDone 說明）。
+      redrawAll();
     };
     img.src = url;
     return () => URL.revokeObjectURL(url);
-  }, [file, drawBackground]);
+  }, [file, redrawAll]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -172,7 +200,9 @@ function CircleEditorModal({
       ctx.lineJoin = "round";
       ctx.beginPath();
       ctx.moveTo(x, y);
-      strokeCountRef.current += 1;
+      // 座標存成相對 CANVAS_SIZE 的 0~1 比例（不是螢幕像素），之後不管
+      // 用多大的視窗重畫，位置都是同一個比例，不會跑掉。
+      currentStrokeRef.current = [{ x: x / CANVAS_SIZE, y: y / CANVAS_SIZE }];
     }
     function handlePointerMove(event: PointerEvent) {
       if (!drawingRef.current) return;
@@ -181,9 +211,16 @@ function CircleEditorModal({
       const [x, y] = point(event);
       ctx.lineTo(x, y);
       ctx.stroke();
+      currentStrokeRef.current?.push({ x: x / CANVAS_SIZE, y: y / CANVAS_SIZE });
     }
     function handlePointerUp() {
       drawingRef.current = false;
+      // 只有真的畫出一條線（至少2個點）才算一筆，單純點一下不會留下
+      // 看不見的筆畫記錄。
+      if (currentStrokeRef.current && currentStrokeRef.current.length > 1) {
+        strokesRef.current = [...strokesRef.current, currentStrokeRef.current];
+      }
+      currentStrokeRef.current = null;
     }
 
     canvas.addEventListener("pointerdown", handlePointerDown);
@@ -199,21 +236,26 @@ function CircleEditorModal({
   }, []);
 
   function handleClear() {
-    strokeCountRef.current = 0;
-    drawBackground();
+    strokesRef.current = [];
+    redrawAll();
   }
 
   function handleDone() {
-    if (strokeCountRef.current === 0) {
-      onDone(null);
+    // 本來就沒圈過（沒有既有筆畫）、這次也沒畫新的——沒有任何變化，
+    // 不用重新上傳，維持原樣關閉就好。
+    if (initialStrokes.length === 0 && strokesRef.current.length === 0) {
+      onDone(null, []);
       return;
     }
     const canvas = canvasRef.current;
     if (!canvas) {
-      onDone(null);
+      onDone(null, []);
       return;
     }
-    canvas.toBlob((blob) => onDone(blob), "image/jpeg", 0.9);
+    // 這裡不管筆畫是不是 0 筆都要重新上傳：筆畫 0 筆但 initialStrokes
+    // 本來有東西，代表客人剛剛按了「清除重畫」又直接完成，要用（已經
+    // 畫回原圖的）canvas 內容取代掉原本已上傳的圈選版本。
+    canvas.toBlob((blob) => onDone(blob, strokesRef.current.map((stroke) => stroke.map((p) => ({ ...p })))), "image/jpeg", 0.9);
   }
 
   return (
@@ -275,6 +317,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
   const [mineFilter, setMineFilter] = useState("");
   const [cancelTarget, setCancelTarget] = useState<MineItem | null>(null);
   const [gachaPreviewUrl, setGachaPreviewUrl] = useState<string | null>(null);
+  const [minePreview, setMinePreview] = useState<{ url: string; orderNumber: string | null } | null>(null);
 
   // ----- 匯款分頁 -----
   const [payLoaded, setPayLoaded] = useState(false);
@@ -499,7 +542,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
         // 客人送出訂單（送出時只處理畫面上還存在的列）。
       }
     }
-    updateRow(key, { stagedId: null, imageFile: null, previewUrl: "", marked: false });
+    updateRow(key, { stagedId: null, imageFile: null, previewUrl: "", marked: false, strokes: [] });
   }
 
   function handleEraseRow(key: string) {
@@ -521,7 +564,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     setRows((prev) => (prev.length >= MAX_ROWS ? prev : [...prev, emptyRow()]));
   }
 
-  function handleCircleDone(blob: Blob | null) {
+  function handleCircleDone(blob: Blob | null, strokes: Stroke[]) {
     const key = circleEditorKey;
     setCircleEditorKey(null);
     if (!key || !blob) {
@@ -531,7 +574,10 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     const row = rows.find((r) => r.key === key);
     if (!row?.stagedId) return;
     const file = new File([blob], "circled.jpg", { type: "image/jpeg" });
-    updateRow(key, { marked: true, previewUrl: URL.createObjectURL(blob) });
+    // marked 跟著「完成」之後實際還剩幾筆筆畫走，不是只看有沒有點進
+    // 圈選視窗——清除重畫後直接完成會傳回 0 筆，這裡要正確改回「未
+    // 圈選」（鉛筆變綠），不是維持上次的 true。
+    updateRow(key, { marked: strokes.length > 0, strokes, previewUrl: URL.createObjectURL(blob) });
     uploadRowPhoto(key, file, row.stagedId);
   }
 
@@ -651,22 +697,23 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     ? mineItems.filter((item) => {
         if (mineFilter === "買到了") return item.purchaseChip.tone === "done" || item.purchaseChip.tone === "partial";
         if (mineFilter === "缺貨") return item.purchaseChip.tone === "out";
-        if (mineFilter === "採買中") return item.purchaseChip.tone === "pending";
+        if (mineFilter === "待採買") return item.purchaseChip.tone === "pending";
         return true;
       })
     : mineItems;
 
   useEffect(() => {
-    if (!cancelTarget && !gachaPreviewUrl && !circleEditorKey && !peekList) return;
+    if (!cancelTarget && !gachaPreviewUrl && !circleEditorKey && !peekList && !minePreview) return;
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       setCancelTarget(null);
       setGachaPreviewUrl(null);
       setPeekList(null);
+      setMinePreview(null);
     }
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [cancelTarget, gachaPreviewUrl, circleEditorKey, peekList]);
+  }, [cancelTarget, gachaPreviewUrl, circleEditorKey, peekList, minePreview]);
 
   const sessionBlocked = session === "none";
   const pageTitle = session && session !== "none" ? `${session.name}-下單` : "連線下單";
@@ -676,7 +723,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
   const peekTotal = peekList === "unpaid" ? unpaidTotal : paidTotal;
 
   return (
-    <main className="px-4 pb-10 pt-3">
+    <main className="max-w-full overflow-x-hidden px-4 pb-10 pt-3">
       <div className="mx-auto w-full max-w-md space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h1 className="truncate text-base font-black text-penguin-gray">{pageTitle}</h1>
@@ -728,7 +775,13 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
 
                 {tab === "order" ? (
                   <section className="space-y-3">
-                    <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-700">點 + 可一次選取多張照片，點鉛筆可以圈選你要的商品</p>
+                    <div className="space-y-1 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold leading-relaxed text-amber-700">
+                      <p>1. 可一次上傳多張照片</p>
+                      <p>2. 點鉛筆可以編輯照片，圈選要的商品</p>
+                      <p>
+                        3. 是扭蛋的請一定記得打勾<span className="font-black text-red-600">【扭蛋】</span>
+                      </p>
+                    </div>
 
                     <div className="space-y-3">
                       {rows.map((row) => {
@@ -752,11 +805,12 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                                 )}
                               </button>
                               {row.previewUrl ? (
-                                <span className="pointer-events-none absolute right-0.5 bottom-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-penguin-pink-dark text-[9px] text-white">
+                                <span
+                                  className={`pointer-events-none absolute right-0.5 bottom-0.5 flex h-4 w-4 items-center justify-center rounded-full text-[9px] text-white ${row.marked ? "bg-red-500" : "bg-green-500"}`}
+                                >
                                   ✎
                                 </span>
                               ) : null}
-                              {row.marked ? <span className="pointer-events-none absolute inset-1 rounded-full border-[3px] border-red-600" /> : null}
                             </div>
 
                             <div className="min-w-0 space-y-1.5">
@@ -873,7 +927,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                         <option value="">全部</option>
                         <option value="買到了">買到了</option>
                         <option value="缺貨">缺貨</option>
-                        <option value="採買中">採買中</option>
+                        <option value="待採買">待採買</option>
                       </select>
                     </div>
 
@@ -886,8 +940,21 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                         {mineFiltered.map((item) => (
                           <div key={item.id} className="flex gap-2 p-3">
                             {item.photoUrl ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img src={item.photoUrl} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover" />
+                              <button
+                                type="button"
+                                onClick={() => setMinePreview({ url: item.photoUrl as string, orderNumber: item.orderNumber })}
+                                aria-label="放大看照片"
+                                className="relative h-12 w-12 shrink-0 cursor-zoom-in overflow-hidden rounded-lg"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={item.photoUrl} alt="" className="h-full w-full object-cover" />
+                                <span className="pointer-events-none absolute bottom-0 right-0 flex h-4 w-4 items-center justify-center rounded-full bg-black/55 text-white">
+                                  <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
+                                    <circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" strokeWidth="2.4" />
+                                    <path d="M15 15l5 5" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                                  </svg>
+                                </span>
+                              </button>
                             ) : (
                               <div className="h-12 w-12 shrink-0 rounded-lg bg-penguin-pink-light" />
                             )}
@@ -927,17 +994,17 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                 {tab === "pay" ? (
                   <section className="space-y-3">
                     <div className="grid grid-cols-2 gap-2">
-                      <div className="rounded-2xl border border-penguin-peach bg-white p-3">
-                        <p className="text-xs font-bold text-gray-400">尚未匯款</p>
-                        <p className="text-lg font-black text-amber-600">{money(unpaidTotal)}</p>
-                        <button type="button" onClick={() => setPeekList("unpaid")} className="mt-1 text-xs font-bold text-penguin-pink-dark underline">
+                      <div className="min-w-0 rounded-2xl border border-penguin-peach bg-white p-3">
+                        <p className="truncate text-xs font-bold text-gray-400">尚未匯款</p>
+                        <p className="truncate text-lg font-black text-amber-600">{money(unpaidTotal)}</p>
+                        <button type="button" onClick={() => setPeekList("unpaid")} className="mt-1 truncate text-xs font-bold text-penguin-pink-dark underline">
                           查看未匯款商品 ›
                         </button>
                       </div>
-                      <div className="rounded-2xl border border-penguin-peach bg-white p-3">
-                        <p className="text-xs font-bold text-gray-400">已匯款</p>
-                        <p className="text-lg font-black text-green-600">{money(paidTotal)}</p>
-                        <button type="button" onClick={() => setPeekList("paid")} className="mt-1 text-xs font-bold text-penguin-pink-dark underline">
+                      <div className="min-w-0 rounded-2xl border border-penguin-peach bg-white p-3">
+                        <p className="truncate text-xs font-bold text-gray-400">已匯款</p>
+                        <p className="truncate text-lg font-black text-green-600">{money(paidTotal)}</p>
+                        <button type="button" onClick={() => setPeekList("paid")} className="mt-1 truncate text-xs font-bold text-penguin-pink-dark underline">
                           查看已匯款商品 ›
                         </button>
                       </div>
@@ -955,13 +1022,13 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                       <>
                         <div>
                           <p className="mb-1.5 text-xs font-bold text-penguin-gray">匯到哪一家銀行？</p>
-                          <div className="flex gap-2">
+                          <div className="grid grid-cols-3 gap-2">
                             {banks.map((bank) => (
                               <button
                                 key={bank.key}
                                 type="button"
                                 onClick={() => selectBank(bank)}
-                                className={`flex-1 rounded-xl border-2 py-2 text-sm font-bold ${selectedBankKey === bank.key ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark" : "border-penguin-peach text-penguin-gray"}`}
+                                className={`min-w-0 truncate rounded-xl border-2 py-2 text-sm font-bold ${selectedBankKey === bank.key ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark" : "border-penguin-peach text-penguin-gray"}`}
                               >
                                 {bank.label}
                               </button>
@@ -969,7 +1036,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                           </div>
                           {selectedBankKey ? (
                             <div className="mt-2 flex items-center gap-2 rounded-xl border border-dashed border-penguin-peach px-3 py-2 text-sm font-bold text-penguin-gray">
-                              <span>
+                              <span className="min-w-0 flex-1 break-all">
                                 ({banks.find((b) => b.key === selectedBankKey)?.code})　{banks.find((b) => b.key === selectedBankKey)?.account}
                               </span>
                               <button
@@ -978,7 +1045,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                                   const bank = banks.find((b) => b.key === selectedBankKey);
                                   if (bank) handleCopyAccount(bank);
                                 }}
-                                className="ml-auto rounded-lg border border-penguin-peach px-2 py-1 text-xs font-bold text-penguin-pink-dark"
+                                className="ml-auto shrink-0 rounded-lg border border-penguin-peach px-2 py-1 text-xs font-bold text-penguin-pink-dark"
                               >
                                 複製
                               </button>
@@ -986,22 +1053,22 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                           ) : null}
                         </div>
 
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-xs font-bold text-penguin-gray">你匯的金額</label>
-                          <div className="flex items-center gap-1 rounded-xl border-2 border-penguin-peach px-3 py-1.5">
-                            <span className="text-xs text-gray-400">NT$</span>
+                          <div className="flex min-w-0 items-center gap-1 rounded-xl border-2 border-penguin-peach px-3 py-1.5">
+                            <span className="shrink-0 text-xs text-gray-400">NT$</span>
                             <input
                               type="text"
                               inputMode="numeric"
                               placeholder="輸入你實際匯款的金額"
                               value={payAmount}
                               onChange={(event) => setPayAmount(event.target.value.replace(/\D/g, ""))}
-                              className="flex-1 border-0 text-sm font-bold text-penguin-gray outline-none"
+                              className="min-w-0 w-full flex-1 border-0 text-base font-bold text-penguin-gray outline-none"
                             />
                           </div>
                         </div>
 
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-xs font-bold text-penguin-gray">轉帳帳號末五碼</label>
                           <input
                             type="text"
@@ -1010,7 +1077,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                             placeholder="例如 31201"
                             value={payLast5}
                             onChange={(event) => setPayLast5(event.target.value.replace(/\D/g, "").slice(0, 5))}
-                            className="h-10 w-full rounded-xl border-2 border-penguin-peach px-3 text-sm font-bold text-penguin-gray outline-none"
+                            className="h-10 w-full min-w-0 rounded-xl border-2 border-penguin-peach px-3 text-base font-bold text-penguin-gray outline-none"
                           />
                         </div>
 
@@ -1035,7 +1102,12 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
       </div>
 
       {circleEditorKey && circleEditorRow?.imageFile ? (
-        <CircleEditorModal file={circleEditorRow.imageFile} onClose={() => setCircleEditorKey(null)} onDone={handleCircleDone} />
+        <CircleEditorModal
+          file={circleEditorRow.imageFile}
+          initialStrokes={circleEditorRow.strokes}
+          onClose={() => setCircleEditorKey(null)}
+          onDone={handleCircleDone}
+        />
       ) : null}
 
       {gachaPreviewUrl ? (
@@ -1045,6 +1117,19 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
           </button>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={gachaPreviewUrl} alt="扭到的商品" className="max-h-[80vh] max-w-full rounded-xl object-contain" onClick={(event) => event.stopPropagation()} />
+        </div>
+      ) : null}
+
+      {minePreview ? (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 bg-black/80 p-4" onClick={() => setMinePreview(null)}>
+          <button type="button" aria-label="關閉" onClick={() => setMinePreview(null)} className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-lg font-black text-penguin-gray">
+            ✕
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={minePreview.url} alt="" className="max-h-[70vh] max-w-full rounded-xl object-contain" onClick={(event) => event.stopPropagation()} />
+          <p className="text-sm font-bold text-white" onClick={(event) => event.stopPropagation()}>
+            #{minePreview.orderNumber || "?"}
+          </p>
         </div>
       ) : null}
 

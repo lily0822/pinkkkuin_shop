@@ -1,7 +1,20 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { getBrandSettings, cloudinaryTransform } from "@/lib/brand-settings";
 
 export const dynamic = "force-dynamic";
+
+// interactiveWidget: "resizes-content"——手機鍵盤跳出時，請瀏覽器把
+// layout viewport本身縮小（內容跟著重新排版），不是維持原尺寸只把
+// 鍵盤蓋上去（overlays-content）或只動 visual viewport（resizes-visual，
+// 容易跟橫向捲動疊加造成畫面整個位移）。只套用在 /live 這個 route
+// group，不影響網站主站（src/app/layout.tsx 完全沒有也沒必要加這個）。
+// 支援度：新一點的 Chrome/Android WebView（含 LINE 內建瀏覽器）才認得
+// 這個值，舊版會忽略、退回預設行為，不會壞。
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  interactiveWidget: "resizes-content",
+};
 
 // 客人專用頁面（LIFF 半屏開啟）的獨立版面——完全不渲染網站殼層
 // （src/app/(site)/layout.tsx 的 CartProvider/PreorderListProvider/
