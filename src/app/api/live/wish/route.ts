@@ -152,7 +152,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "請提供正確的資料。" }, { status: 400 });
   }
 
-  const token = typeof body.token === "string" ? body.token : "";
+  const token = typeof body?.token === "string" ? body.token : "";
   const payload = verifyLivestreamMagicLink(token, "wish");
   if (!payload) {
     return NextResponse.json({ ok: false, error: "連結已過期，請回到 LINE 重新輸入「許願」。" }, { status: 401 });
@@ -182,7 +182,7 @@ export async function POST(request: NextRequest) {
 
   const rawItems = Array.isArray(body.items) ? body.items : [];
   if (!rawItems.length) {
-    return NextResponse.json({ ok: false, error: "請至少填寫一個願望。" }, { status: 400 });
+    return NextResponse.json({ ok: false, error: "請至少填寫一個願望或選擇一張圖片。" }, { status: 400 });
   }
   if (rawItems.length > MAX_ITEMS_PER_SUBMIT) {
     return NextResponse.json({ ok: false, error: `一次最多只能許 ${MAX_ITEMS_PER_SUBMIT} 個願望。` }, { status: 400 });
@@ -190,14 +190,16 @@ export async function POST(request: NextRequest) {
 
   const items: { content: string; imageUrl: string | null; imagePublicId: string | null }[] = [];
   for (const raw of rawItems) {
-    const item = raw as { content?: unknown; imageUrl?: unknown; imagePublicId?: unknown };
-    const content = typeof item.content === "string" ? item.content.trim() : "";
-    if (!content) return NextResponse.json({ ok: false, error: "每個願望都要填內容。" }, { status: 400 });
+    const item = raw as { content?: unknown; imageUrl?: unknown; imagePublicId?: unknown } | null;
+    const content = typeof item?.content === "string" ? item.content.trim() : "";
     if (content.length > MAX_CONTENT_LENGTH) {
       return NextResponse.json({ ok: false, error: `每個願望請在 ${MAX_CONTENT_LENGTH} 字以內。` }, { status: 400 });
     }
-    const imageUrl = typeof item.imageUrl === "string" && item.imageUrl.startsWith("https://res.cloudinary.com/") ? item.imageUrl : null;
-    const imagePublicId = imageUrl && typeof item.imagePublicId === "string" ? item.imagePublicId : null;
+    const imageUrl = typeof item?.imageUrl === "string" && item.imageUrl.startsWith("https://res.cloudinary.com/") ? item.imageUrl : null;
+    if (!content && !imageUrl) {
+      return NextResponse.json({ ok: false, error: "每個願望至少需要文字或圖片。" }, { status: 400 });
+    }
+    const imagePublicId = imageUrl && typeof item?.imagePublicId === "string" ? item.imagePublicId : null;
     items.push({ content, imageUrl, imagePublicId });
   }
 

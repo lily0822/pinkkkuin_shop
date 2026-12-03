@@ -102,7 +102,12 @@
 - **客人端查詢**：`src/app/api/member/livestream-orders/route.ts`（會員中心）比照 `/live/orders`（LINE magic link 查詢頁）加上同一套場次篩選，避免客人在會員中心看到舊場次的歷史訂單。**只加場次篩選，會員中心依然不顯示匯款原始資料**（使用者明確決定不擴大範圍）。
 - **後台 submodule 維持「只留本機、不 push」的既有慣例**——2026-12-01 中途一度發現並 push 了一個 `origin/official-next` 分支要補救另一個未推送的歷史缺口，使用者已經用 `git push origin --delete official-next` 刪掉，之後不要重複做這件事。
 
-**LINE 許願功能（2026-12-02 新增，經過四輪規格修正，只在 Staging；之前的歷史 commit `4dc586a`／`ae44ed1`／`c70db68`／`c11ff58`／`386b055`／`183def9`／`03b5d52`／`42a7123`／`079eec6`／`e54ad14` 都已經被本輪取代或補齊，不要再照這些舊 commit 的內容理解現況，以下才是目前這份規格的完整現況）**：
+**LINE 許願功能（2026-12-02 新增，已部署到 Staging 和正式站）**
+
+**多圖與純圖片許願（2026-12-02 已部署到 Staging 和正式站，待 LINE App 驗收）**
+
+1. 許願表單支援一次選取多張圖片。選圖後自動展開成一圖一列，送出後每張圖各自建立一筆願望。維持每次最多五筆。
+2. 附有圖片時，願望文字可以留空。純文字願望也能送出。前端略過全空白草稿列，API 拒絕文字和圖片都沒有的項目。純圖片願望以空字串儲存文字，無須新增資料庫 migration。
 
 - **觸發**：LINE 打關鍵字（第8組 `wish`，預設「許願」「我要許願」，跟既有7組同一套後台可編輯機制）→ 回卡片，按鈕用跟 `/live/bind` 同一套簽章連結機制（`createLivestreamMagicLink(userId, "wish")` + `buildLiveLiffUrl("wish", token)`），**不是 LIFF SDK 的身分驗證**（LIFF 只負責「用 LIFF 網址開半屏視窗」，身分一律是簽章連結，查過 `use-liff.ts` 確認）。webhook 比對刻意排在 `resolveOrderingGate` 之前，命中時一併清掉 `order_mode`/`remit_step`，是客人逃出下單/匯款流程中途的逃生點。
 - **⚠️ wish 這組關鍵字預設是「停用」**（`DEFAULT_LIVESTREAM_KEYWORD_ENABLED.wish = false`），跟其他七組預設啟用不同——這是使用者明確要求的行為，管理員要自己到後台「關鍵字設定」視窗手動開啟才會生效。`sanitizeEnabled()`（`src/lib/line/livestream-keywords.ts`）缺漏/型別不對時的 fallback 這輪改成讀 `DEFAULT_LIVESTREAM_KEYWORD_ENABLED[group]` 自己的預設值（原本是寫死 `true`），所以 wish 缺漏時正確 fallback 回 `false`，其他七組仍然 fallback `true`，行為不變。後台關鍵字設定視窗的「啟用中／已停用」顯示本來就是資料驅動（`applyCommunityLivestreamKeywordEnabledState`），沒有另外為 wish 寫一套特殊顯示邏輯，這次改完預設值後自動正確顯示「已停用」。**伺服器端防護**：`/api/live/wish` POST（送出願望）在驗證完簽章連結 token 之後，會重新讀一次 `getLivestreamKeywordSettings().enabled.wish`，停用狀態下一律回 403「許願功能目前未開放。」，不是只靠「LINE 卡片沒有入口」這種擋法——網址/token 直接打開頁面照樣擋得住送出。GET 池子/我也要/刪除沒有加這層檢查（這輪範圍只要求擋「送出願望」本身）。

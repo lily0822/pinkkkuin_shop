@@ -19,8 +19,9 @@ type ComposerRow = {
   key: string;
   content: string;
   imageFile: File | null;
-  previewUrl: string;
 };
+
+type UploadedImage = { imageUrl: string; imagePublicId: string };
 
 const MAX_CONTENT_LENGTH = 20;
 const MAX_ROWS = 5;
@@ -45,7 +46,33 @@ function newRowKey(): string {
 }
 
 function emptyRow(): ComposerRow {
-  return { key: newRowKey(), content: "", imageFile: null, previewUrl: "" };
+  return { key: newRowKey(), content: "", imageFile: null };
+}
+
+function ComposerImagePreview({ file }: { file: File }) {
+  const attachPreview = useCallback((image: HTMLImageElement | null) => {
+    if (!image) return;
+    const previewUrl = URL.createObjectURL(file);
+    image.src = previewUrl;
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [file]);
+
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img ref={attachPreview} alt="" className="h-full w-full object-cover" />;
+}
+
+async function uploadWishImage(token: string, file: File): Promise<UploadedImage> {
+  const form = new FormData();
+  form.append("token", token);
+  form.append("file", file);
+  const response = await fetch("/api/live/wish/upload", { method: "POST", body: form });
+  const result = (await response.json().catch(() => null)) as
+    | { ok?: boolean; error?: string; imageUrl?: string; imagePublicId?: string }
+    | null;
+  if (!response.ok || !result?.ok || !result.imageUrl || !result.imagePublicId) {
+    throw new Error(result?.error || "圖片上傳失敗，請稍後再試。");
+  }
+  return { imageUrl: result.imageUrl, imagePublicId: result.imagePublicId };
 }
 
 function PersonIcon({ className }: { className?: string }) {
@@ -63,6 +90,7 @@ function WishTile({ wish, onOpen }: { wish: Wish; onOpen: (wish: Wish) => void }
     <button
       type="button"
       onClick={() => onOpen(wish)}
+      aria-label={wish.content ? undefined : "查看願望圖片"}
       className={`relative aspect-square w-full overflow-hidden rounded-xl border border-penguin-peach text-left ${mineRing}`}
     >
       {wish.imageUrl ? (
@@ -93,6 +121,7 @@ export function LiveWishView({ token, autoOpenComposer }: { token: string; autoO
   const [formError, setFormError] = useState("");
   const pendingRowKeyRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadedImagesRef = useRef(new WeakMap<File, UploadedImage>());
   const didAutoOpenRef = useRef(false);
 
   const [wishes, setWishes] = useState<Wish[]>([]);
@@ -191,7 +220,7 @@ export function LiveWishView({ token, autoOpenComposer }: { token: string; autoO
   }
 
   function handleEraseRow(key: string) {
-    updateRow(key, { content: "", imageFile: null, previewUrl: "" });
+    updateRow(key, { content: "", imageFile: null });
   }
 
   function handleRemoveRow(key: string) {
@@ -204,26 +233,41 @@ export function LiveWishView({ token, autoOpenComposer }: { token: string; autoO
   }
 
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files || []);
     const key = pendingRowKeyRef.current;
     event.target.value = "";
     pendingRowKeyRef.current = null;
-    if (!file || !key) return;
-    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+    if (!files.length || !key || submitting) return;
+    if (files.some((file) => !ALLOWED_IMAGE_TYPES.includes(file.type))) {
       setFormError("圖片格式只接受 JPG、PNG、WebP。");
       return;
     }
-    if (file.size > MAX_IMAGE_BYTES) {
+    if (files.some((file) => file.size > MAX_IMAGE_BYTES)) {
       setFormError("圖片大小不能超過 5MB。");
       return;
     }
+    const availableRows = files.length === 1
+      ? rows
+      : rows.filter((row) => row.key === key || row.content.trim() || row.imageFile);
+    const index = availableRows.findIndex((row) => row.key === key);
+    if (index < 0) return;
+    if (availableRows.length + files.length - 1 > MAX_ROWS) {
+      setFormError(`一次最多只能許 ${MAX_ROWS} 個願望，請減少選取的圖片。`);
+      return;
+    }
+
+    const [firstImage, ...additionalImages] = files;
+    setRows([
+      ...availableRows.slice(0, index),
+      { ...availableRows[index], imageFile: firstImage },
+      ...additionalImages.map((imageFile) => ({ ...emptyRow(), imageFile })),
+      ...availableRows.slice(index + 1),
+    ]);
     setFormError("");
-    updateRow(key, { imageFile: file, previewUrl: URL.createObjectURL(file) });
   }
 
-  function handleRemoveRowImage(key: string, event: React.MouseEvent) {
-    event.stopPropagation();
-    updateRow(key, { imageFile: null, previewUrl: "" });
+  function handleRemoveRowImage(key: string) {
+    updateRow(key, { imageFile: null });
   }
 
   function closeComposer() {
@@ -233,34 +277,32 @@ export function LiveWishView({ token, autoOpenComposer }: { token: string; autoO
   }
 
   async function handleSubmit() {
+    if (submitting) return;
     setFormError("");
-    const trimmedRows = rows.map((row) => ({ ...row, content: row.content.trim() }));
-    if (trimmedRows.some((row) => !row.content)) {
-      setFormError("每個願望都要填內容。");
+    const filledRows = rows
+      .map((row) => ({ ...row, content: row.content.trim() }))
+      .filter((row) => row.content || row.imageFile);
+    if (!filledRows.length) {
+      setFormError("請至少填寫一個願望或選擇一張圖片。");
       return;
     }
 
     setSubmitting(true);
     try {
-      const items = await Promise.all(
-        trimmedRows.map(async (row) => {
-          let imageUrl: string | null = null;
-          let imagePublicId: string | null = null;
-          if (row.imageFile) {
-            const uploadForm = new FormData();
-            uploadForm.append("token", token);
-            uploadForm.append("file", row.imageFile);
-            const uploadResponse = await fetch("/api/live/wish/upload", { method: "POST", body: uploadForm });
-            const uploadResult = (await uploadResponse.json().catch(() => null)) as
-              | { ok?: boolean; error?: string; imageUrl?: string; imagePublicId?: string }
-              | null;
-            if (!uploadResponse.ok || !uploadResult?.ok) throw new Error(uploadResult?.error || "圖片上傳失敗，請稍後再試。");
-            imageUrl = uploadResult.imageUrl || null;
-            imagePublicId = uploadResult.imagePublicId || null;
-          }
-          return { content: row.content, imageUrl, imagePublicId };
+      const uploads = await Promise.allSettled(
+        filledRows.map(async ({ content, imageFile }) => {
+          if (!imageFile) return { content, imageUrl: null, imagePublicId: null };
+          const cachedImage = uploadedImagesRef.current.get(imageFile);
+          if (cachedImage) return { content, ...cachedImage };
+          const image = await uploadWishImage(token, imageFile);
+          uploadedImagesRef.current.set(imageFile, image);
+          return { content, ...image };
         }),
       );
+      const items = uploads.map((upload) => {
+        if (upload.status === "rejected") throw upload.reason;
+        return upload.value;
+      });
 
       const response = await fetch("/api/live/wish", {
         method: "POST",
@@ -363,6 +405,8 @@ export function LiveWishView({ token, autoOpenComposer }: { token: string; autoO
               ref={fileInputRef}
               type="file"
               accept="image/jpeg,image/png,image/webp"
+              multiple
+              disabled={submitting}
               className="hidden"
               onChange={handleFileChange}
             />
@@ -397,41 +441,42 @@ export function LiveWishView({ token, autoOpenComposer }: { token: string; autoO
                 ＋ 我要許願
               </button>
             ) : (
-              <section className="rounded-2xl border-2 border-penguin-peach bg-white p-3">
+              <fieldset disabled={submitting} aria-label="填寫願望" className="min-w-0 rounded-2xl border-2 border-penguin-peach bg-white p-3">
                 <div className="grid grid-cols-[56px_1fr_26px] gap-2 px-0.5 text-xs font-bold text-penguin-gray">
                   <span className="text-center">商品圖片</span>
-                  <span>商品描述</span>
+                  <span>商品描述（有圖可留空）</span>
                   <span />
                 </div>
 
                 <div className="mt-2 space-y-3">
                   {rows.map((row) => (
                     <div key={row.key} className="grid grid-cols-[56px_1fr_26px] items-stretch gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handlePickImageClick(row.key)}
-                        aria-label="加一張圖片"
-                        className="relative h-14 w-14 overflow-hidden rounded-xl border-2 border-dashed border-penguin-pink-dark bg-penguin-pink-light"
-                      >
-                        {row.previewUrl ? (
-                          <>
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={row.previewUrl} alt="" className="h-full w-full object-cover" />
-                            <span
-                              role="button"
-                              aria-label="移除這張圖片"
-                              onClick={(event) => handleRemoveRowImage(row.key, event)}
-                              className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-[10px] font-black text-white"
-                            >
-                              ✕
+                      <div className="relative h-14 w-14">
+                        <button
+                          type="button"
+                          onClick={() => handlePickImageClick(row.key)}
+                          aria-label="選擇圖片，可一次選多張"
+                          className="h-full w-full overflow-hidden rounded-xl border-2 border-dashed border-penguin-pink-dark bg-penguin-pink-light"
+                        >
+                          {row.imageFile ? (
+                            <ComposerImagePreview file={row.imageFile} />
+                          ) : (
+                            <span className="flex h-full w-full items-center justify-center text-2xl font-normal leading-none text-penguin-pink-dark">
+                              +
                             </span>
-                          </>
-                        ) : (
-                          <span className="flex h-full w-full items-center justify-center text-2xl font-normal leading-none text-penguin-pink-dark">
-                            +
-                          </span>
-                        )}
-                      </button>
+                          )}
+                        </button>
+                        {row.imageFile ? (
+                          <button
+                            type="button"
+                            aria-label="移除這張圖片"
+                            onClick={() => handleRemoveRowImage(row.key)}
+                            className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-[10px] font-black text-white"
+                          >
+                            ✕
+                          </button>
+                        ) : null}
+                      </div>
 
                       <textarea
                         value={row.content}
@@ -501,7 +546,7 @@ export function LiveWishView({ token, autoOpenComposer }: { token: string; autoO
                     </button>
                   </div>
                 </div>
-              </section>
+              </fieldset>
             )}
 
             <section>
@@ -610,7 +655,9 @@ export function LiveWishView({ token, autoOpenComposer }: { token: string; autoO
                 <p className="text-center text-sm font-bold text-penguin-gray">{lightboxWish.content}</p>
               </div>
             )}
-            <p className="mt-3 text-sm font-bold leading-6 text-penguin-gray">{lightboxWish.content}</p>
+            {lightboxWish.content ? (
+              <p className="mt-3 text-sm font-bold leading-6 text-penguin-gray">{lightboxWish.content}</p>
+            ) : null}
             <p className="mt-2 text-xs font-bold text-gray-500">許願者：{lightboxWish.wisherName}</p>
             <div className="mt-3 flex items-center justify-between">
               <button
