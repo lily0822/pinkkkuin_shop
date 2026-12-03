@@ -5,6 +5,7 @@ import { getCurrentOrMostRecentSession } from "@/lib/line/livestream-sessions";
 import { effectiveLivestreamUnitPrice, computeLivestreamSettlement } from "@/lib/line/livestream-pricing";
 import { LIVESTREAM_BANK_ACCOUNT_KEYS, LIVESTREAM_BANK_ACCOUNT_LABELS, type LivestreamBankAccountKey } from "@/lib/line/livestream-bank-info";
 import { getLineUserProfile } from "@/lib/line/client";
+import { notifyAdminCommunityRemittanceSubmitted } from "@/lib/line/livestream-admin-push";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -117,6 +118,8 @@ export async function POST(request: NextRequest) {
       }
       return NextResponse.json({ ok: false, error: "匯款申報失敗，請稍後再試一次。" }, { status: 500 });
     }
+
+    await notifyAdminCommunityRemittanceSubmitted(supabase, payload.lineUserId, session?.name || "連線");
 
     return NextResponse.json({ ok: true });
   } catch {

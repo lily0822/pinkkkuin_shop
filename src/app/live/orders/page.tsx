@@ -7,7 +7,9 @@ import {
   effectiveLivestreamUnitPrice,
   computeLivestreamPurchaseChip,
   computeLivestreamSettlement,
+  applyRemittanceReviewStatus,
 } from "@/lib/line/livestream-pricing";
+import { getUnreviewedRemittanceOrderIds } from "@/lib/line/livestream-remittance-review";
 import { getLivestreamKeywordSettings } from "@/lib/line/livestream-keywords";
 import { getLiveCustomerIdentity } from "@/lib/line/live-customer-identity";
 import { shouldShowGachaResultButton } from "@/lib/line/livestream-photos";
@@ -70,6 +72,8 @@ export default async function LiveOrdersPage({
   const { data } = await query;
   const rows = (data as OrderRow[] | null) || [];
 
+  const unreviewedOrderIds = await getUnreviewedRemittanceOrderIds(supabase, payload.lineUserId);
+
   // 階段二（結算模型）：每個項目同時算出採買狀態標籤、付款狀態標籤、
   // 分組（還沒匯款／已匯款）——跟聊天室查詢訂單（livestream-orders.ts
   // 的 handleOrderManageTrigger）同一套共用函式，兩邊的分組/標籤/金額
@@ -80,14 +84,17 @@ export default async function LiveOrdersPage({
   const items: LiveOrderItem[] = await Promise.all(
     rows.map(async (row) => {
       const effectiveUnitPrice = effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price);
-      const settlement = computeLivestreamSettlement({
-        effectiveUnitPrice,
-        quantity: row.quantity,
-        purchasedQuantity: row.purchased_quantity,
-        paidAmount: row.paid_amount,
-        refundedAt: row.refunded_at,
-        refundedAmount: row.refunded_amount,
-      });
+      const settlement = applyRemittanceReviewStatus(
+        computeLivestreamSettlement({
+          effectiveUnitPrice,
+          quantity: row.quantity,
+          purchasedQuantity: row.purchased_quantity,
+          paidAmount: row.paid_amount,
+          refundedAt: row.refunded_at,
+          refundedAmount: row.refunded_amount,
+        }),
+        unreviewedOrderIds.has(row.id),
+      );
       const lockReason: "remitted" | "purchased" | null =
         row.purchased_quantity !== null ? "purchased" : row.paid_amount > 0 ? "remitted" : null;
       return {

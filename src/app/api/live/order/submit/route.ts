@@ -5,6 +5,7 @@ import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { getCurrentSession } from "@/lib/line/livestream-sessions";
 import { getLineUserBindingLabel } from "@/lib/line/live-bindings";
 import { getLineUserProfile } from "@/lib/line/client";
+import { notifyAdminCommunityOrderSubmitted } from "@/lib/line/livestream-admin-push";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -152,6 +153,12 @@ export async function POST(request: NextRequest) {
         photoUrl: row.photo_storage_path ? await createSignedUrl(PHOTO_BUCKET, row.photo_storage_path, SIGNED_URL_TTL_SECONDS) : null,
       })),
     );
+
+    // 推播失敗絕對不能影響客人送出——這支函式自己吞所有錯誤，這裡故意
+    // 不用 await 擋在 response 前面也可以，但跟專案既有 Email/LINE 通知
+    // 同一個「序列化在同一次請求內完成」慣例一致，用 await；不管成功
+    // 失敗都不影響上面已經算好的 submittedItems。
+    await notifyAdminCommunityOrderSubmitted(supabase, payload.lineUserId, session.name);
 
     return NextResponse.json({ ok: true, items: submittedItems, sessionName: session.name });
   } catch {

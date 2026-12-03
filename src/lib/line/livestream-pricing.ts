@@ -91,7 +91,7 @@ export function effectiveLivestreamRefundDue(shouldPay: number | null, paidAmoun
 // 「不需匯款」、「價格未定且還沒付款」都在 unpaid 組（見下面各自的
 // group 賦值），其餘（含「預計退款」「已退款」「已匯款」）都在 paid 組，
 // 這點跟修正前沒有變化，只是計算順序改了。
-export type LivestreamPaymentChipTone = "pending" | "paid" | "attention";
+export type LivestreamPaymentChipTone = "pending" | "paid" | "attention" | "confirming";
 export type LivestreamPaymentChip = { label: string; tone: LivestreamPaymentChipTone };
 export type LivestreamSettlement = {
   shouldPay: number | null;
@@ -156,4 +156,20 @@ export function computeLivestreamSettlement(params: {
   }
 
   return { shouldPay, owed, refundDue, group: "paid", paymentChip: { label: "已匯款", tone: "paid" } };
+}
+
+// 2026-12-03 新增：「已匯款」這個標籤目前完全只看金額（owed===0 就算
+// 已匯款），跟後台有沒有真的核對過這筆匯款完全無關——community_
+// livestream_remittances.reviewed_at（202610040001 migration，null=
+// 尚未核對、有值=管理員已核對過）純粹是那張表自己的處理進度，之前
+// 沒有反映到客人端看到的付款狀態上。這支函式是額外的「後處理」：
+// settlement 本身（owed/refundDue/group 的計算）完全不改，只在
+// paymentChip 已經判定是「已匯款」、但這個訂單還被某一筆「尚未核對」
+// 的匯款涵蓋時，把標籤換成「已申報（核對中）」。呼叫端自己決定
+// hasUnreviewedRemittance 怎麼算（通常是：這個訂單 id 有沒有出現在
+// 任何一筆 reviewed_at 為 null 的匯款紀錄的 order_ids 裡），這裡只負責
+// 换標籤，不管資料怎麼查出來的。
+export function applyRemittanceReviewStatus(settlement: LivestreamSettlement, hasUnreviewedRemittance: boolean): LivestreamSettlement {
+  if (settlement.paymentChip.label !== "已匯款" || !hasUnreviewedRemittance) return settlement;
+  return { ...settlement, paymentChip: { label: "已申報（核對中）", tone: "confirming" } };
 }

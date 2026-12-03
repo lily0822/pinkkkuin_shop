@@ -7,7 +7,9 @@ import {
   effectiveLivestreamUnitPrice,
   computeLivestreamPurchaseChip,
   computeLivestreamSettlement,
+  applyRemittanceReviewStatus,
 } from "@/lib/line/livestream-pricing";
+import { getUnreviewedRemittanceOrderIds } from "@/lib/line/livestream-remittance-review";
 import { shouldShowGachaResultButton } from "@/lib/line/livestream-photos";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 
@@ -81,17 +83,22 @@ export async function GET(request: NextRequest) {
     if (error) throw error;
     const rows = (data as OrderRow[] | null) || [];
 
+    const unreviewedOrderIds = await getUnreviewedRemittanceOrderIds(supabase, payload.lineUserId);
+
     const items = await Promise.all(
       rows.map(async (row) => {
         const effectiveUnitPrice = effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price);
-        const settlement = computeLivestreamSettlement({
-          effectiveUnitPrice,
-          quantity: row.quantity,
-          purchasedQuantity: row.purchased_quantity,
-          paidAmount: row.paid_amount,
-          refundedAt: row.refunded_at,
-          refundedAmount: row.refunded_amount,
-        });
+        const settlement = applyRemittanceReviewStatus(
+          computeLivestreamSettlement({
+            effectiveUnitPrice,
+            quantity: row.quantity,
+            purchasedQuantity: row.purchased_quantity,
+            paidAmount: row.paid_amount,
+            refundedAt: row.refunded_at,
+            refundedAmount: row.refunded_amount,
+          }),
+          unreviewedOrderIds.has(row.id),
+        );
         // 還沒採買、還沒進入匯款流程才能取消——跟 /api/live/orders/update
         // 既有的鎖定條件完全一致，不要發明新規則。
         const cancellable = row.purchased_quantity === null && row.paid_amount === 0;

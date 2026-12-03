@@ -159,6 +159,19 @@
   - `src/app/live/order/page.tsx` + `src/components/live-order-view.tsx`（三分頁視窗本體，含圈選 canvas 子元件 `CircleEditorModal`）。
 - **商品編號「#N」顯示**：`product_name` 實際存的是「{LINE顯示名稱}-商品{N}」（RPC 內部邏輯，沒有獨立的數字欄位），新視窗用正規表達式取尾端數字顯示成 `#N`，不顯示完整字串——這是新增的小工具函式，沒有改資料庫。
 - **採買狀態三態對應**：`computeLivestreamPurchaseChip()` 實際回傳的 tone 有四種（`pending`/`done`/`out`/`partial`），規格只要求「採買中／買到了／缺貨」三個篩選選項——新視窗把 `partial`（買到一部分）併進「買到了」篩選，`pending`→採買中、`out`→缺貨，這是我自己的判斷，規格沒有明確提到部分採買這個情境怎麼歸類。
+### 補做第一輪沒做的 3 項（2026-12-03 第二次，只做這 3 項＋還原確認，沒有動關鍵字整合）
+
+1. **「沒買到」畫面文字改「缺貨」**：`lily-backend.html` 全部 24 處字面文字（原本估 22 處，實際用 `grep -o` 算出 24 處，全部改掉，不是只改前 22 個）＋ `src/app/api/backend/community/livestream-remittances/route.ts` 的 2 處註解一起改。**資料庫欄位值（`purchase_status` enum 本身的 `not_bought`）跟程式內部判斷完全沒動**，純粹是 `sed 's/沒買到/缺貨/g'` 整檔替換顯示字串／註解，`value: 'not_bought'` 這個下拉選單的實際送出值確認過沒被動到。客人端新下單視窗本來就已經是「缺貨」（`livestream-pricing.ts` 的 `computeLivestreamPurchaseChip()` 本來就回「缺貨」，不是這輪改的），現在兩邊文字一致了。
+
+2. **「已匯款」狀態拆出「已申報（核對中）」**：
+   - **⚠️ 確認結果（使用者要求查清楚並寫進這份文件）**：這次之前，客人端看到的「已匯款」標籤**完全只看金額**（`computeLivestreamSettlement()` 算出 `owed===0` 就直接顯示「已匯款」），跟後台有沒有真的核對過這筆匯款**完全無關**。`community_livestream_remittances.reviewed_at`（`202610040001` migration：null=尚未核對、有值=管理員已核對過）原本只是那張表自己內部的處理進度旗標，從來沒有反映到客人看到的付款狀態上——也就是説，**在這次修正之前，「已匯款」實際上等於「客人已經送出申報」，不是「後台已核對過」**，跟使用者的猜測一致。
+   - **修法**：`livestream-pricing.ts` 新增 `applyRemittanceReviewStatus(settlement, hasUnreviewedRemittance)`——`computeLivestreamSettlement()` 本身（owed/refundDue/group 的計算）完全沒改，只在它判定「已匯款」、但這筆訂單還被某筆 `reviewed_at is null` 的匯款涵蓋時，把 `paymentChip` 換成「已申報（核對中）」（新 tone `confirming`，淺橘色，跟 `attention` 共用同一組色票，使用者指定要淺橘色）。新增 `src/lib/line/livestream-remittance-review.ts` 的 `getUnreviewedRemittanceOrderIds()`：查這個客人「至少被一筆尚未核對的匯款涵蓋」的訂單 id 集合（用 `order_ids` 陣列是否包含這筆訂單 id 判斷，不是看「最新一筆」，這樣補差額情境——舊匯款核對過、新匯款還沒核對——才會正確顯示「核對中」而不是「已匯款」）。**沒有新增任何資料庫欄位**，純粹用既有 `reviewed_at` 查詢。
+   - **套用範圍**：`/api/live/order/items`（我的訂單分頁）、`/api/live/order/remittance`（匯款分頁＋查看已匯款商品視窗）、**以及舊的 `/live/orders/page.tsx`**（這支雖然這輪稍後會失去 LINE 入口，但程式碼沒刪、算法跟新視窗共用同一套，順便一起修掉，避免留著一個已知不一致的重複實作）。LINE 聊天室文字回覆（`handleOrderManageTrigger`/`handleRemitStartLive`）**這輪沒有套用**，這兩支函式維持原樣（舊卡片按鈕 `remit_start`/`remit_quickstart` 還能用，但文字回覆暫時還是舊的「已匯款」邏輯，之後如果還有人透過舊按鈕走到這裡，看到的狀態文字可能跟新視窗不一致——目前新/舊關鍵字整合後這兩支已經不是正常客人會走到的路徑，影響範圍很小，但明確記錄這個已知落差）。
+   - 已匯款金額統計（匯款分頁兩個金額格子）維持用 `owed===0`/`group==='paid'` 判斷，**不受這次修正影響**——使用者要求「已匯款」金額要包含「已申報（核對中）」，這本來就是這樣算的，只有畫面上的文字標籤變了，金額加總的範圍沒有變。
+   - 已鎖定／不能取消的規則維持不變（看 `purchased_quantity`/`paid_amount`，跟 `reviewed_at` 無關），已申報跟已匯款都已經是 `paid_amount>0`，一樣鎖定。
+
+3. **客人下單／匯款推播通知管理者**：沿用既有後台 PWA 推播（`sendAdminPush()`，見 `docs/module-admin-push-pwa.md`），**沒有另做一套**。新增 `src/lib/line/livestream-admin-push.ts`：`notifyAdminCommunityOrderSubmitted()`/`notifyAdminCommunityRemittanceSubmitted()`，分別在 `/api/live/order/submit`／`/api/live/order/remittance/submit` 成功之後呼叫，**整支包在 try/catch 裡、推播失敗只 `console.error`，不會讓客人送出失敗**（跟 `sendAdminPush()` 本身「永遠不 throw」的既有慣例一致，這裡再包一層純防呆）。推播文字用社群綁定暱稱（`getLineUserBindingLabel`），匯款通知**不顯示末五碼**。深連結：下單通知開 `/backend?communityTab=orders`（社群連線訂單分頁）、匯款通知開 `/backend?communityTab=remittances`（匯款紀錄分頁），`lily-backend.html` 新增 `openCommunityTabDeepLinkIfRequested()`，比照既有 `openOrderDeepLinkIfRequested()` 的做法，只是這裡只需要切分頁，不用額外搜尋/展開特定一筆。**「1分鐘內合併成一則」的做法**：不是伺服器端排隊延後發送（這專案的推播本來就是跟下單/匯款流程同步處理，沒有背景任務機制），而是每次都送，但 (a) 推播內容用「最近 60 秒內這個客人全部訂單/匯款」的**合計**文字，不是只算這一次的量，(b) `tag` 用同一個客人固定字串（不含時間戳）——瀏覽器對同一個 tag 的通知本來就是新的蓋掉舊的，所以連續送出時手機上只會看到最新一則、內容已經是合計後的數字，不會真的洗出一排通知。後台「手機通知」卡片（既有推播設定卡片，不是另開新設定區）新增兩個開關「客人送出訂單時通知」「客人申報匯款時通知」，預設都開啟，設定存在 `schedule_settings`（`community-livestream-push-settings`），新 API `src/app/api/backend/community/livestream-push-settings/route.ts`。
+
 - **這輪完全沒有做**：
   1. 【五、關鍵字整合】——「查詢訂單」「取消訂單」「我要匯款」改成開新視窗（導向對應分頁）、「我要下單」改成開新視窗而不是進入舊的 `order_mode`、「傳好了」「取消匯款」停用。這些都要動 `livestream-orders.ts` 的 webhook 分派邏輯，風險比單純新增檔案高，刻意留到下一輪，**新視窗目前完全沒有任何 LINE 入口**。
   2. 後台「社群連線訂單」管理頁的任何調整（這輪沒有改後台 HTML，`.backend-product-publish` 子模組這輪沒有任何變動）。

@@ -6,7 +6,7 @@ import { LiveIdentityRow } from "@/components/live-identity-row";
 import type { LiveCustomerIdentity } from "@/lib/line/live-customer-identity";
 
 export type LiveOrderPurchaseChipTone = "pending" | "done" | "out" | "partial";
-export type LiveOrderPaymentChipTone = "pending" | "paid" | "attention";
+export type LiveOrderPaymentChipTone = "pending" | "paid" | "attention" | "confirming";
 export type LiveOrderStatusChip = { label: string; tone: LiveOrderPurchaseChipTone | LiveOrderPaymentChipTone };
 
 export type LiveOrderItem = {
@@ -58,6 +58,10 @@ const CHIP_TONE_STYLE: Record<
   partial: { background: "#fff9df", borderColor: "#f0dc8f", color: "#8a6d1f" },
   paid: { background: "#ffebf1", borderColor: "#ff8fb3", color: "#a84b6c" },
   attention: { background: "#fff4e6", borderColor: "#f3c08a", color: "#9a5b1f" },
+  // 「已申報（核對中）」——客人已經送出匯款，後台還沒按核對；跟
+  // attention（需要客人再做什麼）語意不同，但使用者指定一樣用淺橘色，
+  // 直接沿用同一組色票，不另外發明新顏色。
+  confirming: { background: "#fff4e6", borderColor: "#f3c08a", color: "#9a5b1f" },
 };
 
 function StatusChipBadge({ chip }: { chip: LiveOrderStatusChip }) {

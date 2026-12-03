@@ -24,7 +24,7 @@ type MineItem = {
   quantity: number;
   unitPrice: number | null;
   purchaseChip: { label: string; tone: "pending" | "done" | "out" | "partial" };
-  paymentChip: { label: string; tone: "pending" | "paid" | "attention" };
+  paymentChip: { label: string; tone: "pending" | "paid" | "attention" | "confirming" };
   cancellable: boolean;
   createdAt: string;
 };
@@ -75,6 +75,31 @@ function formatOrderTime(iso: string): string {
   const d = new Date(iso);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// 跟 live-orders-view.tsx（舊查詢頁）同一組色票，不另外發明新顏色——
+// 兩邊顯示的是同一套 purchaseChip/paymentChip tone，應該長一樣。
+// confirming（已申報核對中）使用者指定跟 attention 一樣的淺橘色。
+const CHIP_TONE_STYLE: Record<string, { background: string; borderColor: string; color: string }> = {
+  pending: { background: "#eef0f4", borderColor: "#d7dbe3", color: "#6b7280" },
+  done: { background: "#e9f8ef", borderColor: "#8fd3ae", color: "#2f6b48" },
+  out: { background: "#ffe9e9", borderColor: "#f0a5a5", color: "#b3443f" },
+  partial: { background: "#fff9df", borderColor: "#f0dc8f", color: "#8a6d1f" },
+  paid: { background: "#ffebf1", borderColor: "#ff8fb3", color: "#a84b6c" },
+  attention: { background: "#fff4e6", borderColor: "#f3c08a", color: "#9a5b1f" },
+  confirming: { background: "#fff4e6", borderColor: "#f3c08a", color: "#9a5b1f" },
+};
+
+function ChipBadge({ chip }: { chip: { label: string; tone: string } }) {
+  const style = CHIP_TONE_STYLE[chip.tone] || CHIP_TONE_STYLE.pending;
+  return (
+    <span
+      className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+      style={{ background: style.background, border: `1px solid ${style.borderColor}`, color: style.color }}
+    >
+      {chip.label}
+    </span>
+  );
 }
 
 function PersonIcon({ className }: { className?: string }) {
@@ -845,8 +870,8 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                             <div className="min-w-0 flex-1 space-y-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-xs font-black text-penguin-gray">#{item.orderNumber || "?"}</span>
-                                <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-500">{item.purchaseChip.label}</span>
-                                <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-500">{item.paymentChip.label}</span>
+                                <ChipBadge chip={item.purchaseChip} />
+                                <ChipBadge chip={item.paymentChip} />
                                 <span className="ml-auto shrink-0 text-[10px] font-bold text-gray-400">{formatOrderTime(item.createdAt)}</span>
                               </div>
                               <div className="flex items-center gap-2 text-xs font-bold text-penguin-gray">
@@ -1037,7 +1062,11 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                     <div className="h-9 w-9 shrink-0 rounded-lg bg-penguin-pink-light" />
                   )}
                   <div className="min-w-0 flex-1 text-xs font-bold text-penguin-gray">
-                    <div>#{item.orderNumber || "?"}</div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span>#{item.orderNumber || "?"}</span>
+                      <ChipBadge chip={item.purchaseChip} />
+                      {peekList === "paid" ? <ChipBadge chip={item.paymentChip} /> : null}
+                    </div>
                     <div className="text-[11px] text-gray-400">
                       {item.isShortage ? "缺貨，不用匯　" : ""}
                       {item.quantity} × NT$ {(item.unitPrice || 0).toLocaleString("zh-TW")}

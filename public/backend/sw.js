@@ -43,7 +43,7 @@ self.addEventListener("push", (event) => {
         tag: payload.tag || "admin-generic",
         vibrate,
         data: { url: payload.url || "/backend" },
-        actions: [{ action: "view", title: "查看訂單" }],
+        actions: [{ action: "view", title: "查看" }],
       })
       .catch((error) => {
         console.error("showNotification 失敗，退回最簡參數重試", error);

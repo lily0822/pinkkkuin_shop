@@ -7,7 +7,9 @@ import {
   effectiveLivestreamUnitPrice,
   computeLivestreamPurchaseChip,
   computeLivestreamSettlement,
+  applyRemittanceReviewStatus,
 } from "@/lib/line/livestream-pricing";
+import { getUnreviewedRemittanceOrderIds } from "@/lib/line/livestream-remittance-review";
 import {
   LIVESTREAM_BANK_ACCOUNT_CODES,
   LIVESTREAM_BANK_ACCOUNT_KEYS,
@@ -75,17 +77,22 @@ export async function GET(request: NextRequest) {
     if (error) throw error;
     const rows = (data as OrderRow[] | null) || [];
 
+    const unreviewedOrderIds = await getUnreviewedRemittanceOrderIds(supabase, payload.lineUserId);
+
     const items = await Promise.all(
       rows.map(async (row) => {
         const effectiveUnitPrice = effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price);
-        const settlement = computeLivestreamSettlement({
-          effectiveUnitPrice,
-          quantity: row.quantity,
-          purchasedQuantity: row.purchased_quantity,
-          paidAmount: row.paid_amount,
-          refundedAt: row.refunded_at,
-          refundedAmount: row.refunded_amount,
-        });
+        const settlement = applyRemittanceReviewStatus(
+          computeLivestreamSettlement({
+            effectiveUnitPrice,
+            quantity: row.quantity,
+            purchasedQuantity: row.purchased_quantity,
+            paidAmount: row.paid_amount,
+            refundedAt: row.refunded_at,
+            refundedAmount: row.refunded_amount,
+          }),
+          unreviewedOrderIds.has(row.id),
+        );
         return {
           id: row.id,
           orderNumber: extractOrderNumber(row.product_name),

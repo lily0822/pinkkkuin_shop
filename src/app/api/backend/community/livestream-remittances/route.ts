@@ -93,7 +93,8 @@ type OrderSummary = {
   quantity: number;
   unitPrice: number | null;
   lineTotal: number | null;
-  // 匯款紀錄頁改版：左右兩欄（有買到／沒買到）要用訂購數量跟買到數量
+  // 匯款紀錄頁改版：左右兩欄（有買到／缺貨，畫面文字這輪從「沒買到」
+  // 改成「缺貨」，資料庫欄位值/程式判斷不變）要用訂購數量跟買到數量
   // 分別判斷，不能只靠「有效數量」（quantity 欄位，已經是
   // purchased_quantity ?? quantity 的結果，分不出原始兩個數字）。
   orderedQuantity: number;
@@ -225,7 +226,7 @@ export async function GET(request: NextRequest) {
 // 的新規格，不是舊模型的別名：
 //   匯款金額＝客人回報金額加總（空白/非數字當 0，用
 //     remittedAmountHasAnomaly 標記），系統金額不計入計算。
-//   預估金額＝這個人全部商品（不論買到/沒買到/採買中）＝單價×訂購數量
+//   預估金額＝這個人全部商品（不論買到/缺貨/採買中）＝單價×訂購數量
 //     的加總。
 //   實際應付＝只加總「買到」的商品（單價×買到數量）；只要還有任何一筆
 //     「採買中」（purchased_quantity 是 null，兩個按鈕都還沒按）就整個
