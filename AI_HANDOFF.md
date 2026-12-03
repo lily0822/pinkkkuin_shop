@@ -102,12 +102,9 @@
 - **客人端查詢**：`src/app/api/member/livestream-orders/route.ts`（會員中心）比照 `/live/orders`（LINE magic link 查詢頁）加上同一套場次篩選，避免客人在會員中心看到舊場次的歷史訂單。**只加場次篩選，會員中心依然不顯示匯款原始資料**（使用者明確決定不擴大範圍）。
 - **後台 submodule 維持「只留本機、不 push」的既有慣例**——2026-12-01 中途一度發現並 push 了一個 `origin/official-next` 分支要補救另一個未推送的歷史缺口，使用者已經用 `git push origin --delete official-next` 刪掉，之後不要重複做這件事。
 
-**LINE 許願功能（2026-12-02 新增，已部署到 Staging 和正式站）**
+**LINE 許願功能（2026-12-02 新增，經過多輪規格修正；資料庫 migration 已經套用到 Staging 跟 Production 並驗證成功；主倉/後台 submodule 的程式碼都已經 push 到 GitHub 的 `official-next`，實際 Vercel 部署由使用者自己操作，不是這裡做的）**：
 
-**多圖與純圖片許願（2026-12-02 已部署到 Staging 和正式站，待 LINE App 驗收）**
-
-1. 許願表單支援一次選取多張圖片。選圖後自動展開成一圖一列，送出後每張圖各自建立一筆願望。維持每次最多五筆。
-2. 附有圖片時，願望文字可以留空。純文字願望也能送出。前端略過全空白草稿列，API 拒絕文字和圖片都沒有的項目。純圖片願望以空字串儲存文字，無須新增資料庫 migration。
+**多圖與純圖片許願**：許願表單支援一次選取多張圖片，選圖後自動展開成一圖一列，送出後每張圖各自建立一筆願望（維持每次最多五筆）；附有圖片時願望文字可以留空，純文字願望也能送出（前端略過整列空白的草稿列，POST `/api/live/wish` 伺服器端同步放寬成「文字和圖片至少要有一個」，不是只靠前端擋）；已上傳過的圖片用 `WeakMap` 快取，送出失敗重試不會重複上傳同一張。`live-entry.tsx` 的 LIFF 入口允許導向清單補上 `"wish"`（原本漏掉這個，LIFF 授權流程導向 `/live/wish` 會被這支檔案擋下來）。
 
 - **觸發**：LINE 打關鍵字（第8組 `wish`，預設「許願」「我要許願」，跟既有7組同一套後台可編輯機制）→ 回卡片，按鈕用跟 `/live/bind` 同一套簽章連結機制（`createLivestreamMagicLink(userId, "wish")` + `buildLiveLiffUrl("wish", token)`），**不是 LIFF SDK 的身分驗證**（LIFF 只負責「用 LIFF 網址開半屏視窗」，身分一律是簽章連結，查過 `use-liff.ts` 確認）。webhook 比對刻意排在 `resolveOrderingGate` 之前，命中時一併清掉 `order_mode`/`remit_step`，是客人逃出下單/匯款流程中途的逃生點。
 - **⚠️ wish 這組關鍵字預設是「停用」**（`DEFAULT_LIVESTREAM_KEYWORD_ENABLED.wish = false`），跟其他七組預設啟用不同——這是使用者明確要求的行為，管理員要自己到後台「關鍵字設定」視窗手動開啟才會生效。`sanitizeEnabled()`（`src/lib/line/livestream-keywords.ts`）缺漏/型別不對時的 fallback 這輪改成讀 `DEFAULT_LIVESTREAM_KEYWORD_ENABLED[group]` 自己的預設值（原本是寫死 `true`），所以 wish 缺漏時正確 fallback 回 `false`，其他七組仍然 fallback `true`，行為不變。後台關鍵字設定視窗的「啟用中／已停用」顯示本來就是資料驅動（`applyCommunityLivestreamKeywordEnabledState`），沒有另外為 wish 寫一套特殊顯示邏輯，這次改完預設值後自動正確顯示「已停用」。**伺服器端防護**：`/api/live/wish` POST（送出願望）在驗證完簽章連結 token 之後，會重新讀一次 `getLivestreamKeywordSettings().enabled.wish`，停用狀態下一律回 403「許願功能目前未開放。」，不是只靠「LINE 卡片沒有入口」這種擋法——網址/token 直接打開頁面照樣擋得住送出。GET 池子/我也要/刪除沒有加這層檢查（這輪範圍只要求擋「送出願望」本身）。
@@ -127,8 +124,10 @@
     - 簡約：固定3欄縮圖grid（不像客人端在極窄螢幕會變2欄），每格下方人形圖示+暱稱、打勾/刪除並排（各佔一半寬）；已完成的圖片右上角疊加綠色勾勾徽章（不是外框）。點圖開詳細視窗（modal）：大圖/色塊+標題、人數、暱稱、場次、時間、備註輸入框、打勾/刪除、關閉鈕。
   - **篩選列**：狀態（全部/未完成/已完成）、排序（時間最新/人數最多）、場次（**預設當前場次**——連線中優先，沒有就下一個即將到來的場次，跟客人端 `resolveWishSession()` 同方向，差別是「都沒有」時後台退回全部場次而不是像客人端整個擋住；選項文字就是場次名稱，不加「（當前）」字樣）、搜尋（暱稱/內容）+搜尋鈕+清除鈕。桌面版一排排完；手機版字體12px、高度約30px，三個下拉同一行（場次下拉佔剩餘寬度、場次名稱過長用省略號），搜尋框+按鈕放第二行。
   - **按鈕配色**：全部沿用既有色票（打勾綠框/已完成綠底用 `--cr-reviewed-fg`；刪除淺紅底/紅圖示/淺紅框用 `--cr-anomaly-bg`/`--cr-anomaly-fg`/`--cr-notbought-border`），這些 token 本來就有 `@media(prefers-color-scheme:dark)` 的深色覆寫，沒有另外寫死一套只在亮色模式看得清楚的新顏色。
+  - **全選＋批次刪除**：清單加全選 checkbox（桌面版/手機一般畫面放最左邊，手機簡約畫面放每張圖左上角疊加、全選框放「共N筆」那一行）+每筆的 checkbox；全選只作用在「目前篩選結果」（`communityWishesVisibleSortedList()`），不是整個資料庫。有勾選時出現「刪除已選（N）」按鈕，按下去先跳出**頁面內自己做的確認視窗**（不是瀏覽器內建 `confirm()`），確認後才呼叫新的批次刪除端點 `DELETE /api/backend/community/wishes/batch`（body `{ids}`，單次上限100筆，同源請求+後台登入驗證，跟單筆刪除同一套清理邏輯：`community_wish_likes` 靠 `on delete cascade` 自動清掉、Cloudinary 圖片盡力刪）。部分失敗時顯示「已刪除 X 筆，Y 筆失敗」，失敗的 id 維持勾選（方便重試），全部成功才清空勾選。切換篩選/搜尋條件會清空勾選狀態（避免勾到篩選後看不到的願望），但切換「一般/簡約」畫面、重新整理列表（打勾/刪除後的 silent reload）都不會清空。單筆刪除（垃圾桶按鈕）維持原本行為不變，仍然用瀏覽器 `confirm()`。
+  - **看「我也要」名單**：「許願人數：N」（桌面/手機一般畫面）跟簡約畫面詳細視窗裡的同一個數字全部改成可點擊（N=0 時維持純文字、不能點，不是 disabled 按鈕樣式，只是沒有底線＋不是 `<button>`），點了開「許願名單（共 N 人）」視窗，列出每個按過「我也要」的人的「暱稱、LINE名稱」，按時間先到後排序，不含許願者本人（伺服器端用 `line_user_id` 再濾一次，不只靠「不能按自己的讚」這個前提）。資料來源是新 API `GET /api/backend/community/wishes/[id]/likers`（要求後台登入驗證，**只有後台能拿到這份名單，公開 API 完全不受影響，沒有新增任何客人端能查到的個資**）：對 `community_wish_likes.line_user_id` 去查 `community_line_identities`，暱稱用 `binding_value`（查不到顯示「已解除綁定」），LINE名稱用 `line_display_name` 欄位（沒有顯示「未知」）——都是直接讀欄位，沒有另外呼叫 LINE Profile API。視窗可以點外側/關閉鈕/Esc 關閉，名單很長時內部可捲動，手機版寬度跟著螢幕縮。
 
-- **資料庫**：`community_wishes`（`content` 上限 20 字；**沒有 `hidden` 欄位**）／`community_wish_likes` 兩張全新表，**沒有開任何 RPC**——跟 `storefront_blacklist_entries`/`admin_push_subscriptions` 同一套「純表格、全部走 service_role」模式。兩張表都先 `revoke all from public, anon, authenticated, service_role` 再只 `grant` 給 `service_role`。`community_wishes.session_id` 參照 `community_livestream_sessions(id) on delete set null`。**⚠️⚠️ migration 這輪只有改好檔案，還沒有實際貼到任何環境執行過**——`community_wishes`／`community_wish_likes` 在 Staging **還不存在**，整個功能現在是不能動的狀態。等這個功能部署到 Staging 之後，才由使用者自己把 `202612020001_community_wishes.sql` 貼到 Staging 的 Supabase SQL Editor 執行，**這輪過程中沒有主動請使用者套用**。
+- **資料庫**：`community_wishes`（`content` 上限 20 字；**沒有 `hidden` 欄位**）／`community_wish_likes` 兩張全新表，**沒有開任何 RPC**——跟 `storefront_blacklist_entries`/`admin_push_subscriptions` 同一套「純表格、全部走 service_role」模式。兩張表都先 `revoke all from public, anon, authenticated, service_role` 再只 `grant` 給 `service_role`。`community_wishes.session_id` 參照 `community_livestream_sessions(id) on delete set null`。**migration `202612020001_community_wishes.sql` 已經由使用者套用到 Staging 跟 Production 並驗證過兩張表都建好、欄位符合（含 `session_id`、不含 `hidden`）**——這兩張表現在在兩邊都已經存在，功能本身可以動了，只是程式碼有沒有真的部署到各環境的 Vercel 要看使用者自己有沒有部署。
 
 - **隱私（使用者硬性要求，維持不變）**：公開 API（`/api/live/wish` GET/POST、`/api/live/wish/[id]/like`）只回傳算好的 `wisherName`（社群綁定暱稱或「已解除綁定」），**絕對不回傳 `line_user_id`／LINE顯示名稱／IG**；後台 API（`/api/backend/community/wishes`）則相反，刻意回傳真實身分給管理員看。所有寫入身分一律用簽章連結 token 解出來的 `line_user_id`，不信任前端參數。使用者輸入全部透過 React JSX `{}` 插值渲染（客人端）／`escapeHtml()`（後台），沒有用 `dangerouslySetInnerHTML`/`innerHTML`。
 
@@ -138,9 +137,9 @@
 
 - **這輪沒有做**：`useLiff()` 的 `liff.sendMessages`／`liff.closeWindow()` 之類的錦上添花（除了綁定流程本身既有的 `next=order` 那段不受影響）——許願視窗全程是普通網頁導航（`window.location.href`），不依賴 LIFF SDK，跟整套系統「LIFF 只是 URL 包裝」的既有原則一致。
 
-- **⚠️ 這輪因為本機 Windows 環境連不上任何 port（`EACCES: permission denied`），完全沒有跑即時瀏覽器測試**，只做了 `npm run build`／`tsc`／後台 HTML 內嵌 script 語法檢查＋逐行程式碼審查。**驗收清單完全沒有跑過**——這點跟上面「資料庫還沒套用」是兩個獨立的缺口。等資料庫套用後，請務必在 Staging 實測一輪：未綁定點「＋我要許願」出現綁定提示→前往綁定→綁定完成自動回到許願視窗並展開輸入區；一次送出多個願望變成多筆獨立記錄；已綁定客人被後台/其他方式解除綁定後，他的舊願望顯示「已解除綁定」；20字上限/圖片上傳/刪除/我也要/取消我也要；公開 API JSON 沒有 line_user_id/LINE顯示名稱/IG；場次情境（連線中歸當場、空檔期歸下一場、都沒有時擋住送出並顯示提示文字、客人看不到舊場次）；後台場次篩選預設當前場次且可切換；後台打勾切換完成/未完成（確認客人端畫面完全不受影響）；後台手機版一般/簡約切換＋展開鈕/詳細視窗；後台刪除連同 Cloudinary 圖片一起刪；卡在匯款流程中打「許願」能正常跳出。
+- **⚠️ 這輪因為本機 Windows 環境連不上任何 port（`EACCES: permission denied`），完全沒有跑即時瀏覽器測試**，只做了 `npm run build`／`tsc`／後台 HTML 內嵌 script 語法檢查＋逐行程式碼審查。**驗收清單完全沒有跑過**，資料庫 migration 雖然已經套用成功，Vercel 實際部署完成後請務必在 Staging（之後也在 Production）實測一輪：未綁定點「＋我要許願」出現綁定提示→前往綁定→綁定完成自動回到許願視窗並展開輸入區；一次選多張圖自動展開多列、純圖片願望可送出；一次送出多個願望變成多筆獨立記錄；已綁定客人被後台/其他方式解除綁定後，他的舊願望顯示「已解除綁定」；20字上限（可留空，有圖才行）/圖片上傳/刪除/我也要/取消我也要；公開 API JSON 沒有 line_user_id/LINE顯示名稱/IG；場次情境（連線中歸當場、空檔期歸下一場、都沒有時擋住送出並顯示提示文字、客人看不到舊場次）；後台場次篩選預設當前場次且可切換；後台打勾切換完成/未完成（確認客人端畫面完全不受影響）；後台手機版一般/簡約切換＋展開鈕/詳細視窗；後台單筆刪除連同 Cloudinary 圖片一起刪；**後台全選＋批次刪除（含部分失敗情境）、點「許願人數：N」開名單視窗**；卡在匯款流程中打「許願」能正常跳出；wish 關鍵字預設停用、後台手動開啟後才能觸發。
 
-- **沒有套用到 Production**：資料庫 migration 連 Staging 都還沒套用，Production Supabase／Apps Script 完全沒有碰。
+- **部署現況**：資料庫 migration 已經套用到 Staging 跟 Production 並驗證成功；主倉／後台 submodule 的程式碼都已經 push 到 GitHub `official-next`。**Vercel 的實際部署（Staging 跟 Production）由使用者自己操作**，這幾輪都沒有人幫她 deploy。
 
 **⚠️ Rich Menu（真實帳號，1,546 位好友）**：任何會觸發下單流程的 Rich Menu，**絕對不要**設成全體預設（`POST /v2/bot/user/all/richmenu/{id}` 或 LINE console 的「設為預設圖文選單」）。測試一律用 `scripts/line-line-link-rich-menu-to-user.js` 只連結單一測試帳號，測完 `--unlink` 移除。目前整套流程都只在本機用模擬 webhook 測試過，**Staging 還沒綁定真實 LINE 官方帳號**，還沒有人用真實 LINE App 走過一次完整流程。
 

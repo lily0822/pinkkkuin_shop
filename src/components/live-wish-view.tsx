@@ -482,7 +482,7 @@ export function LiveWishView({ token, autoOpenComposer }: { token: string; autoO
                         value={row.content}
                         onChange={(event) => updateRow(row.key, { content: event.target.value.slice(0, MAX_CONTENT_LENGTH) })}
                         maxLength={MAX_CONTENT_LENGTH}
-                        placeholder="最多輸入 20 個字"
+                        placeholder="最多輸入 20 個字（非必填）"
                         className="h-14 resize-none rounded-xl border-2 border-penguin-peach px-2.5 py-1.5 text-sm font-bold text-penguin-gray outline-none focus:border-penguin-pink"
                       />
 
