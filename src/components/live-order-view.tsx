@@ -421,23 +421,47 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     event.target.value = "";
     pendingRowKeyRef.current = null;
     if (!files.length || !key) return;
-    if (files.some((file) => !ALLOWED_IMAGE_TYPES.includes(file.type))) {
-      setSubmitError("圖片格式只接受 JPG、PNG、WebP。");
+
+    // 逐張檢查格式/大小，壞的那幾張點名原因＋檔名，不是整批一次拒絕
+    // ——否則使用者選了一堆照片、其中一張格式不對，會搞不清楚是哪張
+    // 的問題、以為整個功能壞了。好的照片照樣加入，不會被壞的那張拖累。
+    const invalidNotes: string[] = [];
+    const validFiles: File[] = [];
+    files.forEach((file) => {
+      if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+        invalidNotes.push(`「${file.name}」格式不支援`);
+      } else if (file.size > MAX_IMAGE_BYTES) {
+        invalidNotes.push(`「${file.name}」超過5MB`);
+      } else {
+        validFiles.push(file);
+      }
+    });
+
+    if (!validFiles.length) {
+      setSubmitError(`${invalidNotes.join("、")}，沒有加入。圖片格式只接受 JPG、PNG、WebP，大小不能超過 5MB。`);
       return;
     }
-    if (files.some((file) => file.size > MAX_IMAGE_BYTES)) {
-      setSubmitError("圖片大小不能超過 5MB。");
-      return;
-    }
-    setSubmitError("");
+
+    const [firstFile, ...restFiles] = validFiles;
+    const availableSlots = Math.max(0, MAX_ROWS - rows.length);
+    const extraCount = Math.min(restFiles.length, availableSlots);
+    const overflowCount = restFiles.length - extraCount;
+
+    const noticeParts: string[] = [];
+    if (invalidNotes.length) noticeParts.push(`${invalidNotes.join("、")}格式或大小不符，沒有加入`);
+    if (overflowCount > 0) noticeParts.push(`最多 ${MAX_ROWS} 個商品，多的 ${overflowCount} 張照片沒有加入`);
+    setSubmitError(noticeParts.length ? `${noticeParts.join("；")}。` : "");
 
     setRows((prev) => {
       const index = prev.findIndex((row) => row.key === key);
       if (index < 0) return prev;
-      const availableSlots = MAX_ROWS - prev.length;
-      const extra = Math.max(0, Math.min(files.length - 1, availableSlots));
-      const [firstFile, ...rest] = files;
-      const newRows = rest.slice(0, extra).map((file) => ({ ...emptyRow(), imageFile: file }));
+      // 額外新增的列要連 previewUrl 一起設成本機 blob 網址，跟第一張
+      // 用的是同一套做法——縮圖需要它才會顯示，下面的 useEffect 自動
+      // 上傳也是靠 previewUrl.startsWith("blob:") 判斷要不要觸發，漏設
+      // 這個欄位的話這些列會既不顯示縮圖、也不會自動上傳。
+      const newRows = restFiles
+        .slice(0, extraCount)
+        .map((file) => ({ ...emptyRow(), imageFile: file, previewUrl: URL.createObjectURL(file) }));
       const next = [...prev];
       next[index] = { ...next[index], imageFile: firstFile, previewUrl: URL.createObjectURL(firstFile) };
       next.splice(index + 1, 0, ...newRows);
@@ -448,7 +472,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     // 列是在上面 setRows 裡用新的 key 建立的，那些列的上傳交給下面的
     // useEffect 統一處理（setRows 的 updater 必須是純函式，不能在裡面
     // 直接呼叫非同步的上傳）。
-    uploadRowPhoto(key, files[0], null);
+    uploadRowPhoto(key, firstFile, null);
   }
 
   // 多選照片新增的額外列，各自的 imageFile 是在 setRows 當下直接塞進去
@@ -692,7 +716,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                   <button type="button" onClick={() => switchTab("mine")} className={`relative rounded-full py-1.5 ${tab === "mine" ? "bg-penguin-pink-dark text-white" : ""}`}>
                     我的訂單
                     {myItemCount > 0 ? (
-                      <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-penguin-pink-dark px-1 text-[10px] font-bold text-white">
+                      <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
                         {myItemCount}
                       </span>
                     ) : null}
@@ -704,7 +728,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
 
                 {tab === "order" ? (
                   <section className="space-y-3">
-                    <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-700">點 + 可一次選取多張照片，多商品請圈選想要的</p>
+                    <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-700">點 + 可一次選取多張照片，點鉛筆可以圈選你要的商品</p>
 
                     <div className="space-y-3">
                       {rows.map((row) => {
