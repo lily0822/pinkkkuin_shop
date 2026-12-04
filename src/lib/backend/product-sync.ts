@@ -80,6 +80,11 @@ export type BackendProductPayload = {
   // 限購數量（LINE 預購 LIFF 視窗這輪新增）：空白／0／undefined 一律當
   // 「不限」，寫進 Supabase 是 null，不是 0。
   preorderLimitQuantity?: number;
+  // 初始價格（日圓）／存檔當下使用的匯率（202612050001，後台統一元件
+  // 改版這輪新增）：只給批量新增預購商品算成本價用，後台專用，不會流到
+  // 客人端——跟 discountRate 一樣只有後台的查詢/型別才會帶這兩欄。
+  originalPriceJpy?: number;
+  exchangeRateAtSave?: number;
   active?: boolean;
   tagIds?: (string | number)[];
   variantsJson?: string;
@@ -345,6 +350,10 @@ export async function saveBackendProduct(
     deadline: seriesDeadline,
     preorder_limit_quantity:
       productType === "preorder" && product.preorderLimitQuantity ? Number(product.preorderLimitQuantity) : null,
+    original_price_jpy:
+      productType === "preorder" && product.originalPriceJpy ? Number(product.originalPriceJpy) : null,
+    exchange_rate_at_save:
+      productType === "preorder" && product.exchangeRateAtSave ? Number(product.exchangeRateAtSave) : null,
     series_id: productType === "preorder" ? seriesId : null,
     estimated_arrival_date: productType === "preorder" && product.estimatedArrivalDate ? product.estimatedArrivalDate : null,
     status: supabaseStatus(product.active, summary.totalQuantity),
@@ -365,6 +374,8 @@ export async function saveBackendProduct(
     delete fallbackPayload.series_id;
     delete fallbackPayload.estimated_arrival_date;
     delete fallbackPayload.preorder_limit_quantity;
+    delete fallbackPayload.original_price_jpy;
+    delete fallbackPayload.exchange_rate_at_save;
     const retry = await supabase.from("products").upsert(fallbackPayload, { onConflict: "legacy_id" }).select("id").limit(1);
     rows = retry.data;
     error = retry.error;
@@ -379,6 +390,8 @@ export async function saveBackendProduct(
     delete fallbackPayload.series_id;
     delete fallbackPayload.estimated_arrival_date;
     delete fallbackPayload.preorder_limit_quantity;
+    delete fallbackPayload.original_price_jpy;
+    delete fallbackPayload.exchange_rate_at_save;
     const retry = await supabase.from("products").upsert(fallbackPayload, { onConflict: "legacy_id" }).select("id").limit(1);
     rows = retry.data;
     error = retry.error;
@@ -544,6 +557,8 @@ export type BackendProductListItem = {
   seriesId?: string;
   estimatedArrivalDate?: string;
   preorderLimitQuantity?: number;
+  originalPriceJpy?: number;
+  exchangeRateAtSave?: number;
   tagIds: string[];
   description: string;
   image: string;
@@ -570,6 +585,8 @@ type RawProductRow = {
   series_id?: string | null;
   estimated_arrival_date?: string | null;
   preorder_limit_quantity?: number | null;
+  original_price_jpy?: number | null;
+  exchange_rate_at_save?: number | null;
   status: string | null;
   created_at: string | null;
   updated_at: string | null;
@@ -623,6 +640,8 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
     seriesId: row.series_id || undefined,
     estimatedArrivalDate: row.estimated_arrival_date || undefined,
     preorderLimitQuantity: row.preorder_limit_quantity != null ? Number(row.preorder_limit_quantity) : undefined,
+    originalPriceJpy: row.original_price_jpy != null ? Number(row.original_price_jpy) : undefined,
+    exchangeRateAtSave: row.exchange_rate_at_save != null ? Number(row.exchange_rate_at_save) : undefined,
     tagIds,
     description: row.description || "",
     image,
@@ -643,6 +662,34 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
 function isMissingColumnError(error: { code?: string } | null): boolean {
   return error?.code === "42703" || error?.code === "PGRST204";
 }
+
+// original_price_jpy/exchange_rate_at_save（202612050001，後台統一元件
+// 改版，初始價格/匯率）是目前最新加的欄位，排最外層——拿不到就退回下一層
+// （沒有初始價格/匯率，其他都在，包含限購）。
+const PRODUCT_LIST_SELECT_WITH_JPY_PRICE = [
+  "id",
+  "legacy_id",
+  "name",
+  "description",
+  "image_url",
+  "cost_price",
+  "base_price",
+  "original_price",
+  "stock_quantity",
+  "preorder_quota",
+  "deadline",
+  "series_id",
+  "estimated_arrival_date",
+  "preorder_limit_quantity",
+  "original_price_jpy",
+  "exchange_rate_at_save",
+  "status",
+  "created_at",
+  "updated_at",
+  "product_variants(id,legacy_id,spec,price,cost_price,original_price,stock_quantity,product_url)",
+  "product_images(id,public_id,secure_url,sort_order,is_primary,variant_id)",
+  "product_categories(categories(id,legacy_id))",
+].join(",");
 
 // products.series_id/estimated_arrival_date（202610180001）是這輪才加的
 // 新欄位，所以排在最外層一層——比上面所有舊欄位都更可能在某個環境還沒
@@ -765,6 +812,7 @@ export async function listBackendProducts(productType: BackendProductType): Prom
   const supabase = createSupabaseServiceClient();
 
   for (const select of [
+    PRODUCT_LIST_SELECT_WITH_JPY_PRICE,
     PRODUCT_LIST_SELECT_WITH_LIMIT,
     PRODUCT_LIST_SELECT_WITH_SERIES,
     PRODUCT_LIST_SELECT_WITH_VARIANT_COST_AND_ORIGINAL,

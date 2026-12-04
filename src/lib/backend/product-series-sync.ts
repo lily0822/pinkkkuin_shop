@@ -18,6 +18,8 @@ import { toTaipeiTimestamptz, toTaipeiDatetimeLocalValue, formatJapanShipDisplay
 
 export type PreorderSeriesType = "short_term" | "long_term";
 export type JapanShipPeriod = "early" | "mid" | "late";
+export type SeriesOrderStatus = "not_ordered" | "ordered" | "cancelled_out_of_stock";
+export type SeriesShippingStatus = "not_shipped" | "shipped_from_japan" | "arrived_taiwan" | "arrived";
 
 export type BackendSeriesPayload = {
   id?: string;
@@ -32,8 +34,11 @@ export type BackendSeriesPayload = {
   japanShipMonth?: number | null;
   japanShipPeriod?: JapanShipPeriod | null;
   preorderType?: PreorderSeriesType;
-  // 折扣：只有後台看得到，數字 0~100（百分比），留空＝null。
-  discountPercent?: number | null;
+  // 折數：只有後台看得到，85 代表 ×0.85，留空＝null（見 202612050001，
+  // 這欄原本叫 discount_percent/折扣百分比，改名＋改語意，不是新欄位）。
+  discountRate?: number | null;
+  orderStatus?: SeriesOrderStatus;
+  shippingStatus?: SeriesShippingStatus;
 };
 
 export type BackendSeries = {
@@ -52,10 +57,12 @@ export type BackendSeries = {
   japanShipPeriod: JapanShipPeriod | null;
   japanShipDisplay: string;
   preorderType: PreorderSeriesType;
-  // 折扣只有這個型別（後台專用）才有這個欄位——客人端用的型別/查詢
+  // 折數只有這個型別（後台專用）才有這個欄位——客人端用的型別/查詢
   // 完全不會引用到 BackendSeries，見 src/app/api/live/preorder/route.ts
   // 跟 storefront-preorder.ts 各自獨立的欄位清單。
-  discountPercent: number | null;
+  discountRate: number | null;
+  orderStatus: SeriesOrderStatus;
+  shippingStatus: SeriesShippingStatus;
 };
 
 type RawSeriesRow = {
@@ -69,7 +76,9 @@ type RawSeriesRow = {
   japan_ship_month?: number | null;
   japan_ship_period?: JapanShipPeriod | null;
   preorder_type?: PreorderSeriesType | null;
-  discount_percent?: number | null;
+  discount_rate?: number | null;
+  order_status?: SeriesOrderStatus | null;
+  shipping_status?: SeriesShippingStatus | null;
   products?: Array<{ count: number }> | null;
   series_categories?: Array<{ categories?: { id?: string | null; legacy_id?: string | null } | null }> | null;
 };
@@ -93,12 +102,14 @@ function mapSeriesRow(row: RawSeriesRow): BackendSeries {
     japanShipPeriod: row.japan_ship_period ?? null,
     japanShipDisplay: formatJapanShipDisplay(row.japan_ship_year, row.japan_ship_month, row.japan_ship_period),
     preorderType: row.preorder_type === "long_term" ? "long_term" : "short_term",
-    discountPercent: row.discount_percent != null ? Number(row.discount_percent) : null,
+    discountRate: row.discount_rate != null ? Number(row.discount_rate) : null,
+    orderStatus: row.order_status || "not_ordered",
+    shippingStatus: row.shipping_status || "not_shipped",
   };
 }
 
 const SERIES_SELECT_WITH_NEW_FIELDS =
-  "id,name,cover_image_url,sort_order,created_at,deadline,japan_ship_year,japan_ship_month,japan_ship_period,preorder_type,discount_percent,products(count),series_categories(categories(id,legacy_id))";
+  "id,name,cover_image_url,sort_order,created_at,deadline,japan_ship_year,japan_ship_month,japan_ship_period,preorder_type,discount_rate,order_status,shipping_status,products(count),series_categories(categories(id,legacy_id))";
 // 202612040002（收單時間/日本出貨/預購類型/折扣）還沒套用到這個環境時
 // 退回這一層——沒有這幾個新欄位，其他（含 IP 關聯）照常。
 const SERIES_SELECT = "id,name,cover_image_url,sort_order,created_at,products(count),series_categories(categories(id,legacy_id))";
@@ -195,7 +206,9 @@ export async function saveBackendSeries(payload: BackendSeriesPayload): Promise<
     japan_ship_month: payload.japanShipMonth || null,
     japan_ship_period: payload.japanShipPeriod || null,
     preorder_type: payload.preorderType === "long_term" ? "long_term" : "short_term",
-    discount_percent: payload.discountPercent != null && payload.discountPercent !== undefined ? Number(payload.discountPercent) : null,
+    discount_rate: payload.discountRate != null && payload.discountRate !== undefined ? Number(payload.discountRate) : null,
+    order_status: payload.orderStatus || "not_ordered",
+    shipping_status: payload.shippingStatus || "not_shipped",
   };
   const rowLegacy = {
     name: rowWithNewFields.name,
@@ -249,6 +262,22 @@ export async function saveBackendSeries(payload: BackendSeriesPayload): Promise<
     if (!isMissingRelationError(refreshError) && !isMissingColumnError(refreshError)) throw refreshError;
   }
   throw new Error("系列儲存未回傳資料。");
+}
+
+// 後台系列列表「點 pill 快速切換」用——只改這兩個狀態欄位，不動其他
+// 系列資料，也不用跑上面 saveBackendSeries() 整包欄位的 legacy 退回邏輯
+// （這兩個欄位是這輪才新增，沒有舊環境需要相容）。
+export async function updateSeriesStatus(
+  seriesId: string,
+  fields: { orderStatus?: SeriesOrderStatus; shippingStatus?: SeriesShippingStatus },
+): Promise<void> {
+  const supabase = createSupabaseServiceClient();
+  const row: Record<string, string> = {};
+  if (fields.orderStatus) row.order_status = fields.orderStatus;
+  if (fields.shippingStatus) row.shipping_status = fields.shippingStatus;
+  if (!Object.keys(row).length) return;
+  const { error } = await supabase.from("product_series").update(row).eq("id", seriesId);
+  if (error) throw error;
 }
 
 export class SeriesInUseError extends Error {}

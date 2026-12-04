@@ -251,7 +251,8 @@ async function fetchPreorderProductRows(): Promise<SupabaseProductRow[]> {
   return [];
 }
 
-// ⚠️ 絕對不要把 discount_percent 加進這個 select——那是後台專用欄位，
+// ⚠️ 絕對不要把 discount_rate（原 discount_percent，202612050001 改名/
+// 改語意為「折數」）加進這個 select——那是後台專用欄位，
 // 前台/客人端完全不能帶出去。deadline 這輪新增（系列層級收單時間，
 // 單一來源，取代原本純靠底下商品推算的做法），migration 還沒套用時
 // PostgREST 會回 400（未知欄位，不是空陣列）——退回沒有這個欄位的

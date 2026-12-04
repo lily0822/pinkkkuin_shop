@@ -21,11 +21,12 @@ type SeriesRow = {
   preorder_type?: string | null;
 };
 
-// ⚠️ 絕對不要把 discount_percent 加進這個 select——那是後台專用欄位，
+// ⚠️ 絕對不要把 discount_rate（原 discount_percent，202612050001 改名/
+// 改語意為「折數」）加進這個 select——那是後台專用欄位，
 // 客人端 API 完全不能帶出去（見使用者這輪「折扣只有後台看得到」的
 // 硬性要求）。新增這個 select 時如果要補欄位，務必比對
 // src/lib/backend/product-series-sync.ts 的 BackendSeries 型別，拿掉
-// discountPercent 對應的那一欄再抄。
+// discountRate 對應的那一欄再抄。
 const SERIES_SELECT_WITH_NEW_FIELDS = "id,name,cover_image_url,sort_order,deadline,japan_ship_year,japan_ship_month,japan_ship_period,preorder_type";
 const SERIES_SELECT_LEGACY = "id,name,cover_image_url,sort_order";
 
