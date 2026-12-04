@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 type Tab = "preorder" | "mine" | "pay";
 
+type PreorderSeriesType = "short_term" | "long_term";
+
 type SeriesItem = {
   id: string;
   name: string;
@@ -12,6 +14,8 @@ type SeriesItem = {
   deadlineDisplay: string;
   closed: boolean;
   productCount: number;
+  japanShipDisplay: string;
+  preorderType: PreorderSeriesType;
 };
 
 type ProductVariant = { id: string; spec: string; price: number; stock: number };
@@ -68,6 +72,15 @@ function money(n: number): string {
   return `NT$ ${Math.round(n).toLocaleString("zh-TW")}`;
 }
 
+// 切換近期/長期分類時都要用同一套「選預設系列」邏輯：該分類裡優先選
+// 第一個未截止的系列，都截止了就選清單第一個，該分類完全沒有系列就是
+// null（畫面顯示「目前沒有系列」，下面商品區也不顯示）。
+function pickDefaultSeriesId(seriesList: SeriesItem[], type: PreorderSeriesType): string | null {
+  const typeSeries = seriesList.filter((s) => s.preorderType === type);
+  const firstOpen = typeSeries.find((s) => !s.closed) || typeSeries[0] || null;
+  return firstOpen?.id || null;
+}
+
 function formatOrderTime(iso: string): string {
   const d = new Date(iso);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -107,6 +120,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const [series, setSeries] = useState<SeriesItem[]>([]);
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
+  const [preorderTypeFilter, setPreorderTypeFilter] = useState<PreorderSeriesType>("short_term");
   const [selections, setSelections] = useState<Record<string, Selection>>({});
 
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -167,8 +181,12 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       const seriesList = result.series || [];
       setSeries(seriesList);
       setProducts(result.products || []);
-      const firstOpen = seriesList.find((s) => !s.closed) || seriesList[0] || null;
-      setSelectedSeriesId((current) => current || firstOpen?.id || null);
+      // 預設「近期預購」這個分類裡，優先選第一個未截止的系列，都截止了
+      // 就選第一個——跟下面切換分類時的邏輯共用同一支 pickDefaultSeriesId，
+      // 只是初次載入時多一層「目前還沒有選過系列」的保護
+      // （current || ...），避免覆蓋使用者已經手動選過的系列。
+      const defaultId = pickDefaultSeriesId(seriesList, "short_term");
+      setSelectedSeriesId((current) => current || defaultId);
       setBindingLoaded(true);
     } catch {
       setBindingLoaded(true);
@@ -259,6 +277,11 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   function handleSelectSeries(seriesId: string) {
     if (dragRef.current?.moved) return;
     setSelectedSeriesId(seriesId);
+  }
+
+  function handleSelectPreorderType(type: PreorderSeriesType) {
+    setPreorderTypeFilter(type);
+    setSelectedSeriesId(pickDefaultSeriesId(series, type));
   }
 
   function updateSelection(productId: string, patch: Partial<Selection>) {
@@ -424,6 +447,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const mineFiltered = mineFilter ? mineItems.filter((item) => item.statusLabel === mineFilter) : mineItems;
   const seriesProducts = products.filter((p) => p.seriesId === selectedSeriesId);
   const currentSeries = series.find((s) => s.id === selectedSeriesId) || null;
+  const filteredSeries = series.filter((s) => s.preorderType === preorderTypeFilter);
 
   return (
     <main className={`max-w-full overflow-x-hidden px-4 pt-3 ${tab === "preorder" ? "pb-28" : "pb-10"}`}>
@@ -470,55 +494,98 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
             {tab === "preorder" ? (
               <section className="space-y-3">
-                <div
-                  ref={scrollerRef}
-                  className="hide-scrollbar flex touch-pan-y gap-2 overflow-x-auto pb-1"
-                  style={{ scrollSnapType: "x proximity" }}
-                  onPointerDown={handleScrollerPointerDown}
-                  onPointerMove={handleScrollerPointerMove}
-                  onPointerUp={handleScrollerPointerUp}
-                  onPointerCancel={handleScrollerPointerUp}
-                >
-                  {series.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleSelectSeries(item.id)}
-                      className="shrink-0 text-left"
-                      style={{ width: 132, scrollSnapAlign: "start", opacity: item.closed ? 0.55 : 1 }}
-                    >
-                      <div
-                        className="relative flex h-[132px] w-[132px] items-center justify-center overflow-hidden rounded-xl bg-penguin-pink-light"
-                        style={selectedSeriesId === item.id ? { boxShadow: "inset 0 0 0 3px var(--pink-dark)" } : undefined}
-                      >
-                        {item.coverImageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={item.coverImageUrl} alt="" className="h-full w-full object-cover" />
-                        ) : (
-                          <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true" className="text-penguin-pink-dark/30">
-                            <path
-                              d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 14.4 7.2 16.9l.9-5.4-3.9-3.8 5.4-.8z"
-                              fill="currentColor"
-                            />
-                          </svg>
-                        )}
-                        {item.closed ? (
-                          <span className="absolute left-1 top-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
-                        ) : null}
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-xs font-bold text-penguin-gray">{item.name}</p>
-                      <p className="text-[10px] font-bold text-gray-400">{item.deadlineDisplay ? `${item.deadlineDisplay} 截止` : "截止時間未定"}</p>
-                    </button>
-                  ))}
+                <div className="grid grid-cols-2 gap-1.5 rounded-full border-2 border-penguin-peach bg-white p-1 text-xs font-bold text-penguin-gray">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPreorderType("short_term")}
+                    className={`rounded-full py-1 ${preorderTypeFilter === "short_term" ? "bg-penguin-pink-dark text-white" : ""}`}
+                  >
+                    近期預購
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPreorderType("long_term")}
+                    className={`rounded-full py-1 ${preorderTypeFilter === "long_term" ? "bg-penguin-pink-dark text-white" : ""}`}
+                  >
+                    長期預購
+                  </button>
                 </div>
 
-                {currentSeries ? (
-                  <div className="flex items-center justify-between text-xs font-bold text-penguin-gray">
-                    <span>{currentSeries.deadlineDisplay ? `${currentSeries.deadlineDisplay} 截止` : "截止時間未定"}</span>
-                    <span>{currentSeries.closed ? "此系列已截止，只能查看" : `共 ${currentSeries.productCount} 款`}</span>
-                  </div>
-                ) : null}
+                {!filteredSeries.length ? (
+                  <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有系列</p>
+                ) : (
+                  <>
+                    <div
+                      ref={scrollerRef}
+                      className="hide-scrollbar flex touch-pan-y gap-2 overflow-x-auto pb-1"
+                      style={{ scrollSnapType: "x proximity" }}
+                      onPointerDown={handleScrollerPointerDown}
+                      onPointerMove={handleScrollerPointerMove}
+                      onPointerUp={handleScrollerPointerUp}
+                      onPointerCancel={handleScrollerPointerUp}
+                    >
+                      {filteredSeries.map((item) => {
+                        const selected = selectedSeriesId === item.id;
+                        // 邊框優先序：選中(深粉粗框) > 已截止(灰框) > 一般
+                        // (淡粉細框)，三種都用 inset box-shadow（畫在圖片
+                        // 裡面），不會被橫向捲動容器的裁切裁到。
+                        const borderShadow = selected
+                          ? "inset 0 0 0 3px var(--pink-dark)"
+                          : item.closed
+                            ? "inset 0 0 0 1.5px #9ca3af"
+                            : "inset 0 0 0 1.5px #f7c9df";
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSelectSeries(item.id)}
+                            className="shrink-0 text-left"
+                            // 跟下方商品牌面「一行三個」的正方形同一套欄寬
+                            // 算法：容器寬度減掉兩個 gap-2(共1rem)後三等分。
+                            // 比嚴格的三等分再略窄一點（除以 3.15 不是 3），
+                            // 讓第四張系列會自然露出一點點提示可以往右滑，
+                            // 視覺上跟商品格幾乎一樣大，不是另外寫死尺寸。
+                            style={{ width: "calc((100% - 1rem) / 3.15)", scrollSnapAlign: "start", opacity: item.closed ? 0.55 : 1 }}
+                          >
+                            <div
+                              className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-penguin-pink-light"
+                              style={{ boxShadow: borderShadow }}
+                            >
+                              {item.coverImageUrl ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img src={item.coverImageUrl} alt="" className="h-full w-full object-cover" />
+                              ) : (
+                                <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true" className="text-penguin-pink-dark/30">
+                                  <path
+                                    d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 14.4 7.2 16.9l.9-5.4-3.9-3.8 5.4-.8z"
+                                    fill="currentColor"
+                                  />
+                                </svg>
+                              )}
+                              {item.closed ? (
+                                <span className="absolute left-1 top-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
+                              ) : null}
+                            </div>
+                            <p className="mt-1 line-clamp-2 text-xs font-bold text-penguin-gray">{item.name}</p>
+                            <p className="text-[10px] font-bold text-gray-400">
+                              {item.closed ? "已截止" : item.deadlineDisplay ? `${item.deadlineDisplay} 截止` : "截止時間未定"}
+                            </p>
+                            {item.japanShipDisplay ? <p className="text-[10px] font-bold text-gray-400">日本出貨：{item.japanShipDisplay}</p> : null}
+                          </button>
+                        );
+                      })}
+                    </div>
 
+                    {currentSeries ? (
+                      <div className="flex items-center justify-between text-xs font-bold text-penguin-gray">
+                        <span>{currentSeries.closed ? "已截止" : currentSeries.deadlineDisplay ? `${currentSeries.deadlineDisplay} 截止` : "截止時間未定"}</span>
+                        <span>{currentSeries.closed ? "此系列已截止，只能查看" : `共 ${currentSeries.productCount} 款`}</span>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+
+                {filteredSeries.length ? (
                 <div className="grid grid-cols-3 gap-2">
                   {seriesProducts.map((product) => {
                     const selection = selectionFor(product);
@@ -581,6 +648,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                   })}
                   {!seriesProducts.length ? <p className="col-span-3 py-6 text-center text-xs font-bold text-gray-400">這個系列目前沒有商品</p> : null}
                 </div>
+                ) : null}
 
                 {submitError ? <p className="text-xs font-bold text-red-500">{submitError}</p> : null}
               </section>
