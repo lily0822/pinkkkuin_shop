@@ -87,6 +87,7 @@ type SupabaseSeriesRow = {
   name: string | null;
   cover_image_url: string | null;
   sort_order: number | null;
+  deadline?: string | null;
 };
 
 type SupabaseSeriesCategoryRow = {
@@ -250,11 +251,20 @@ async function fetchPreorderProductRows(): Promise<SupabaseProductRow[]> {
   return [];
 }
 
+// ⚠️ 絕對不要把 discount_percent 加進這個 select——那是後台專用欄位，
+// 前台/客人端完全不能帶出去。deadline 這輪新增（系列層級收單時間，
+// 單一來源，取代原本純靠底下商品推算的做法），migration 還沒套用時
+// PostgREST 會回 400（未知欄位，不是空陣列）——退回沒有這個欄位的
+// 版本，不要讓「預購系列列表」這個既有功能被拖垮。
 async function fetchSeriesRows(): Promise<SupabaseSeriesRow[]> {
-  const rows = await supabaseFetch<SupabaseSeriesRow[]>(
+  const withDeadline = await supabaseFetch<SupabaseSeriesRow[]>(
+    "product_series?select=id,name,cover_image_url,sort_order,deadline&order=sort_order.asc,name.asc",
+  );
+  if (withDeadline) return withDeadline;
+  const legacy = await supabaseFetch<SupabaseSeriesRow[]>(
     "product_series?select=id,name,cover_image_url,sort_order&order=sort_order.asc,name.asc",
   );
-  return rows || [];
+  return legacy || [];
 }
 
 // series_categories（202610190001）還沒套用到這個環境時 supabaseFetch
@@ -303,13 +313,16 @@ export async function getPreorderCatalogData(): Promise<PreorderCatalogData> {
 
   const series: PreorderSeries[] = seriesRows.map((row) => {
     const seriesProducts = products.filter((product) => product.seriesId === row.id);
+    // 單一來源：系列截止時間以 product_series.deadline 為準；舊系列
+    // 這欄是 null（或 migration 還沒套用）時沿用原本「底下商品最早
+    // 截止時間」的推算，不要讓舊系列突然變成「截止時間未定」。
     return {
       id: row.id,
       name: row.name || "",
       coverImageUrl: row.cover_image_url || "",
       sortOrder: Number(row.sort_order ?? 0),
       ipNames: ipNamesBySeriesId.get(row.id) || [],
-      deadline: earliestDeadline(seriesProducts.map((product) => product.deadline)),
+      deadline: row.deadline || earliestDeadline(seriesProducts.map((product) => product.deadline)),
     };
   });
 

@@ -416,6 +416,55 @@
 
 ---
 
+## 七之三、後台「預購系列管理」新增欄位（2026-12-04 第三次，只在本機，SQL 待套用 Staging）
+
+**新增系列層級欄位**：收單時間（取代原本「系列顯示＝底下商品最早截止時間」的純推算值）、日本出貨年/月/旬（可留空）、預購類型（近期/長期，預設近期）、折扣％（只有後台看得到）。單筆新增/編輯、批量新增（含「套用到全部列」工具列）都支援。
+
+### 單一來源：收單時間怎麼做到商品跟系列一致
+
+查過 `products.deadline` 的讀寫位置（`product-sync.ts`／`preorder-deadline.ts`／`storefront-preorder.ts`／`/api/live/preorder`）後決定的最小改動做法：**不是讀取時 fallback，是寫入時 cascade**——
+
+- `product_series` 新增 `deadline` 欄位，後台系列存檔（`saveBackendSeries`）成功後，立刻把這個系列底下**全部商品**的 `deadline` 同步成系列剛存的值（不管商品原本的值是什麼，整個覆蓋，確保不會有一個系列底下商品各自顯示不同時間）。
+- 商品自己存檔（`saveBackendProduct`）時，**不再採信前端表單送來的截止時間**（表單本身也已經拿掉這個可編輯欄位，改成唯讀的「跟隨系列」文字顯示，選系列時即時更新），一律伺服器端重新查一次所屬系列目前的 `deadline` 寫入。
+- 這樣做的好處：`preorder-messaging.ts`（LINE 回頭客關鍵字卡片）、`product-detail.ts`、`storefront-products.ts` 這些既有讀取商品 `deadline` 的地方**完全不用改**——因為商品欄位本身永遠跟系列同步，不是要它們各自改成查系列。真正要改讀取邏輯的只有兩處「系列本身」的顯示：`storefront-preorder.ts`（前台 `/category/preorder`）跟 `/api/live/preorder`（LIFF 視窗）—— 兩處都改成「`product_series.deadline` 優先，null 才退回原本『底下商品最早截止時間』的推算」，`/api/live/preorder` 的商品「是否已截止」判斷也改成看所屬系列的值，不是商品自己的欄位（雖然理論上兩者現在應該永遠一致，但判斷邏輯上明確以系列為準，不是巧合式的一致）。
+- **舊系列回填**：migration 用「這個系列目前底下商品最早的截止時間」回填一次新欄位，回填完立刻 cascade 回底下全部商品——如果同一系列裡商品原本的截止時間彼此不一致，這一步會把它們統一成系列的值（這是達成「單一來源」的必要動作，不是誤改，已經在 migration 檔案的註解裡寫清楚）。沒有商品、或底下商品全部沒填過的系列，回填後維持 null，畫面還是顯示「截止時間未定」，不會變成新的意外狀態。
+
+### 新增 SQL
+
+`supabase/migrations/202612040002_preorder_series_fields.sql`（**還沒套用到任何環境，請貼到 Staging**，Production 使用者自己執行）：
+1. `product_series` 新增 `deadline`／`japan_ship_year`／`japan_ship_month`／`japan_ship_period`／`preorder_type`（not null default `short_term`）／`discount_percent` 六個欄位。
+2. 回填現有系列的 `deadline`（上面說明的邏輯），接著 cascade 回 `products.deadline`（**會改動部分既有商品資料，是刻意的**）。
+3. `product_series` 的 `anon`/`authenticated` 讀取權限從整張表 `select` 改成**欄位層級** `select`，明確排除 `discount_percent`（`service_role` 的既有整表權限不受影響）。
+
+### 折扣欄位不外洩——檢查清單
+
+這次確認過的檔案，`discount_percent`／`discountPercent` 完全沒有出現在：`src/app/api/live/preorder/route.ts`（含它的 select 字串）、`src/lib/storefront-preorder.ts`（含它的 select 字串）、`src/lib/line/preorder-messaging.ts`、`src/lib/product-detail.ts`、`src/lib/storefront-products.ts`——這幾個檔案本身一律用明確欄位清單查詢，專案裡原本就沒有在任何跟預購相關的檔案用 `select(*)`，這次新增的查詢也延續這個慣例。只有後台專用的 `src/lib/backend/product-series-sync.ts`（`BackendSeries` 型別跟它的 select 字串）跟對應的 `/api/backend/preorder-series*` 路由會回傳這個欄位，這些路由本來就有後台登入驗證（`isBackendSessionValid`），不是公開端點。另外在資料庫層加了一道欄位層級 grant 當防呆（見上方 SQL 說明）——雖然目前全站客人端程式碼都是用 `service_role` 查詢（不受 `anon`/`authenticated` 的欄位限制影響），這道防線主要是防將來萬一有人直接用 `anon`/`authenticated` key 查這張表。
+
+### 批量新增系列：圖片拖曳＋一次多張自動拆列
+
+- 單筆、批量新增的主圖欄位都支援拖曳（也保留點擊選檔）。
+- 批量新增新增一個大的拖放區，一次拖進／選取多張圖片會自動拆成多個系列列：優先填進目前「空白」的列（沒填名稱也沒圖片），填完才新增列，**已經填過名稱或圖片的列不會被覆蓋**；系列名稱預設用檔名去掉副檔名，可再改；每張圖各自獨立上傳，有自己的上傳中／成功／失敗狀態（失敗顯示「重試」，點了只重傳那一張，不會卡住其他列）；一次最多 30 列（含既有列），超過的部分不處理並提示。
+- 每張圖上傳走既有 `/api/upload` → Cloudinary 流程（沒有新增上傳端點，沒有存 Base64），過大/非圖片格式由既有端點的驗證擋下，錯誤訊息顯示在該列的重試按鈕提示文字裡。
+
+### 這輪完全沒做到客人視窗（live-preorder-view.tsx）的任何調整
+
+使用者後續追加了一份「預購視窗客人端調整」的任務（系列主圖改跟商品圖同尺寸、邊框改 inset box-shadow、近期/長期切換 UI、日本出貨顯示文字等），**明確要求等這份後台任務 commit、欄位名稱確定後才開始**，這份沒有包含在這次改動範圍內，分開處理、分開commit。
+
+### ⚠️ 完全沒辦法測試的部分，照實講
+
+只做了 `npx tsc --noEmit`／`npm run build` 通過、後台 4 段內嵌 `<script>` 都 `node --check` 通過、逐行程式碼審查（含手動檢查新增的 HTML 區塊有沒有不小心把 JS 模板字串語法寫進純 HTML 裡——這輪真的抓到一個這樣的錯誤並修正，見下方「踩到的真實錯誤」）。**完全沒有在真實瀏覽器裡開過這個後台頁面**：單筆/批量新增系列表單有沒有正確顯示、年/月/旬下拉選項對不對、拖曳上傳的視覺回饋、套用到全部列的按鈕效果、商品編輯表單的「跟隨系列」文字會不會正確隨系列下拉即時更新，**一次都沒有實際點過**。部署後請務必測：①單筆新增/編輯系列，確認收單時間/日本出貨/類型/折扣都能存檔並讀回正確值；②批量新增試著拖 3~5 張圖片進空白的批量視窗，確認自動建立對應列數、檔名變成系列名稱；③批量新增時先填一組「套用到全部」再按，確認所有列同步變化；④到商品編輯畫面確認「結單時間」變成唯讀文字、換系列下拉後文字會跟著換；⑤後台系列列表的類型篩選正確只顯示該類型；⑥確認折扣欄位只在後台看得到，客人視窗跟網站預購頁都看不到任何折扣相關文字或資料（可以用瀏覽器開發工具檢查 `/api/live/preorder` 的回應內容確認）。
+
+### 踩到的真實錯誤（已修正，寫下來提醒以後不要再犯）
+
+批量新增系列的「套用到全部」工具列一開始把 `seriesYearOptionsHtml('')` 這種函式呼叫直接寫在**靜態 HTML** 裡用 `${...}` 包起來——這只在 JavaScript 的模板字串（backtick 字串）裡才會被解析，寫在一般 HTML 屬性/內容裡瀏覽器只會當成純文字顯示，不會真的執行。已經改成讓這三個下拉在 `openSeriesBatchModal()` 開啟時才用 JS 把 `innerHTML` 設成正確的選項內容，跟原本就在 JS 模板字串裡（每一列的下拉，寫在 `addSeriesBatchRow()` 的 `row.innerHTML` 範本字串裡）的另外三個同名函式呼叫不是同一種情況，沒有混淆。`node --check` 不會抓到這類「HTML 裡誤用 JS 語法」的錯誤（那串文字本身是合法的 HTML 內容，不是語法錯誤），這次是逐行比對規格跟程式碼時人工抓到的。
+
+### 沒做到／需要使用者決定
+
+- 商品編輯表單原本的「截止時間」輸入框拿掉後，改成唯讀的「跟隨系列：{時間}」文字顯示——這是依照使用者「改成跟隨系列或移除，並告訴我怎麼處理」的指示做的判斷，選了「改成跟隨系列」這個選項，不是拿掉整個顯示。
+- 日本出貨旬的三個值固定是「上旬／中旬／下旬」，沒有做成可後台自訂的文字——使用者規格就是這三個固定選項，沒有多做。
+
+---
+
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。

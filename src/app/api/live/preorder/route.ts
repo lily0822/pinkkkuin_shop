@@ -4,10 +4,30 @@ import { createLivestreamMagicLink, verifyLivestreamMagicLink } from "@/lib/line
 import { buildLiveLiffUrl } from "@/lib/line/liff-url";
 import { getLineUserBindingLabel } from "@/lib/line/live-bindings";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
-import { formatPreorderDeadlineDisplay, isPreorderDeadlinePassed } from "@/lib/preorder-deadline";
+import { formatJapanShipDisplay, formatPreorderDeadlineDisplay, isPreorderDeadlinePassed } from "@/lib/preorder-deadline";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+
+type SeriesRow = {
+  id: string;
+  name: string | null;
+  cover_image_url: string | null;
+  sort_order: number | null;
+  deadline?: string | null;
+  japan_ship_year?: number | null;
+  japan_ship_month?: number | null;
+  japan_ship_period?: string | null;
+  preorder_type?: string | null;
+};
+
+// ⚠️ 絕對不要把 discount_percent 加進這個 select——那是後台專用欄位，
+// 客人端 API 完全不能帶出去（見使用者這輪「折扣只有後台看得到」的
+// 硬性要求）。新增這個 select 時如果要補欄位，務必比對
+// src/lib/backend/product-series-sync.ts 的 BackendSeries 型別，拿掉
+// discountPercent 對應的那一欄再抄。
+const SERIES_SELECT_WITH_NEW_FIELDS = "id,name,cover_image_url,sort_order,deadline,japan_ship_year,japan_ship_month,japan_ship_period,preorder_type";
+const SERIES_SELECT_LEGACY = "id,name,cover_image_url,sort_order";
 
 type ProductRow = {
   id: string;
@@ -52,8 +72,21 @@ export async function GET(request: NextRequest) {
     const bindToken = createLivestreamMagicLink(viewerId, "bind");
     const bindUrl = buildLiveLiffUrl("bind", bindToken, { next: "preorder-window", preorderToken: token });
 
-    const [{ data: seriesRows }, { data: productRows }, { data: memberLink }] = await Promise.all([
-      supabase.from("product_series").select("id,name,cover_image_url,sort_order").order("sort_order", { ascending: true }),
+    let seriesRows: SeriesRow[] = [];
+    {
+      const withNewFields = await supabase
+        .from("product_series")
+        .select(SERIES_SELECT_WITH_NEW_FIELDS)
+        .order("sort_order", { ascending: true });
+      if (!withNewFields.error) {
+        seriesRows = (withNewFields.data || []) as SeriesRow[];
+      } else {
+        const legacy = await supabase.from("product_series").select(SERIES_SELECT_LEGACY).order("sort_order", { ascending: true });
+        seriesRows = (legacy.data || []) as SeriesRow[];
+      }
+    }
+
+    const [{ data: productRows }, { data: memberLink }] = await Promise.all([
       supabase
         .from("products")
         .select(
@@ -74,10 +107,18 @@ export async function GET(request: NextRequest) {
       productsBySeriesId.set(product.series_id, list);
     });
 
+    // 單一來源：系列的截止時間以 product_series.deadline 為準（這輪
+    // 「預購系列管理」新增的系列層級欄位）；舊系列這個欄位還是 null時
+    // （或 migration 還沒套用，select 退回沒有這個欄位的版本），沿用
+    // 原本「該系列商品裡最早的截止時間」這個推算，不要讓舊系列突然
+    // 變成「截止時間未定」——跟 storefront-preorder.ts 的既有邏輯一致。
+    const seriesEffectiveDeadlineById = new Map<string, string | null>();
     const series = (seriesRows || []).map((row) => {
       const seriesProducts = productsBySeriesId.get(row.id) || [];
       const deadlines = seriesProducts.map((p) => p.deadline).filter((d): d is string => Boolean(d));
-      const earliestDeadline = deadlines.length ? deadlines.sort()[0] : null;
+      const earliestProductDeadline = deadlines.length ? deadlines.sort()[0] : null;
+      const effectiveDeadline = row.deadline || earliestProductDeadline;
+      seriesEffectiveDeadlineById.set(row.id, effectiveDeadline);
       // 系列沒設主圖時的備援：改用這個系列第一個「有圖」的商品圖——
       // seriesProducts 的順序跟商品牌面顯示順序一致（都來自同一份
       // products 查詢，created_at 新到舊），不是另外重排。兩個都沒有
@@ -87,10 +128,12 @@ export async function GET(request: NextRequest) {
         id: row.id as string,
         name: (row.name as string) || "",
         coverImageUrl: (row.cover_image_url as string) || fallbackCoverImageUrl,
-        deadline: earliestDeadline,
-        deadlineDisplay: earliestDeadline ? formatPreorderDeadlineDisplay(earliestDeadline) : "",
-        closed: earliestDeadline ? isPreorderDeadlinePassed(earliestDeadline) : false,
+        deadline: effectiveDeadline,
+        deadlineDisplay: effectiveDeadline ? formatPreorderDeadlineDisplay(effectiveDeadline) : "",
+        closed: effectiveDeadline ? isPreorderDeadlinePassed(effectiveDeadline) : false,
         productCount: seriesProducts.length,
+        japanShipDisplay: formatJapanShipDisplay(row.japan_ship_year, row.japan_ship_month, row.japan_ship_period),
+        preorderType: row.preorder_type === "long_term" ? "long_term" : "short_term",
       };
     });
 
@@ -142,8 +185,11 @@ export async function GET(request: NextRequest) {
           quota: hasVariants ? null : Number(product.preorder_quota || 0),
           limitQuantity: product.preorder_limit_quantity != null ? Number(product.preorder_limit_quantity) : null,
           myRegisteredQuantity: registeredByProductId.get(product.id) || 0,
-          deadline: product.deadline,
-          closed: isPreorderDeadlinePassed(product.deadline),
+          // 商品是否已截止以所屬系列為準（單一來源），不是看商品自己的
+          // deadline 欄位——那欄位這輪開始只是系列值的鏡像，不是獨立
+          // 判斷依據，直接讀系列的值比對兩者是否同步更不會出錯。
+          deadline: (product.series_id && seriesEffectiveDeadlineById.get(product.series_id)) || product.deadline,
+          closed: isPreorderDeadlinePassed((product.series_id && seriesEffectiveDeadlineById.get(product.series_id)) || product.deadline),
           variants: variants.map((v) => ({
             id: v.id,
             spec: v.spec || "預設款",

@@ -6,9 +6,11 @@
 // 再用 new Date(...).toLocaleString() 各寫一份——那樣容易在某個地方漏改
 // 時區、或漏改成 12/20 這種跟使用者範例文字不一致的格式。
 //
-// 後台「datetime-local 輸入框」要的字串格式不一樣（沒有秒數/時區，是
-// 給 <input> 的 value 用），那支獨立寫在 src/lib/backend/product-sync.ts
-// 裡（只有後台商品編輯表單這一個消費者，不需要放在這支共用檔案）。
+// 後台「datetime-local 輸入框」要的字串格式換算（toTaipeiTimestamptz／
+// toTaipeiDatetimeLocalValue）原本只給商品編輯表單用、寫在
+// src/lib/backend/product-sync.ts 裡；這輪「預購系列管理」新增系列層級
+// 的收單時間後，系列存檔（product-series-sync.ts）也需要同一套換算，
+// 搬到這支共用檔案，product-sync.ts 改成從這裡 import，不要維持兩份。
 
 function taipeiParts(iso: string): Record<string, string> | null {
   const date = new Date(iso);
@@ -42,4 +44,50 @@ export function isPreorderDeadlinePassed(deadline: string | null | undefined): b
   const date = new Date(deadline);
   if (Number.isNaN(date.getTime())) return false;
   return date.getTime() < Date.now();
+}
+
+// datetime-local 字串（"YYYY-MM-DDTHH:mm"，台北本地時間，後台輸入框
+// 送出的格式）→ Supabase timestamptz 要的明確帶時區字串。明確補
+// "+08:00"，不依賴資料庫連線的 session timezone 設定。
+export function toTaipeiTimestamptz(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2})?$/.exec(trimmed);
+  if (!match) return null;
+  return `${match[1]}:00+08:00`;
+}
+
+// Supabase 回來的帶時區 ISO 字串 → datetime-local 輸入框要的台北本地
+// "YYYY-MM-DDTHH:mm" 字串（沒有這一步，讀回來的值對 datetime-local
+// 來說是不合法的，瀏覽器會顯示空白）。
+export function toTaipeiDatetimeLocalValue(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value || "00";
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
+}
+
+// 日本出貨時間顯示——年/月必填才顯示（旬可留空），格式「2027年1月」或
+// 「2027年1月上旬」，三者都沒填回傳空字串（呼叫端據此決定要不要整行
+// 隱藏）。
+const JAPAN_SHIP_PERIOD_LABELS: Record<string, string> = { early: "上旬", mid: "中旬", late: "下旬" };
+
+export function formatJapanShipDisplay(
+  year: number | null | undefined,
+  month: number | null | undefined,
+  period: string | null | undefined,
+): string {
+  if (!year || !month) return "";
+  const periodLabel = period ? JAPAN_SHIP_PERIOD_LABELS[period] || "" : "";
+  return `${year}年${month}月${periodLabel}`;
 }

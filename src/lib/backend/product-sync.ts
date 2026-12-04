@@ -1,39 +1,8 @@
 import "server-only";
 
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-
-// products.deadline 這次（2026-12-04，LINE 預購 LIFF 視窗這輪）從 date
-// 升級成 timestamptz（見 migration 202612040001_preorder_liff_window.sql）
-// ——後台編輯表單的 <input type="datetime-local"> 其實一直都有送時間，
-// 只是資料庫欄位是 date 會把時間部分靜默截斷，這是使用者原本懷疑、
-// 這次查證過確認屬實的真問題。這兩支負責讓「datetime-local 字串」跟
-// 「Supabase timestamptz」之間用台北時區正確換算，不依賴 Postgres
-// session 的 timezone 設定（明確寫死 +08:00，不管資料庫那邊設的是
-// UTC 還是別的，結果都一樣正確）。
-function toTaipeiTimestamptz(value: string | null | undefined): string | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2})?$/.exec(trimmed);
-  if (!match) return null;
-  return `${match[1]}:00+08:00`;
-}
-
-function toTaipeiDatetimeLocalValue(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Taipei",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
-  const get = (type: string) => parts.find((part) => part.type === type)?.value || "00";
-  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
-}
+import { toTaipeiDatetimeLocalValue } from "@/lib/preorder-deadline";
+import { getSeriesDeadline } from "@/lib/backend/product-series-sync";
 
 // 比照 .backend-product-publish/lily-backend-Code.gs 裡 syncSupabaseProduct/
 // deleteSupabaseProduct/getProductVariantsForSupabase/supabaseStatus 的邏輯
@@ -354,6 +323,14 @@ export async function saveBackendProduct(
   const summary = summarizeVariantsForProduct(variantRows);
 
   const supabase = createSupabaseServiceClient();
+
+  // 截止時間單一來源（這輪「預購系列管理」新增系列層級收單時間後）：
+  // 商品不再採信前端表單自己送的截止時間，一律直接讀所屬系列目前的
+  // deadline 寫進商品自己這欄——後台商品編輯表單這次已經把這個欄位改成
+  // 唯讀的「跟隨系列」顯示，不會再送出獨立的值，這裡再保險一次，就算
+  // 哪個舊的呼叫端還傳 product.deadline 也不會被採信。
+  const seriesDeadline = productType === "preorder" && seriesId ? await getSeriesDeadline(supabase, seriesId) : null;
+
   const productPayload = {
     legacy_id: legacyId,
     product_type: productType,
@@ -365,7 +342,7 @@ export async function saveBackendProduct(
     original_price: summary.originalPrice,
     stock_quantity: productType === "stock" ? summary.totalQuantity : 0,
     preorder_quota: productType === "preorder" ? summary.totalQuantity : null,
-    deadline: productType === "preorder" ? toTaipeiTimestamptz(product.deadline) : null,
+    deadline: seriesDeadline,
     preorder_limit_quantity:
       productType === "preorder" && product.preorderLimitQuantity ? Number(product.preorderLimitQuantity) : null,
     series_id: productType === "preorder" ? seriesId : null,

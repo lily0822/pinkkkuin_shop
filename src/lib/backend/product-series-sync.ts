@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { toTaipeiTimestamptz, toTaipeiDatetimeLocalValue, formatJapanShipDisplay } from "@/lib/preorder-deadline";
 
 // 預購系列管理：取代上一輪 preorder-link-batches.ts 的 batchName ->
 // categoryId KV 對照表——這是一張真正的表，id 就是真的 Supabase uuid，
@@ -15,12 +16,24 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 // 邏輯，這裡沒有共用那支函式，單純因為兩邊模組目前沒有互相依賴、各自
 // 一份比共用一個小工具函式更不容易在其中一邊改動時誤傷另一邊。
 
+export type PreorderSeriesType = "short_term" | "long_term";
+export type JapanShipPeriod = "early" | "mid" | "late";
+
 export type BackendSeriesPayload = {
   id?: string;
   name: string;
   coverImageUrl?: string;
   sortOrder?: number;
   ipTagIds?: (string | number)[];
+  // 收單時間：datetime-local 字串（"YYYY-MM-DDTHH:mm"，台北本地時間），
+  // 留空／undefined 代表不填（null）。
+  deadline?: string;
+  japanShipYear?: number | null;
+  japanShipMonth?: number | null;
+  japanShipPeriod?: JapanShipPeriod | null;
+  preorderType?: PreorderSeriesType;
+  // 折扣：只有後台看得到，數字 0~100（百分比），留空＝null。
+  discountPercent?: number | null;
 };
 
 export type BackendSeries = {
@@ -31,6 +44,18 @@ export type BackendSeries = {
   productCount: number;
   ipTagIds: string[];
   createdAt: string;
+  // 收單時間：datetime-local 相容字串（給後台編輯表單的 <input
+  // type="datetime-local"> 直接當 value 用）＋格式化後的顯示字串。
+  deadline: string;
+  japanShipYear: number | null;
+  japanShipMonth: number | null;
+  japanShipPeriod: JapanShipPeriod | null;
+  japanShipDisplay: string;
+  preorderType: PreorderSeriesType;
+  // 折扣只有這個型別（後台專用）才有這個欄位——客人端用的型別/查詢
+  // 完全不會引用到 BackendSeries，見 src/app/api/live/preorder/route.ts
+  // 跟 storefront-preorder.ts 各自獨立的欄位清單。
+  discountPercent: number | null;
 };
 
 type RawSeriesRow = {
@@ -39,6 +64,12 @@ type RawSeriesRow = {
   cover_image_url: string | null;
   sort_order: number | null;
   created_at: string | null;
+  deadline?: string | null;
+  japan_ship_year?: number | null;
+  japan_ship_month?: number | null;
+  japan_ship_period?: JapanShipPeriod | null;
+  preorder_type?: PreorderSeriesType | null;
+  discount_percent?: number | null;
   products?: Array<{ count: number }> | null;
   series_categories?: Array<{ categories?: { id?: string | null; legacy_id?: string | null } | null }> | null;
 };
@@ -56,9 +87,20 @@ function mapSeriesRow(row: RawSeriesRow): BackendSeries {
     productCount: Number(row.products?.[0]?.count ?? 0),
     ipTagIds,
     createdAt: row.created_at || "",
+    deadline: toTaipeiDatetimeLocalValue(row.deadline),
+    japanShipYear: row.japan_ship_year ?? null,
+    japanShipMonth: row.japan_ship_month ?? null,
+    japanShipPeriod: row.japan_ship_period ?? null,
+    japanShipDisplay: formatJapanShipDisplay(row.japan_ship_year, row.japan_ship_month, row.japan_ship_period),
+    preorderType: row.preorder_type === "long_term" ? "long_term" : "short_term",
+    discountPercent: row.discount_percent != null ? Number(row.discount_percent) : null,
   };
 }
 
+const SERIES_SELECT_WITH_NEW_FIELDS =
+  "id,name,cover_image_url,sort_order,created_at,deadline,japan_ship_year,japan_ship_month,japan_ship_period,preorder_type,discount_percent,products(count),series_categories(categories(id,legacy_id))";
+// 202612040002（收單時間/日本出貨/預購類型/折扣）還沒套用到這個環境時
+// 退回這一層——沒有這幾個新欄位，其他（含 IP 關聯）照常。
 const SERIES_SELECT = "id,name,cover_image_url,sort_order,created_at,products(count),series_categories(categories(id,legacy_id))";
 // series_categories（202610190001）還沒套用到這個環境時，上面這層帶
 // embed 的 select 會整個查詢失敗（PostgREST 連這個關聯都找不到，不是
@@ -70,9 +112,13 @@ function isMissingRelationError(error: { code?: string } | null): boolean {
   return error?.code === "PGRST200" || error?.code === "42P01";
 }
 
+function isMissingColumnError(error: { code?: string } | null): boolean {
+  return error?.code === "42703" || error?.code === "PGRST204";
+}
+
 export async function listBackendSeries(): Promise<BackendSeries[]> {
   const supabase = createSupabaseServiceClient();
-  for (const select of [SERIES_SELECT, SERIES_SELECT_LEGACY]) {
+  for (const select of [SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
     const { data, error } = await supabase
       .from("product_series")
       .select(select)
@@ -80,12 +126,27 @@ export async function listBackendSeries(): Promise<BackendSeries[]> {
       .order("name", { ascending: true })
       .returns<RawSeriesRow[]>();
     if (!error) return (data || []).map(mapSeriesRow);
-    if (!isMissingRelationError(error)) throw error;
+    if (!isMissingRelationError(error) && !isMissingColumnError(error)) throw error;
   }
   return [];
 }
 
 type SupabaseServiceClient = ReturnType<typeof createSupabaseServiceClient>;
+
+// 給 product-sync.ts 存商品時查「這個系列目前的收單時間」用——商品的
+// 截止時間這輪開始一律跟著系列走（單一來源），不再採信前端表單自己送
+// 的商品層級截止時間。查不到欄位（migration 還沒套用）或查不到系列
+// 都回 null，呼叫端會把商品的 deadline 存成 null，不會因為這裡失敗就
+// 連帶讓整個商品存檔失敗。
+export async function getSeriesDeadline(supabase: SupabaseServiceClient, seriesId: string): Promise<string | null> {
+  try {
+    const { data, error } = await supabase.from("product_series").select("deadline").eq("id", seriesId).maybeSingle();
+    if (error || !data) return null;
+    return (data as { deadline: string | null }).deadline || null;
+  } catch {
+    return null;
+  }
+}
 
 async function resolveIpCategoryIds(supabase: SupabaseServiceClient, tagIds: (string | number)[]): Promise<string[]> {
   if (!tagIds.length) return [];
@@ -124,28 +185,57 @@ export async function saveBackendSeries(payload: BackendSeriesPayload): Promise<
   if (name.includes("｜")) throw new Error("系列名稱不能包含「｜」符號（這個符號是 LINE 訊息格式的分隔符）。");
 
   const supabase = createSupabaseServiceClient();
-  const row = {
+  const deadline = toTaipeiTimestamptz(payload.deadline);
+  const rowWithNewFields = {
     name,
     cover_image_url: payload.coverImageUrl || "",
     sort_order: Number(payload.sortOrder || 0),
+    deadline,
+    japan_ship_year: payload.japanShipYear || null,
+    japan_ship_month: payload.japanShipMonth || null,
+    japan_ship_period: payload.japanShipPeriod || null,
+    preorder_type: payload.preorderType === "long_term" ? "long_term" : "short_term",
+    discount_percent: payload.discountPercent != null && payload.discountPercent !== undefined ? Number(payload.discountPercent) : null,
+  };
+  const rowLegacy = {
+    name: rowWithNewFields.name,
+    cover_image_url: rowWithNewFields.cover_image_url,
+    sort_order: rowWithNewFields.sort_order,
   };
 
-  const query = payload.id
-    ? supabase.from("product_series").update(row).eq("id", payload.id)
-    : supabase.from("product_series").insert(row);
-
-  const { data, error } = await query.select("id,name,cover_image_url,sort_order,created_at").limit(1);
-  if (error) {
+  let savedId = "";
+  let usedNewFields = false;
+  for (const row of [rowWithNewFields, rowLegacy]) {
+    const query = payload.id ? supabase.from("product_series").update(row).eq("id", payload.id) : supabase.from("product_series").insert(row);
+    const { data, error } = await query.select("id").limit(1);
+    if (!error) {
+      if (!data?.[0]) throw new Error("系列儲存未回傳資料。");
+      savedId = data[0].id as string;
+      usedNewFields = row === rowWithNewFields;
+      break;
+    }
     if (error.code === "23505") throw new Error("這個系列名稱已經存在，請換一個名稱。");
-    throw error;
+    if (!isMissingColumnError(error)) throw error;
+    // 新欄位 migration（202612040002）還沒套用到這個環境——退回只有
+    // 名稱/主圖/排序的版本，讓「系列基本資料存檔」這個既有功能不會被
+    // 這次新增的欄位拖垮，收單時間/日本出貨/類型/折扣這次會暫時存不
+    // 進去，其他照常。
   }
-  if (!data?.[0]) throw new Error("系列儲存未回傳資料。");
-  const savedId = data[0].id as string;
+  if (!savedId) throw new Error("系列儲存未回傳資料。");
 
   const ipTagIds = Array.isArray(payload.ipTagIds) ? payload.ipTagIds : [];
   await syncSeriesCategories(supabase, savedId, ipTagIds);
 
-  for (const select of [SERIES_SELECT, SERIES_SELECT_LEGACY]) {
+  // 單一來源 cascade：系列存檔成功後，把這個系列底下全部商品的
+  // deadline 同步成系列剛存的這個值——不管商品原本的截止時間是什麼，
+  // 一律覆蓋成跟系列一致（這是「避免系列與商品兩個時間不一致」的明確
+  // 要求，不是副作用）。deadline 欄位本身存不進去（上面退回 legacy 版本
+  // 的情況）就不會執行這段，底下商品維持原狀。
+  if (usedNewFields && (deadline !== null || payload.deadline === "")) {
+    await supabase.from("products").update({ deadline }).eq("series_id", savedId);
+  }
+
+  for (const select of [SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
     const { data: refreshed, error: refreshError } = await supabase
       .from("product_series")
       .select(select)
@@ -156,7 +246,7 @@ export async function saveBackendSeries(payload: BackendSeriesPayload): Promise<
       if (!refreshed?.[0]) throw new Error("系列儲存未回傳資料。");
       return mapSeriesRow(refreshed[0]);
     }
-    if (!isMissingRelationError(refreshError)) throw refreshError;
+    if (!isMissingRelationError(refreshError) && !isMissingColumnError(refreshError)) throw refreshError;
   }
   throw new Error("系列儲存未回傳資料。");
 }
