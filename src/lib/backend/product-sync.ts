@@ -85,6 +85,10 @@ export type BackendProductPayload = {
   // 客人端——跟 discountRate 一樣只有後台的查詢/型別才會帶這兩欄。
   originalPriceJpy?: number;
   exchangeRateAtSave?: number;
+  // true＝preorder_quota 直接存 null（不限名額）。批量新增預購商品這條
+  // 新流程一律送 true；其他既有呼叫端沒有送就是 undefined，走原來的
+  // summary.totalQuantity 數字。
+  unlimitedQuota?: boolean;
   active?: boolean;
   tagIds?: (string | number)[];
   variantsJson?: string;
@@ -346,7 +350,14 @@ export async function saveBackendProduct(
     base_price: summary.basePrice,
     original_price: summary.originalPrice,
     stock_quantity: productType === "stock" ? summary.totalQuantity : 0,
-    preorder_quota: productType === "preorder" ? summary.totalQuantity : null,
+    // unlimitedQuota（202612050001 起，批量新增預購商品這條新流程專用）：
+    // 這條流程沒有「名額」輸入欄位，只有「限購」，送 unlimitedQuota=true
+    // 讓 preorder_quota 直接存 null（RPC 那邊已經把 null 當「不限名額」
+    // 處理，見 create_preorder_registration_core）。既有的單筆商品編輯
+    // 表單沒有送這個欄位，行為完全不變，一律照 summary.totalQuantity
+    // 存一個實際數字——這條既有路徑本來就沒有「設成不限」的輸入方式，
+    // 這次沒有去動它，是已知、沒有在這輪順便解決的既有限制。
+    preorder_quota: productType === "preorder" ? (product.unlimitedQuota ? null : summary.totalQuantity) : null,
     deadline: seriesDeadline,
     preorder_limit_quantity:
       productType === "preorder" && product.preorderLimitQuantity ? Number(product.preorderLimitQuantity) : null,
@@ -356,7 +367,11 @@ export async function saveBackendProduct(
       productType === "preorder" && product.exchangeRateAtSave ? Number(product.exchangeRateAtSave) : null,
     series_id: productType === "preorder" ? seriesId : null,
     estimated_arrival_date: productType === "preorder" && product.estimatedArrivalDate ? product.estimatedArrivalDate : null,
-    status: supabaseStatus(product.active, summary.totalQuantity),
+    // 不限名額的商品沒有「規格庫存」可以算（summary.totalQuantity 預設是
+    // 0），不能直接拿 0 去判斷上下架，否則會被 supabaseStatus() 誤判成
+    // sold_out——用 1 當一個「有庫存」的佔位值，讓這裡只看 active，不看
+    // 名額（不限名額本來就不應該被名額影響上下架）。
+    status: supabaseStatus(product.active, productType === "preorder" && product.unlimitedQuota ? 1 : summary.totalQuantity),
     source: "backend_admin",
   };
 
