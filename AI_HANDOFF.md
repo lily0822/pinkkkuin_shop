@@ -476,6 +476,27 @@
 
 ---
 
+## 七之四、後台統一元件改版（2026-12-05 新增，**進行中，分段做**，取代上一份「後台預購：系列列表調整」裡跟這份重疊的部分——折扣改折數/下單狀態/貨運狀態/不限名額這四項以這份的最新說法為準，只在本機）
+
+這是目前最大的一個分段任務，使用者明確同意分段 commit。切分計畫：①基礎建設（共用CSS變數/元件class＋SVG圖示庫，純新增）②日期時間元件（JS邏輯，先不接任何頁面）③套用到預購系列管理＋預購商品管理（含這次更新版的下單/貨運狀態、折扣改折數migration、不限名額）④全站圖示/按鈕/表格逐頁替換（會再拆更多子段）。**只改 `.backend-product-publish/lily-backend.html` 這一個檔案**（除非到③才會新增SQL）。
+
+### 第①段：基礎建設（已完成，`node --check` 通過，CSS 花括號配平衡確認過）
+
+- 新增 CSS 變數：`--primary`(直接 `var(--primary-color)`，沒有另立新主色)、`--primary-soft`/`--trash-bg`/`--trash-fg`/`--text`/`--muted`/`--text-th`/`--link`/`--ok-fg`/`--ok-bg`/`--warn-fg`/`--warn-bg`/`--bad-fg`/`--bad-bg`/`--info-fg`/`--info-bg`/`--rv-fg`/`--rv-bg`/`--h`(34px)/`--r`(10px)。深色模式比照既有 `--cr-*` 的做法用 `@media (prefers-color-scheme: dark)` 覆寫（這個後台本來就沒有手動切換深色的開關，純跟系統設定）。**`--primary-hover` 沒有重新定義**——上面既有 `:root` 已經有這個名稱（`#cf5d88`），這次直接沿用，第一版曾經不小心寫成 `var(--primary-hover)` 參照自己造成循環定義，寫的時候就發現並改掉了。
+- 新增共用 class：`.ctl`（輸入框/下拉共用，含 select 去掉瀏覽器箭頭換成粉色 SVG 箭頭）、`.w-s/.w-m/.w-l/.w-grow`（4 檔寬度）、`.btn`/`.btn-sm`（含 primary/secondary/soft/success/line/danger 六種）、`.ibtn`（32×32 圖示按鈕，含 edit/trash/expand/search-go/clear）、`.pill`（ok/warn/bad/info/rv/gray 六色）、`.ck`（16px 核取框）、`.sw`（開關）、`.chip-f`（篩選膠囊）、`.pager`、`table.std`＋`.std-wrap`（表格）、`.mh/.mb/.mf`（彈窗內部版面，疊加在既有 `.modal-header/-body/-footer` 上，不取代）、`.tabs/.tab`、`.seg`（近期/長期切換）、`.field`、`.stepper`、`.tag`、`.drop`、`.thumb`/`.thumb-wrap`、`.alert`、`.empty2`、`.spin2`、`.menu2`、`.stat`、`.card2`、日期時間彈窗殼 `.dt-pop`/`.dt-wrap`（手機版 `.dt-drawer`/`.dt-drawer-mask`，只在 `max-width:768px`，沒有動到既有手機版規則）、日本出貨 `.jaship`。
+- 新增 SVG 圖示庫：`<body>` 開頭一個 `display:none` 的 `<svg><defs>` 放 35 個 `<symbol id="i-xxx">`（逐個數過確認剛好 35 個，名稱跟使用者規格列表逐一對應），各頁用 `<svg class="isvg"><use href="#i-xxx"/></svg>` 引用。線條風格（stroke，不填色），`i-more`/`i-drag` 是實心點，在各自 `<symbol>` 內用 `fill="currentColor" stroke="none"` 蓋掉外層線條風格設定，不依賴 CSS 層疊順序（避免以後其他 CSS 規則不小心把這兩個圖示的填色蓋掉）。
+- **這一段刻意沒有改動任何既有頁面的 HTML/JS**——新 class/圖示目前沒有任何呼叫點，純粹是先把底層建好，確認不會把現有畫面弄壞。4 段既有 `<script>` 原樣通過語法檢查（因為真的沒改到）。
+
+### 還沒開始的段
+
+②日期時間元件 JS 邏輯 ③套用到預購兩頁＋這次更新版的欄位/migration ④全站逐頁替換圖示/按鈕/表格。
+
+### 完全沒測試的部分
+
+這一段只做了 `node --check`（4 段既有 script）＋ CSS 花括號數量配對（1622:1622）＋手動數過 35 個 symbol，**完全沒有在真實瀏覽器打開過這個頁面**，新增的這些 CSS/SVG 定義本身視覺上長什麼樣子、select 的粉色箭頭有沒有正確顯示、深色模式切換後顏色對不對，一次都沒有看過——不過這一段因為沒有任何頁面在用這些新 class，即使有視覺瑕疵也不會影響任何現有功能，風險低。
+
+---
+
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。
