@@ -78,10 +78,15 @@ export async function GET(request: NextRequest) {
       const seriesProducts = productsBySeriesId.get(row.id) || [];
       const deadlines = seriesProducts.map((p) => p.deadline).filter((d): d is string => Boolean(d));
       const earliestDeadline = deadlines.length ? deadlines.sort()[0] : null;
+      // 系列沒設主圖時的備援：改用這個系列第一個「有圖」的商品圖——
+      // seriesProducts 的順序跟商品牌面顯示順序一致（都來自同一份
+      // products 查詢，created_at 新到舊），不是另外重排。兩個都沒有
+      // 才是真的空白（前端會顯示淡色預設小圖示，不是壞掉的空色塊）。
+      const fallbackCoverImageUrl = seriesProducts.find((p) => p.image_url)?.image_url || "";
       return {
         id: row.id as string,
         name: (row.name as string) || "",
-        coverImageUrl: (row.cover_image_url as string) || "",
+        coverImageUrl: (row.cover_image_url as string) || fallbackCoverImageUrl,
         deadline: earliestDeadline,
         deadlineDisplay: earliestDeadline ? formatPreorderDeadlineDisplay(earliestDeadline) : "",
         closed: earliestDeadline ? isPreorderDeadlinePassed(earliestDeadline) : false,

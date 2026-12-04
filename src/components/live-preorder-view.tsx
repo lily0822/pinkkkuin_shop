@@ -240,6 +240,9 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   function handleScrollerPointerDown(event: React.PointerEvent<HTMLDivElement>) {
     const el = scrollerRef.current;
     if (!el) return;
+    // 拖曳中讓這個元素一路收到同一個手指的 pointermove/pointerup，不會
+    // 因為手指移出元素範圍（手機螢幕小很容易發生）就中斷、變得卡頓。
+    el.setPointerCapture?.(event.pointerId);
     dragRef.current = { startX: event.clientX, scrollLeft: el.scrollLeft, moved: false };
   }
   function handleScrollerPointerMove(event: React.PointerEvent<HTMLDivElement>) {
@@ -423,7 +426,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const currentSeries = series.find((s) => s.id === selectedSeriesId) || null;
 
   return (
-    <main className="max-w-full overflow-x-hidden px-4 pb-10 pt-3">
+    <main className={`max-w-full overflow-x-hidden px-4 pt-3 ${tab === "preorder" ? "pb-28" : "pb-10"}`}>
       <div className="mx-auto w-full max-w-md space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h1 className="truncate text-base font-black text-penguin-gray">{TAB_LABELS[tab]}</h1>
@@ -485,13 +488,20 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                       style={{ width: 132, scrollSnapAlign: "start", opacity: item.closed ? 0.55 : 1 }}
                     >
                       <div
-                        className="relative h-[132px] w-[132px] overflow-hidden rounded-xl bg-penguin-pink-light"
-                        style={selectedSeriesId === item.id ? { outline: "2px solid var(--pink-dark)" } : undefined}
+                        className="relative flex h-[132px] w-[132px] items-center justify-center overflow-hidden rounded-xl bg-penguin-pink-light"
+                        style={selectedSeriesId === item.id ? { boxShadow: "inset 0 0 0 3px var(--pink-dark)" } : undefined}
                       >
                         {item.coverImageUrl ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img src={item.coverImageUrl} alt="" className="h-full w-full object-cover" />
-                        ) : null}
+                        ) : (
+                          <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true" className="text-penguin-pink-dark/30">
+                            <path
+                              d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 14.4 7.2 16.9l.9-5.4-3.9-3.8 5.4-.8z"
+                              fill="currentColor"
+                            />
+                          </svg>
+                        )}
                         {item.closed ? (
                           <span className="absolute left-1 top-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
                         ) : null}
