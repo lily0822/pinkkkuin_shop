@@ -207,8 +207,15 @@ export async function saveBackendSeries(payload: BackendSeriesPayload): Promise<
     japan_ship_period: payload.japanShipPeriod || null,
     preorder_type: payload.preorderType === "long_term" ? "long_term" : "short_term",
     discount_rate: payload.discountRate != null && payload.discountRate !== undefined ? Number(payload.discountRate) : null,
-    order_status: payload.orderStatus || "not_ordered",
-    shipping_status: payload.shippingStatus || "not_shipped",
+    // 下單狀態／貨運狀態故意不在這裡用 payload.orderStatus || "not_ordered"
+    // 這種「沒帶就塞預設值」的寫法：這兩個欄位唯一的修改入口是後台系列
+    // 列表點 pill 快速切換（updateSeriesStatus()／POST /api/backend/
+    // preorder-series/status），系列編輯視窗跟批量新增系列的存檔payload
+    // 完全不會帶這兩個欄位——如果這裡無條件塞預設值，每次編輯既有系列
+    // 存檔都會把已經切換好的狀態洗回預設值。新增系列（沒有 id）時沒帶
+    // 就不寫，讓資料庫的 column default 生效；編輯既有系列（有 id）時
+    // 沒帶也不寫，保留資料庫現有值——見下面 for 迴圈裡針對 payload.id
+    // 存在與否分別組 row 物件。
   };
   const rowLegacy = {
     name: rowWithNewFields.name,
@@ -216,15 +223,22 @@ export async function saveBackendSeries(payload: BackendSeriesPayload): Promise<
     sort_order: rowWithNewFields.sort_order,
   };
 
+  // 只有 payload 真的帶了 orderStatus/shippingStatus 才加進要存檔的
+  // row（insert 跟 update 共用同一條邏輯：沒帶就不送這個欄位，insert
+  // 時讓資料庫 column default 生效，update 時保留資料庫現有值）。
+  const rowWithStatus: Record<string, unknown> = { ...rowWithNewFields };
+  if (payload.orderStatus) rowWithStatus.order_status = payload.orderStatus;
+  if (payload.shippingStatus) rowWithStatus.shipping_status = payload.shippingStatus;
+
   let savedId = "";
   let usedNewFields = false;
-  for (const row of [rowWithNewFields, rowLegacy]) {
+  for (const row of [rowWithStatus, rowLegacy]) {
     const query = payload.id ? supabase.from("product_series").update(row).eq("id", payload.id) : supabase.from("product_series").insert(row);
     const { data, error } = await query.select("id").limit(1);
     if (!error) {
       if (!data?.[0]) throw new Error("系列儲存未回傳資料。");
       savedId = data[0].id as string;
-      usedNewFields = row === rowWithNewFields;
+      usedNewFields = row === rowWithStatus;
       break;
     }
     if (error.code === "23505") throw new Error("這個系列名稱已經存在，請換一個名稱。");
