@@ -44,6 +44,7 @@ import { getLineUserBindingLabel } from "./live-bindings";
 import { buildCuteButtonFooter, type CuteButtonSpec } from "./flex-buttons";
 import { getOrderRequiresBindSetting } from "./livestream-order-gate-settings";
 import { shouldShowGachaResultButton } from "./livestream-photos";
+import { handlePreorderWindowTrigger } from "./preorder-window-trigger";
 
 // 功能一 (下單觸發) + 功能二 (LINE 圖片下單對話流程). 社群暱稱綁定/審核機制
 // 已移除——真正區分客人身份的是 line_user_id 本身，nickname 欄位直接拿
@@ -2085,6 +2086,21 @@ async function handleTextMessage(
       await setBotState(supabase, userId, { order_mode: null, ...clearRemitState() });
     }
     await handleWishTrigger(supabase, userId, replyToken, templates);
+    return;
+  }
+
+  // LINE 預購 LIFF 視窗（2026-12-04 新增，獨立功能）：比對順序跟許願
+  // 一樣排在最前面——同樣是跟「連線場次」完全無關的獨立功能，命中就
+  // 直接回卡片並清掉下單/匯款流程的中途狀態（逃生），不需要再往下走
+  // 任何既有的連線代購分派。這組關鍵字是全新的，跟其他七組的既有詞庫
+  // 不會重疊，也跟「官方LINE預購流程」自己的觸發格式（精確比對/
+  // 「批次名稱｜文案」格式，見 preorder-messaging.ts）完全不同字串，
+  // 兩邊不會互相誤判。
+  if (matchesEnabledGroup(text, keywords, enabled, "preorder_window")) {
+    if (state.order_mode !== null || state.remit_step !== null) {
+      await setBotState(supabase, userId, { order_mode: null, ...clearRemitState() });
+    }
+    await handlePreorderWindowTrigger(userId, replyToken, templates);
     return;
   }
 

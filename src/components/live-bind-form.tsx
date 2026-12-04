@@ -17,10 +17,11 @@ type LiveBindFormProps = {
   mode: "bind" | "edit";
   current: LiveBindCurrent | null;
   identity: LiveCustomerIdentity;
-  next: "order" | "wish" | "order-window" | null;
+  next: "order" | "wish" | "order-window" | "preorder-window" | null;
   orderKeyword: string | null;
   wishToken?: string | null;
   orderWindowToken?: string | null;
+  preorderWindowToken?: string | null;
 };
 
 type Screen = "notice" | "form" | "success";
@@ -48,7 +49,17 @@ function displayValue(binding: LiveBindCurrent) {
 // 失敗或不在 LIFF 內，絕不能讓綁定本身跟著失敗，這一步純粹是錦上添花。
 type LiffSendOutcome = "idle" | "sent" | "skipped" | "failed";
 
-export function LiveBindForm({ token, mode, current, identity, next, orderKeyword, wishToken, orderWindowToken }: LiveBindFormProps) {
+export function LiveBindForm({
+  token,
+  mode,
+  current,
+  identity,
+  next,
+  orderKeyword,
+  wishToken,
+  orderWindowToken,
+  preorderWindowToken,
+}: LiveBindFormProps) {
   const [binding, setBinding] = useState<LiveBindCurrent | null>(current);
   const [screen, setScreen] = useState<Screen>(() => {
     if (mode === "bind" && current) return "notice";
@@ -98,6 +109,13 @@ export function LiveBindForm({ token, mode, current, identity, next, orderKeywor
     if (!successBinding || next !== "order-window" || !orderWindowToken) return;
     window.location.href = `/live/order?token=${encodeURIComponent(orderWindowToken)}`;
   }, [successBinding, next, orderWindowToken]);
+
+  // next="preorder-window"（預購視窗「請先綁定社群帳號」的【前往綁定】
+  // 按鈕）——跟 next="order-window" 同一套做法，導回原本的預購視窗頁。
+  useEffect(() => {
+    if (!successBinding || next !== "preorder-window" || !preorderWindowToken) return;
+    window.location.href = `/live/preorder?token=${encodeURIComponent(preorderWindowToken)}`;
+  }, [successBinding, next, preorderWindowToken]);
 
   const canSubmit = Boolean(normalizeLiveBindingValue(formType, formValue)) && !submitting;
 
@@ -164,6 +182,14 @@ export function LiveBindForm({ token, mode, current, identity, next, orderKeywor
     return (
       <main className="flex min-h-[50vh] items-center justify-center bg-white px-4">
         <p className="text-sm font-bold text-penguin-gray">綁定完成，正在回到下單視窗...</p>
+      </main>
+    );
+  }
+
+  if (screen === "success" && successBinding && next === "preorder-window") {
+    return (
+      <main className="flex min-h-[50vh] items-center justify-center bg-white px-4">
+        <p className="text-sm font-bold text-penguin-gray">綁定完成，正在回到預購視窗...</p>
       </main>
     );
   }

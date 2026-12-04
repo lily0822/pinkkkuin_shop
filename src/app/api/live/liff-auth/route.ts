@@ -14,7 +14,7 @@ export const runtime = "nodejs";
 // 從 LINE 卡片按鈕進來的」，所有既有的身分驗證/寫入 API 都不用改。
 // purpose 限定在客人端視窗實際會用到的三種，不接受任意字串（避免被
 // 拿去換出 order-confirm/order-edit 這種舊流程專用、語意不同的 token）。
-const ALLOWED_PURPOSES: LivestreamMagicLinkPurpose[] = ["order-window", "wish", "bind"];
+const ALLOWED_PURPOSES: LivestreamMagicLinkPurpose[] = ["order-window", "wish", "bind", "preorder-window"];
 
 export async function POST(request: NextRequest) {
   const rate = await checkRateLimit("live_liff_auth", clientIpKey(request), 30, 300);

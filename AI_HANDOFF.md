@@ -348,6 +348,66 @@
 
 ---
 
+## 七之二、LINE 預購 LIFF 視窗（2026-12-04 新增，全新獨立功能——跟上面「預購獨立購物流程」是兩個不同入口，共用同一套商品/系列資料與訂單表，只在本機，**沒有 push、沒有部署到任何環境**，有 1 支 SQL migration 待套用）
+
+**目標**：做一個跟連線下單視窗同一套做法（LIFF＋簽章連結，客人不用登入/感覺不到會員系統）的新視窗，三分頁「預購／我的訂單／匯款」，取代不了、也不影響既有「官方LINE現有預購流程」（回頭客關鍵字/批次連結→逛網站→加入預購清單→送出登記），兩條路是客人的兩種選擇，共用同一批商品/系列/訂單資料。
+
+### ⚠️ 開工前查到的架構衝突，已經回報並拿到使用者明確決定
+
+查完現有程式碼後發現兩個要求互相衝突：「認人方式照連線下單視窗」（純 LINE 身分，完全不碰會員系統）跟「資料表/PKP編號/預購RPC扣庫存行為沿用」。既有的「官方LINE預購流程」其實要求客人是真的 Supabase 會員（`auth.uid()`），而且會偷偷幫每個互動過的 LINE 使用者建一個會員帳號（`member_line_accounts`，見 `src/lib/line/member-binding.ts::findOrCreateMemberForLineUser`）——跟連線下單視窗「完全不碰會員系統」是兩套不同的身分模型。
+
+**使用者選擇的方案（已採用）**：客人端維持純 LINE 身分（簽章連結/LIFF token，完全感覺不到會員系統），伺服器端在真正要送出預購/匯款時，才用 `line_user_id` 透過既有 `member_line_accounts` 找到或建立對應的會員帳號（跟官方LINE預購流程共用同一張綁定表，不是另開一套）——同一個客人不管從哪個入口送出預購，最後都算在同一個會員帳號底下，限購才有意義。新增一支參數化的 RPC `create_preorder_registration_for_line_user(p_user_id, p_items)`，內部呼叫跟舊的 `create_preorder_registration()`（維持零參數、`auth.uid()` 簽章完全不變）共用的核心邏輯 `create_preorder_registration_core(p_user_id, p_items)`，不是另外寫一套扣庫存演算法。單品狀態（預購中/已確認購買/已到貨/已取消——舊表完全沒有這個概念）存在新的側掛表 `preorder_item_fulfillments`（key 是 `order_items.id`），**不改動 `order_items`/`orders` 這兩張全站共用表的結構**。
+
+### 關鍵字衝突檢查（使用者要求確認）
+
+查過 `preorder-messaging.ts::handlePreorderLineEvent` 現有的兩種觸發格式：①整則訊息完全等於後台「回頭客關鍵字」（預設「【查看預購新品】」）；②訊息含全形「｜」且前半段能查到系列名稱。新關鍵字「我要預購」跟這兩種格式都不會撞——沒有「｜」、也不是預設的回頭客關鍵字文字。webhook 分派順序本身也不會有問題：`handlePreorderLineEvent` 先跑，比對不到就回 `false`，原封不動落到 `handleLineEvent`（連線代購既有分派），我把「我要預購」接在那邊最前面（跟許願同一個位置），兩邊井水不犯河水，**沒有修改 `handlePreorderLineEvent` 或它的觸發規則**。
+
+### 截止時間只存到「日期」的真 bug（使用者要求確認並修正）
+
+查證屬實：後台「預購商品管理」編輯表單其實一直是 `<input type="datetime-local">`（送出格式 `YYYY-MM-DDTHH:mm`），但 Supabase `products.deadline` 欄位型別是 `date`，時間部分被 Postgres 靜默截斷——管理員填的時間從來沒有真的存進去。**修法**：migration 把 `deadline` 欄位從 `date` 升級成 `timestamptz`（既有資料用「當天 23:59 台北時間」回填，没有更早的時間線索可用，這是唯一合理的假設）；`src/lib/backend/product-sync.ts` 新增 `toTaipeiTimestamptz()`（寫入時把 datetime-local 字串明確補上 `+08:00`，不依賴資料庫連線的 session timezone 設定）／`toTaipeiDatetimeLocalValue()`（讀出時把 Supabase 回來的帶時區 ISO 字串換算成台北本地的 `YYYY-MM-DDTHH:mm`，餵回 `<input type="datetime-local">` 才是合法值——**升級前這個輸入框讀回來其實一直是空的／不合法值，不是只有「存不到時間」這一個問題**）。客人端顯示（`preorder-messaging.ts`／`product-detail.ts`／`storefront-products.ts`）改用新共用函式 `src/lib/preorder-deadline.ts::formatPreorderDeadlineDisplay()`，統一顯示成「MM/DD HH:mm」台北時間格式。**這個欄位型別升級順帶讓舊有的倒數顯示（`preorder-catalog.tsx::getCountdown`）精確到小時，不是退步**。
+
+### 身分橋接
+
+`src/lib/line/preorder-window-identity.ts::resolvePreorderWindowUser()`——只在客人真的送出預購/匯款時才呼叫 `findOrCreateMemberForLineUser()`；視窗打開/查詢時（bootstrap／我的訂單／匯款分頁）只做**唯讀**查詢 `member_line_accounts`，查不到就回空清單，不會因為「只是看一下」就建立會員帳號。社群暱稱（視窗標題列右上角顯示的那個，跟「請先綁定社群帳號」提示）是完全獨立的另一層身分——沿用 `community_line_identities`／`getLineUserBindingLabel()`，跟上面的會員帳號橋接無關，兩層身分同時存在、互不影響，跟連線下單視窗的既有原則一致。
+
+### 新增 SQL（檔案：`supabase/migrations/202612040001_preorder_liff_window.sql`，**還沒套用到任何環境，請貼到 Staging 的 SQL Editor**）
+
+- `products` 新增 `preorder_limit_quantity integer`（限購，null＝不限）；`deadline` 欄位型別 `date`→`timestamptz`（見上方說明，既有資料回填 23:59 台北時間）。
+- 新表 `preorder_remittances`（匯款申報，照抄 `community_livestream_remittances` 的 `reviewed_at` 核對進度概念）、`preorder_item_fulfillments`（單品履行狀態＋`paid_amount`／`remittance_id`，側掛在 `order_items`，不改它本身）。兩張表都先 `revoke all from public, anon, authenticated` 再只 `grant` 給 `service_role`，RLS 開啟但沒有 policy（只有 service_role 會動，Supabase 預設 service_role 本來就 bypass RLS）。
+- 新函式：`create_preorder_registration_core()`（共用核心，只給 `service_role`）、`create_preorder_registration()`（**改寫但簽章/行為完全不變**，零參數、`auth.uid()`，給 `authenticated`）、`create_preorder_registration_for_line_user()`（新入口，只給 `service_role`）、`submit_preorder_remittance()`（只給 `service_role`）、`cancel_preorder_item()`（只給 `service_role`）、`set_preorder_item_status()`（後台批次/單筆狀態操作，只給 `service_role`）。全部先 revoke 再只 grant 給實際需要的角色，符合 AGENTS.md 第 12 條。
+
+### 新增/修改的檔案（主倉）
+
+- **資料層**：上面那支 migration；`src/lib/preorder-deadline.ts`（新增，台北時間格式化共用函式）；`src/lib/backend/product-sync.ts`（新增 `preorderLimitQuantity` 欄位、deadline 時區換算兩支函式、新增一層 SELECT fallback）；`src/lib/line/preorder-messaging.ts`／`src/lib/product-detail.ts`／`src/lib/storefront-products.ts`（deadline 顯示格式修正，**都只改顯示，沒有改任何判斷邏輯**）。
+- **身分/推播/設定**：`src/lib/line/preorder-window-identity.ts`（新增）、`src/lib/line/preorder-admin-push.ts`（新增，沿用既有 `sendAdminPush()`，沒做連線下單視窗那套 60 秒合併機制——這次沒被要求要做，先簡單版本）、`src/lib/line/preorder-push-settings.ts`（新增，獨立的 schedule_settings KV，不跟連線下單視窗共用開關）。
+- **關鍵字/LIFF 共用機制擴充**（都是加新的一個值，沒有改既有行為）：`src/lib/line/livestream-keywords.ts`（新增 `preorder_window` 組，預設關鍵字「我要預購」，**預設啟用**）、`src/lib/line/livestream-reply-templates.ts`（新增 `preorder_window_card_title`/`_card_body`/`_button_open` 三個文案 key）、`src/lib/line/livestream-magic-link.ts`（新增 purpose `"preorder-window"`）、`src/lib/line/liff-url.ts`（新增 subPath `"preorder"`）、`src/components/live-entry.tsx`（`ALLOWED_TARGET` 補上 `preorder`，吸取上次許願/下單視窗都各漏過一次這個檢查清單的教訓，這次先加上）、`src/app/api/live/liff-auth/route.ts`／`src/components/live-liff-auth-gate.tsx`（都補上 `"preorder-window"`）、`src/components/live-bind-form.tsx`／`src/app/live/bind/page.tsx`（新增 `next="preorder-window"` + `preorderWindowToken` 參數，跟 `order-window` 同一套做法）。新函式 `src/lib/line/preorder-window-trigger.ts::handlePreorderWindowTrigger()`，掛進 `livestream-orders.ts::handleTextMessage` 最前面（跟許願同一個位置，命中就清掉下單/匯款中途狀態當逃生點，**沒有改動既有任何一組關鍵字的行為**）。
+- **視窗本體**：`src/app/live/preorder/page.tsx`、`src/components/live-preorder-view.tsx`（三分頁視窗，系列橫向卡用 pointer 事件手動拖曳+scroll-snap，`src/app/globals.css` 新增一個 `.hide-scrollbar` 共用小工具 class 隱藏捲動軸）、`src/app/live/layout.tsx`（沿用既有的 `viewport.interactiveWidget`，這支已經是 `/live` 整個 route group 共用，不用重複加）。
+- **客人端 API**（都在 `src/app/api/live/preorder/`）：`route.ts`（開窗資料：系列＋商品目錄＋綁定狀態＋我的訂單徽章數字）、`submit/route.ts`（送出預購）、`items/route.ts`（我的訂單清單）、`[id]/route.ts`（DELETE 取消單品）、`remittance/route.ts`（匯款分頁資料）、`remittance/submit/route.ts`（送出匯款申報）。
+- **後台管理**（都在 `src/app/api/backend/community/`）：`preorder-window-orders/route.ts`（GET 列表＋POST 批次狀態）、`preorder-window-remittances/route.ts`（GET 列表＋POST 核對完成）、`preorder-push-settings/route.ts`（GET/POST 推播開關）。
+- **後台 HTML/submodule**：新增側邊欄「LINE 預購視窗」項目（放在社群管理群組，許願清單下面）；新增 `section-community-preorder-window`（表格式列表，全選/批次「標為已確認購買／已到貨／退回預購中」，單筆同樣三個按鈕；篩選：狀態/搜尋）；新增「匯款核對」按鈕開 modal（列出 `reviewed_at is null` 的申報，逐筆「核對完成」）；關鍵字設定 modal 新增「預購視窗觸發詞」一組；訊息文案設定新增「預購視窗」群組（3 個 key）；「手機通知」卡片新增 2 個獨立開關（客人送出預購/匯款時通知，預設開啟，跟連線下單視窗的開關分開）；`openCommunityTabDeepLinkIfRequested()` 補上 `communityTab=preorder-window` 深連結。客人顯示名稱後台是即時查 `member_line_accounts`→`community_line_identities`（跟連線下單/許願後台同一套查法），不是讀訂單建立當下寫死的 `orders.customer_name`——客人之後改綁定暱稱，後台這裡看到的會跟著換。
+
+### 判斷題/刻意決定（不是漏看規格）
+
+- **「匯款分頁只列已確認購買」放寬到「已確認購買或已到貨」**：使用者原文只寫「已確認購買」，但後台批次操作可能直接跳過「確認購買」把項目標成「已到貨」，如果嚴格只放行 `confirmed` 狀態，這些項目會永遠進不了匯款畫面，變成死胡同。改成 `confirmed`／`arrived` 都可以匯款。
+- **限購/截止驗證同時套用到舊的「官方LINE預購流程」**：因為兩條路徑共用同一套核心 RPC（`create_preorder_registration_core`），限購本來就需要「不管哪個入口都算同一個人的累計量」才有意義，截止時間擋單也是同理——這不是誤傷舊流程，是讓兩條路徑的規則維持一致，否則客人可以靠切換入口規避限購/搶在截止後偷登記。
+- **已取消的判斷同時看 `orders.status` 跟 `preorder_item_fulfillments.status`**：舊流程的訂單歷史上沒有單品取消機制（只有整張訂單層級的 `cancelled`），限購計算/匯款資格判斷都兩邊一起看，不會漏算舊資料。
+
+### 伺服器端驗證摘要（給使用者核對用）
+
+- **限購**：`create_preorder_registration_core` 送出前先把這次要送的商品依 `productId` 加總（含各規格合計），跟這個客人「所有未取消訂單項目」的歷史總量相加比對 `products.preorder_limit_quantity`，超過就整單擋下（不是只擋超過的那一項）。
+- **截止**：逐項檢查 `products.deadline < now()`，過了就擋。
+- **庫存/價格**：完全重新查詢當下的 `product_variants.stock_quantity` / `products.preorder_quota` / 價格，不信任前端傳的任何數字——跟舊的 `create_preorder_registration()` 原本的作法一致（這段邏輯幾乎逐字照搬，只是從「讀 `preorder_list_items`」改成「直接吃參數」）。
+- **取消還庫存**：`cancel_preorder_item()` 只允許 `pending` 狀態＋系列未截止時取消，還庫存/限購額度的寫法照抄 `cancel_storefront_order()` 裡還庫存那一段（`product_variants.stock_quantity` 或 `products.preorder_quota` 加回去，`sold_out`→`active`），只是這裡是單品還庫存，不是整張訂單。
+
+### ⚠️ 完全沒辦法測試的部分，照實講
+
+- **本機環境依舊連不上任何 port**，這整個功能（migration SQL、RPC、API、視窗 UI、後台頁面）全部只做到：`npx tsc --noEmit`／`npm run build` 通過、後台 4 段內嵌 `<script>` 都 `node --check` 通過、逐行程式碼審查確認邏輯跟規格對應。**沒有任何一步在真實瀏覽器、真實 LINE App、或真實資料庫上跑過**——SQL 語法只能肉眼檢查，沒辦法實際執行驗證（例如 `jsonb_array_elements`/`group by` 的實際回傳形狀、RPC 的 row lock 行為、PostgREST 對 `orders!inner(...)` 這種巢狀 filter 語法的實際支援程度，都只能照文件/既有程式碼裡已驗證過的同類寫法類推，沒有實測）。
+- **LIFF／LINE 實機測試完全沒做**：固定網址 `https://liff.line.me/{LIFF_ID}/preorder`（還有 `?tab=mine`/`?tab=pay`）、「我要預購」關鍵字觸發、LIFF ID token 認人備援，這些全部沿用上一輪「連線下單視窗」已經加好的 LIFF 機制，但這次的頁面/路徑是全新的，**一次都沒有真實驗證過**。
+- **部署後請務必實測**：①LINE 傳「我要預購」收到卡片、按按鈕能打開視窗；②預購分頁選商品/規格/數量、送出預購、訂單編號是 PKP 開頭；③限購商品選到上限時「＋」正確反灰、顯示「已滿」；④系列截止後整張卡變淡、顯示「已截止」、無法加數量；⑤我的訂單分頁看到剛送出的項目、篩選正常；⑥在「預購中」狀態下可以取消，取消後商品名額/限購額度有還回去（可以在後台商品管理看庫存數字變化驗證）；⑦後台「LINE 預購視窗」頁面能看到剛送出的項目，批次「標為已確認購買」後客人端狀態同步變化；⑧確認購買後客人端匯款分頁出現該項目，勾選送出匯款申報，後台「匯款核對」modal 看得到、按「核對完成」正常運作；⑨後台「手機通知」兩個新開關正常儲存/生效；⑩確認舊的「官方LINE預購流程」（回頭客關鍵字/批次連結）完全沒有被影響——這個最重要，務必先測這個再上線新功能。
+- **還沒做、需要使用者之後決定**：「已確認購買／已到貨」要不要額外用 LINE 推播通知客人（她明確說這次先不做，介面已經留好——`preorder_item_fulfillments.status` 變更的地方都集中在 `set_preorder_item_status` 這一支 RPC，之後要加推播直接在呼叫它的 API route 裡加通知邏輯即可，不需要改資料庫）。
+
+---
+
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。

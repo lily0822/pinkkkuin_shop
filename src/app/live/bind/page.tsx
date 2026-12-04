@@ -20,7 +20,7 @@ type IdentityRow = {
 export default async function LiveBindPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ token?: string; mode?: string; next?: string; wishToken?: string; orderToken?: string }>;
+  searchParams?: Promise<{ token?: string; mode?: string; next?: string; wishToken?: string; orderToken?: string; preorderToken?: string }>;
 }) {
   const params = await searchParams;
   const token = params?.token || "";
@@ -47,10 +47,19 @@ export default async function LiveBindPage({
   // 同一個）導回下單視窗——見 live-bind-form.tsx。三者互斥，故意用不同
   // 字串區分，不共用 "order" 這個值（避免跟舊流程的 next=order 搞混）。
   const next =
-    params?.next === "order" ? "order" : params?.next === "wish" ? "wish" : params?.next === "order-window" ? "order-window" : null;
+    params?.next === "order"
+      ? "order"
+      : params?.next === "wish"
+        ? "wish"
+        : params?.next === "order-window"
+          ? "order-window"
+          : params?.next === "preorder-window"
+            ? "preorder-window"
+            : null;
   const orderKeyword = next === "order" ? (await getLivestreamKeywordSettings()).keywords.order[0] : null;
   const wishToken = next === "wish" ? params?.wishToken || "" : null;
   const orderWindowToken = next === "order-window" ? params?.orderToken || "" : null;
+  const preorderWindowToken = next === "preorder-window" ? params?.preorderToken || "" : null;
 
   // 這個頁面自己的「目前有沒有綁定」只看新表（community_line_identities）
   // ——跟 submit_community_line_identity RPC 判斷要 bind 還是 edit 的依據
@@ -82,6 +91,7 @@ export default async function LiveBindPage({
       orderKeyword={orderKeyword}
       wishToken={wishToken}
       orderWindowToken={orderWindowToken}
+      preorderWindowToken={preorderWindowToken}
     />
   );
 }

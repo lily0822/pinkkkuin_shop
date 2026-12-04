@@ -219,3 +219,15 @@ button {
   background: var(--pink-dark);
   box-shadow: 0 2px 8px rgba(236, 72, 153, 0.32);
 }
+
+/* 預購視窗系列橫向滑動列用——隱藏捲動軸但保留可捲動，Firefox/舊版
+   Edge 走 scrollbar-width/-ms-overflow-style 這兩個屬性本身就能隱藏，
+   WebKit（Chrome/LINE 內建瀏覽器）要靠這個 pseudo-element 規則，無法
+   只用 inline style 做到，所以放一個全域小工具 class。 */
+.hide-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}

@@ -52,7 +52,10 @@ export type LivestreamReplyTemplateKey =
   | "order_window_card_body"
   | "order_window_button_open"
   | "order_window_legacy_photo_title"
-  | "order_window_legacy_photo_body";
+  | "order_window_legacy_photo_body"
+  | "preorder_window_card_title"
+  | "preorder_window_card_body"
+  | "preorder_window_button_open";
 
 export const LIVESTREAM_REPLY_TEMPLATE_KEYS: LivestreamReplyTemplateKey[] = [
   "order_no_session",
@@ -96,6 +99,9 @@ export const LIVESTREAM_REPLY_TEMPLATE_KEYS: LivestreamReplyTemplateKey[] = [
   "order_window_button_open",
   "order_window_legacy_photo_title",
   "order_window_legacy_photo_body",
+  "preorder_window_card_title",
+  "preorder_window_card_body",
+  "preorder_window_button_open",
 ];
 
 export type LivestreamReplyTemplates = Record<LivestreamReplyTemplateKey, string>;
@@ -145,6 +151,9 @@ export const DEFAULT_LIVESTREAM_REPLY_TEMPLATES: LivestreamReplyTemplates = {
   order_window_button_open: "打開視窗",
   order_window_legacy_photo_title: "下單改用視窗",
   order_window_legacy_photo_body: "下單方式改版囉！請按下面的按鈕打開下單視窗，不用再傳照片給我。",
+  preorder_window_card_title: "預購視窗",
+  preorder_window_card_body: "預購、查訂單、匯款都在這個視窗裡完成，按下面的按鈕打開看看！",
+  preorder_window_button_open: "打開預購視窗",
 };
 
 function sanitizeTemplates(input: Partial<Record<LivestreamReplyTemplateKey, unknown>>): LivestreamReplyTemplates {

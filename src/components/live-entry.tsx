@@ -10,7 +10,7 @@ import { LiveErrorScreen } from "@/components/live-error-screen";
 // 一個頁面，負責：1. 先讀走 liff.state（liff.init() 之後 SDK 會把它從網址
 // 上清掉）；2. 跑 liff.init() 完成授權收尾；3. 再導向真正的頁面。沒有這個
 // 入口頁，客人授權完就會看到 404。
-const ALLOWED_TARGET = /^\/(confirm|orders|bind|wish|order)(\?.*)?$/;
+const ALLOWED_TARGET = /^\/(confirm|orders|bind|wish|order|preorder)(\?.*)?$/;
 
 export function LiveEntry() {
   const [failed, setFailed] = useState(false);

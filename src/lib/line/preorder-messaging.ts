@@ -9,6 +9,7 @@ import { getPreorderLinkSettings } from "@/lib/line/preorder-link-settings";
 import { isMemberDisabled } from "@/lib/member/status";
 import { getSiteOrigin } from "@/lib/supabase/config";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { formatPreorderDeadlineDisplay } from "@/lib/preorder-deadline";
 
 // 預購獨立流程 第二期：LINE webhook 的文字訊息處理。刻意跟
 // src/lib/line/livestream-orders.ts（社群連線訂單既有功能，同一個
@@ -84,8 +85,9 @@ async function fetchPreorderProducts(service: SupabaseServiceClient, seriesId: s
 }
 
 function formatDeadlineText(deadline: string | null): string {
-  if (!deadline) return "結單時間未定";
-  return `結單時間：${deadline}`;
+  const display = formatPreorderDeadlineDisplay(deadline);
+  if (!display) return "結單時間未定";
+  return `結單時間：${display}`;
 }
 
 function buildPreorderListFlex(

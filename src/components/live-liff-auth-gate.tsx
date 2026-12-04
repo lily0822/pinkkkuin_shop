@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLiff } from "@/lib/line/use-liff";
 import { LiveErrorScreen } from "@/components/live-error-screen";
 
-type LiffAuthPurpose = "order-window" | "wish" | "bind";
+type LiffAuthPurpose = "order-window" | "wish" | "bind" | "preorder-window";
 
 // LIFF 認人（2026-12-03 新增）：固定網址（liff.line.me/{LIFF_ID}/order
 // 之類，不帶簽章連結 token）打開視窗時顯示這個元件，負責：

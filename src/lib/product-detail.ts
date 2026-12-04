@@ -1,5 +1,6 @@
 import { getProductById, pickDisplayVariant, Product, ProductVariant } from "@/lib/products";
 import { getStorefrontProducts } from "@/lib/storefront-products";
+import { formatPreorderDeadlineDisplay } from "@/lib/preorder-deadline";
 
 export type ProductGalleryImage = {
   url: string;
@@ -196,7 +197,7 @@ function mapSupabaseProduct(row: SupabaseProductRow, galleryImages: ProductGalle
     images: galleryImages.map((image) => image.url),
     description: row.description || "",
     source: "Pinkkkuin",
-    preorder_note: isPreorder && row.deadline ? `預購截止：${row.deadline}` : undefined,
+    preorder_note: isPreorder && row.deadline ? `預購截止：${formatPreorderDeadlineDisplay(row.deadline)}` : undefined,
     variants,
     created_at: row.created_at,
     updated_at: row.updated_at,

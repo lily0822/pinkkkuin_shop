@@ -2,6 +2,39 @@ import "server-only";
 
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 
+// products.deadline 這次（2026-12-04，LINE 預購 LIFF 視窗這輪）從 date
+// 升級成 timestamptz（見 migration 202612040001_preorder_liff_window.sql）
+// ——後台編輯表單的 <input type="datetime-local"> 其實一直都有送時間，
+// 只是資料庫欄位是 date 會把時間部分靜默截斷，這是使用者原本懷疑、
+// 這次查證過確認屬實的真問題。這兩支負責讓「datetime-local 字串」跟
+// 「Supabase timestamptz」之間用台北時區正確換算，不依賴 Postgres
+// session 的 timezone 設定（明確寫死 +08:00，不管資料庫那邊設的是
+// UTC 還是別的，結果都一樣正確）。
+function toTaipeiTimestamptz(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2})?$/.exec(trimmed);
+  if (!match) return null;
+  return `${match[1]}:00+08:00`;
+}
+
+function toTaipeiDatetimeLocalValue(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value || "00";
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
+}
+
 // 比照 .backend-product-publish/lily-backend-Code.gs 裡 syncSupabaseProduct/
 // deleteSupabaseProduct/getProductVariantsForSupabase/supabaseStatus 的邏輯
 // 原樣搬過來，只是從 Apps Script + 自組 REST request 換成直接用
@@ -75,6 +108,9 @@ export type BackendProductPayload = {
   // 現貨商品不會送這兩個欄位。
   seriesId?: string;
   estimatedArrivalDate?: string;
+  // 限購數量（LINE 預購 LIFF 視窗這輪新增）：空白／0／undefined 一律當
+  // 「不限」，寫進 Supabase 是 null，不是 0。
+  preorderLimitQuantity?: number;
   active?: boolean;
   tagIds?: (string | number)[];
   variantsJson?: string;
@@ -329,7 +365,9 @@ export async function saveBackendProduct(
     original_price: summary.originalPrice,
     stock_quantity: productType === "stock" ? summary.totalQuantity : 0,
     preorder_quota: productType === "preorder" ? summary.totalQuantity : null,
-    deadline: productType === "preorder" && product.deadline ? product.deadline : null,
+    deadline: productType === "preorder" ? toTaipeiTimestamptz(product.deadline) : null,
+    preorder_limit_quantity:
+      productType === "preorder" && product.preorderLimitQuantity ? Number(product.preorderLimitQuantity) : null,
     series_id: productType === "preorder" ? seriesId : null,
     estimated_arrival_date: productType === "preorder" && product.estimatedArrivalDate ? product.estimatedArrivalDate : null,
     status: supabaseStatus(product.active, summary.totalQuantity),
@@ -342,12 +380,14 @@ export async function saveBackendProduct(
     .select("id")
     .limit(1);
   if (error && isMissingColumnError(error)) {
-    // products.series_id/estimated_arrival_date（202610180001）還沒套用
-    // 到這個環境——退回沒有這兩個欄位的 upsert，不要讓「商品存檔」這個
-    // 既有功能被這次新增的欄位拖垮。
+    // products.series_id/estimated_arrival_date（202610180001）／
+    // preorder_limit_quantity（202612040001）還沒套用到這個環境——退回
+    // 沒有這些欄位的 upsert，不要讓「商品存檔」這個既有功能被這次新增
+    // 的欄位拖垮。
     const fallbackPayload: Partial<typeof productPayload> = { ...productPayload };
     delete fallbackPayload.series_id;
     delete fallbackPayload.estimated_arrival_date;
+    delete fallbackPayload.preorder_limit_quantity;
     const retry = await supabase.from("products").upsert(fallbackPayload, { onConflict: "legacy_id" }).select("id").limit(1);
     rows = retry.data;
     error = retry.error;
@@ -361,6 +401,7 @@ export async function saveBackendProduct(
     delete fallbackPayload.original_price;
     delete fallbackPayload.series_id;
     delete fallbackPayload.estimated_arrival_date;
+    delete fallbackPayload.preorder_limit_quantity;
     const retry = await supabase.from("products").upsert(fallbackPayload, { onConflict: "legacy_id" }).select("id").limit(1);
     rows = retry.data;
     error = retry.error;
@@ -525,6 +566,7 @@ export type BackendProductListItem = {
   deadline: string;
   seriesId?: string;
   estimatedArrivalDate?: string;
+  preorderLimitQuantity?: number;
   tagIds: string[];
   description: string;
   image: string;
@@ -550,6 +592,7 @@ type RawProductRow = {
   deadline: string | null;
   series_id?: string | null;
   estimated_arrival_date?: string | null;
+  preorder_limit_quantity?: number | null;
   status: string | null;
   created_at: string | null;
   updated_at: string | null;
@@ -595,9 +638,14 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
     listPrice: Number(row.base_price || 0),
     originalPrice: row.original_price != null ? Number(row.original_price) : undefined,
     ...(productType === "stock" ? { quantity } : { quota: quantity }),
-    deadline: row.deadline || "",
+    // 轉成 datetime-local 輸入框要的「YYYY-MM-DDTHH:mm」台北本地時間字串
+    // ——Supabase 回來的是帶時區的 ISO 字串（例如
+    // "2026-12-20T15:00:00+00:00"），直接塞進 <input type="datetime-local">
+    // 的 value 不合法，瀏覽器會顯示空白。
+    deadline: toTaipeiDatetimeLocalValue(row.deadline),
     seriesId: row.series_id || undefined,
     estimatedArrivalDate: row.estimated_arrival_date || undefined,
+    preorderLimitQuantity: row.preorder_limit_quantity != null ? Number(row.preorder_limit_quantity) : undefined,
     tagIds,
     description: row.description || "",
     image,
@@ -622,6 +670,31 @@ function isMissingColumnError(error: { code?: string } | null): boolean {
 // products.series_id/estimated_arrival_date（202610180001）是這輪才加的
 // 新欄位，所以排在最外層一層——比上面所有舊欄位都更可能在某個環境還沒
 // 套用 migration，拿不到就退回下一層（沒有這兩個欄位，但其他都在）。
+// preorder_limit_quantity（202612040001，LINE 預購 LIFF 視窗）是目前
+// 最新加的欄位，排最外層——拿不到就退回下一層（沒有限購欄位，其他都在）。
+const PRODUCT_LIST_SELECT_WITH_LIMIT = [
+  "id",
+  "legacy_id",
+  "name",
+  "description",
+  "image_url",
+  "cost_price",
+  "base_price",
+  "original_price",
+  "stock_quantity",
+  "preorder_quota",
+  "deadline",
+  "series_id",
+  "estimated_arrival_date",
+  "preorder_limit_quantity",
+  "status",
+  "created_at",
+  "updated_at",
+  "product_variants(id,legacy_id,spec,price,cost_price,original_price,stock_quantity,product_url)",
+  "product_images(id,public_id,secure_url,sort_order,is_primary,variant_id)",
+  "product_categories(categories(id,legacy_id))",
+].join(",");
+
 const PRODUCT_LIST_SELECT_WITH_SERIES = [
   "id",
   "legacy_id",
@@ -715,6 +788,7 @@ export async function listBackendProducts(productType: BackendProductType): Prom
   const supabase = createSupabaseServiceClient();
 
   for (const select of [
+    PRODUCT_LIST_SELECT_WITH_LIMIT,
     PRODUCT_LIST_SELECT_WITH_SERIES,
     PRODUCT_LIST_SELECT_WITH_VARIANT_COST_AND_ORIGINAL,
     PRODUCT_LIST_SELECT_WITHOUT_VARIANT_COST_AND_ORIGINAL,

@@ -11,7 +11,7 @@ import { getSiteOrigin } from "@/lib/supabase/config";
 // 網址，不讓整個下單/查詢流程壞掉——這個 fallback 的重要性等同於
 // LIFF 從頭到尾都是「錦上添花」，不是必要路徑。
 export function buildLiveLiffUrl(
-  subPath: "confirm" | "orders" | "bind" | "wish" | "order",
+  subPath: "confirm" | "orders" | "bind" | "wish" | "order" | "preorder",
   token: string,
   extraParams?: Record<string, string>,
 ): string {

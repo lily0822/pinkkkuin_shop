@@ -1,4 +1,5 @@
 import { categories as fallbackCategories, pickDisplayVariant, products as fallbackProducts, Product, ProductTag, ProductVariant } from "@/lib/products";
+import { formatPreorderDeadlineDisplay } from "@/lib/preorder-deadline";
 
 type SupabaseProductRow = {
   id: string;
@@ -183,7 +184,7 @@ export function mapStorefrontProduct(row: SupabaseProductRow): Product {
     images: imagesFromRow(row),
     description: row.description || "",
     source: "Pinkkkuin",
-    preorder_note: isPreorder && row.deadline ? `預購截止：${row.deadline}` : undefined,
+    preorder_note: isPreorder && row.deadline ? `預購截止：${formatPreorderDeadlineDisplay(row.deadline)}` : undefined,
     variants,
     created_at: row.created_at,
     updated_at: row.updated_at,

@@ -44,7 +44,8 @@ export type LivestreamKeywordGroup =
   | "order_query"
   | "photo_confirm"
   | "remittance_cancel"
-  | "wish";
+  | "wish"
+  | "preorder_window";
 
 export const LIVESTREAM_KEYWORD_GROUPS: LivestreamKeywordGroup[] = [
   "bind",
@@ -55,6 +56,7 @@ export const LIVESTREAM_KEYWORD_GROUPS: LivestreamKeywordGroup[] = [
   "photo_confirm",
   "remittance_cancel",
   "wish",
+  "preorder_window",
 ];
 
 export const LIVESTREAM_KEYWORD_GROUP_LABELS: Record<LivestreamKeywordGroup, string> = {
@@ -66,6 +68,7 @@ export const LIVESTREAM_KEYWORD_GROUP_LABELS: Record<LivestreamKeywordGroup, str
   photo_confirm: "傳照片確認觸發詞",
   remittance_cancel: "取消匯款觸發詞",
   wish: "許願觸發詞",
+  preorder_window: "預購視窗觸發詞",
 };
 
 // 社群綁定功能上線這輪：「綁定」「開通」「加入社群」「註冊」從 order
@@ -84,6 +87,7 @@ export const DEFAULT_LIVESTREAM_KEYWORDS: Record<LivestreamKeywordGroup, string[
   photo_confirm: ["傳好了", "好了", "傳完了", "完成"],
   remittance_cancel: ["取消匯款"],
   wish: ["許願", "我要許願"],
+  preorder_window: ["我要預購"],
 };
 
 export type LivestreamKeywords = Record<LivestreamKeywordGroup, string[]>;
@@ -110,6 +114,9 @@ export const DEFAULT_LIVESTREAM_KEYWORD_ENABLED: LivestreamKeywordEnabled = {
   photo_confirm: false,
   remittance_cancel: false,
   wish: false,
+  // 預購 LIFF 視窗是全新獨立功能，使用者要求預設啟用（跟 wish 當初
+  // 「先預設停用等後台手動開」的做法不同，這裡不要照抄 wish 的預設值）。
+  preorder_window: true,
 };
 
 export type LivestreamKeywordSettings = {

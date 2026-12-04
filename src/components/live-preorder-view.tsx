@@ -1,0 +1,812 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+type Tab = "preorder" | "mine" | "pay";
+
+type SeriesItem = {
+  id: string;
+  name: string;
+  coverImageUrl: string;
+  deadline: string | null;
+  deadlineDisplay: string;
+  closed: boolean;
+  productCount: number;
+};
+
+type ProductVariant = { id: string; spec: string; price: number; stock: number };
+
+type ProductItem = {
+  id: string;
+  seriesId: string;
+  name: string;
+  imageUrl: string;
+  price: number | null;
+  priceRange: string | null;
+  quota: number | null;
+  limitQuantity: number | null;
+  myRegisteredQuantity: number;
+  deadline: string | null;
+  closed: boolean;
+  variants: ProductVariant[];
+};
+
+type MineItem = {
+  id: string;
+  orderNo: string;
+  status: string;
+  statusLabel: string;
+  statusTone: string;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  createdAt: string;
+  cancellable: boolean;
+};
+
+type PayItem = {
+  id: string;
+  orderNo: string;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  owed?: number;
+  paidAmount?: number;
+};
+
+type Bank = { key: string; label: string; code: string; account: string };
+
+type Selection = { variantId: string | null; quantity: number };
+
+const STATUS_TONE_STYLE: Record<string, { background: string; borderColor: string; color: string }> = {
+  pending: { background: "#eef0f4", borderColor: "#d7dbe3", color: "#6b7280" },
+  done: { background: "#e9f8ef", borderColor: "#8fd3ae", color: "#2f6b48" },
+  cancelled: { background: "#ffe9e9", borderColor: "#f0a5a5", color: "#b3443f" },
+};
+
+function money(n: number): string {
+  return `NT$ ${Math.round(n).toLocaleString("zh-TW")}`;
+}
+
+function formatOrderTime(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function ChipBadge({ label, tone }: { label: string; tone: string }) {
+  const style = STATUS_TONE_STYLE[tone] || STATUS_TONE_STYLE.pending;
+  return (
+    <span
+      className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+      style={{ background: style.background, border: `1px solid ${style.borderColor}`, color: style.color }}
+    >
+      {label}
+    </span>
+  );
+}
+
+function PersonIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <circle cx="12" cy="8" r="4" fill="currentColor" />
+      <path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z" fill="currentColor" />
+    </svg>
+  );
+}
+
+const TAB_LABELS: Record<Tab, string> = { preorder: "預購", mine: "我的訂單", pay: "匯款" };
+
+export function LivePreorderView({ token, initialTab }: { token: string; initialTab: Tab }) {
+  const [bindingLoaded, setBindingLoaded] = useState(false);
+  const [myBindingName, setMyBindingName] = useState<string | null>(null);
+  const [bindUrl, setBindUrl] = useState("");
+  const [showBindPrompt, setShowBindPrompt] = useState(false);
+  const [myItemCount, setMyItemCount] = useState(0);
+
+  const [series, setSeries] = useState<SeriesItem[]>([]);
+  const [products, setProducts] = useState<ProductItem[]>([]);
+  const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
+  const [selections, setSelections] = useState<Record<string, Selection>>({});
+
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [toast, setToast] = useState("");
+
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+
+  // ----- 我的訂單分頁 -----
+  const [mineItems, setMineItems] = useState<MineItem[]>([]);
+  const [mineLoading, setMineLoading] = useState(false);
+  const [mineLoaded, setMineLoaded] = useState(false);
+  const [mineFilter, setMineFilter] = useState("");
+  const [cancelTarget, setCancelTarget] = useState<MineItem | null>(null);
+
+  // ----- 匯款分頁 -----
+  const [payLoaded, setPayLoaded] = useState(false);
+  const [payLoading, setPayLoading] = useState(false);
+  const [unpaidItems, setUnpaidItems] = useState<PayItem[]>([]);
+  const [paidItems, setPaidItems] = useState<PayItem[]>([]);
+  const [unpaidTotal, setUnpaidTotal] = useState(0);
+  const [paidTotal, setPaidTotal] = useState(0);
+  const [banks, setBanks] = useState<Bank[]>([]);
+  const [selectedBankKey, setSelectedBankKey] = useState("");
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [payAmount, setPayAmount] = useState("");
+  const [payLast5, setPayLast5] = useState("");
+  const [payError, setPayError] = useState("");
+  const [paySubmitting, setPaySubmitting] = useState(false);
+  const [payDone, setPayDone] = useState(false);
+
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ startX: number; scrollLeft: number; moved: boolean } | null>(null);
+
+  function showToast(text: string) {
+    setToast(text);
+    window.setTimeout(() => setToast((current) => (current === text ? "" : current)), 2400);
+  }
+
+  const loadBootstrap = useCallback(async () => {
+    try {
+      const response = await fetch(`/api/live/preorder?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+      const result = (await response.json().catch(() => null)) as
+        | {
+            ok?: boolean;
+            error?: string;
+            myBindingName?: string | null;
+            bindUrl?: string;
+            myItemCount?: number;
+            series?: SeriesItem[];
+            products?: ProductItem[];
+          }
+        | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "視窗讀取失敗，請稍後再試。");
+      setMyBindingName(result.myBindingName ?? null);
+      setBindUrl(result.bindUrl || "");
+      setMyItemCount(result.myItemCount || 0);
+      const seriesList = result.series || [];
+      setSeries(seriesList);
+      setProducts(result.products || []);
+      const firstOpen = seriesList.find((s) => !s.closed) || seriesList[0] || null;
+      setSelectedSeriesId((current) => current || firstOpen?.id || null);
+      setBindingLoaded(true);
+    } catch {
+      setBindingLoaded(true);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    loadBootstrap();
+  }, [loadBootstrap]);
+
+  const loadMine = useCallback(async () => {
+    setMineLoading(true);
+    try {
+      const response = await fetch(`/api/live/preorder/items?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; items?: MineItem[] } | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "訂單讀取失敗，請稍後再試。");
+      setMineItems(result.items || []);
+      setMineLoaded(true);
+    } catch {
+      setMineLoaded(true);
+    } finally {
+      setMineLoading(false);
+    }
+  }, [token]);
+
+  const loadPay = useCallback(async () => {
+    setPayLoading(true);
+    try {
+      const response = await fetch(`/api/live/preorder/remittance?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+      const result = (await response.json().catch(() => null)) as
+        | { ok?: boolean; error?: string; unpaidItems?: PayItem[]; paidItems?: PayItem[]; unpaidTotal?: number; paidTotal?: number; banks?: Bank[] }
+        | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款資料讀取失敗，請稍後再試。");
+      setUnpaidItems(result.unpaidItems || []);
+      setPaidItems(result.paidItems || []);
+      setUnpaidTotal(result.unpaidTotal || 0);
+      setPaidTotal(result.paidTotal || 0);
+      setBanks(result.banks || []);
+      setPayLoaded(true);
+    } catch {
+      setPayLoaded(true);
+    } finally {
+      setPayLoading(false);
+    }
+  }, [token]);
+
+  function switchTab(next: Tab) {
+    setTab(next);
+    if (next === "mine" && !mineLoaded) loadMine();
+    if (next === "pay" && !payLoaded) loadPay();
+  }
+
+  useEffect(() => {
+    if (initialTab === "mine") loadMine();
+    if (initialTab === "pay") loadPay();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在首次掛載依初始分頁預載一次
+  }, []);
+
+  function handleOpenComposerGate(): boolean {
+    if (!bindingLoaded) return false;
+    if (!myBindingName) {
+      setShowBindPrompt(true);
+      return false;
+    }
+    return true;
+  }
+
+  // ----- 系列橫向滑動：手動拖曳，拖曳距離>4px才算拖曳、不觸發點擊 -----
+  function handleScrollerPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    const el = scrollerRef.current;
+    if (!el) return;
+    dragRef.current = { startX: event.clientX, scrollLeft: el.scrollLeft, moved: false };
+  }
+  function handleScrollerPointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    const el = scrollerRef.current;
+    const drag = dragRef.current;
+    if (!el || !drag) return;
+    const delta = event.clientX - drag.startX;
+    if (Math.abs(delta) > 4) drag.moved = true;
+    if (drag.moved) el.scrollLeft = drag.scrollLeft - delta;
+  }
+  function handleScrollerPointerUp() {
+    dragRef.current = null;
+  }
+  function handleSelectSeries(seriesId: string) {
+    if (dragRef.current?.moved) return;
+    setSelectedSeriesId(seriesId);
+  }
+
+  function updateSelection(productId: string, patch: Partial<Selection>) {
+    setSelections((prev) => {
+      const current = prev[productId] || { variantId: null, quantity: 0 };
+      return { ...prev, [productId]: { ...current, ...patch } };
+    });
+  }
+
+  function selectionFor(product: ProductItem): Selection {
+    const current = selections[product.id];
+    if (current) return current;
+    return { variantId: product.variants[0]?.id || null, quantity: 0 };
+  }
+
+  function stockLeftFor(product: ProductItem, variantId: string | null): number {
+    if (product.variants.length) {
+      const variant = product.variants.find((v) => v.id === variantId);
+      return variant?.stock ?? 0;
+    }
+    return product.quota ?? 0;
+  }
+
+  function limitReachedFor(product: ProductItem, nextQuantity: number): boolean {
+    if (product.limitQuantity == null) return false;
+    return product.myRegisteredQuantity + nextQuantity > product.limitQuantity;
+  }
+
+  function changeQuantity(product: ProductItem, delta: number) {
+    if (!handleOpenComposerGate()) return;
+    if (product.closed) return;
+    const selection = selectionFor(product);
+    const stockLeft = stockLeftFor(product, selection.variantId);
+    const next = Math.max(0, selection.quantity + delta);
+    if (next > stockLeft) return;
+    if (limitReachedFor(product, next)) return;
+    updateSelection(product.id, { quantity: next });
+  }
+
+  function changeVariant(product: ProductItem, variantId: string) {
+    const stockLeft = stockLeftFor(product, variantId);
+    updateSelection(product.id, { variantId, quantity: Math.min(selectionFor(product).quantity, stockLeft) });
+  }
+
+  const selectedEntries = Object.entries(selections).filter(([, selection]) => selection.quantity > 0);
+  const totalQuantity = selectedEntries.reduce((sum, [, selection]) => sum + selection.quantity, 0);
+  const totalAmount = selectedEntries.reduce((sum, [productId, selection]) => {
+    const product = products.find((p) => p.id === productId);
+    if (!product) return sum;
+    const unitPrice = product.variants.length ? product.variants.find((v) => v.id === selection.variantId)?.price || 0 : product.price || 0;
+    return sum + unitPrice * selection.quantity;
+  }, 0);
+
+  async function handleSubmitPreorder() {
+    if (!handleOpenComposerGate()) return;
+    setSubmitError("");
+    if (!selectedEntries.length) return;
+
+    setSubmitting(true);
+    try {
+      const items = selectedEntries.map(([productId, selection]) => ({
+        productId,
+        variantId: selection.variantId,
+        quantity: selection.quantity,
+      }));
+      const response = await fetch("/api/live/preorder/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, items }),
+      });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; orderNo?: string } | null;
+      if (!response.ok || !result?.ok) {
+        setSubmitError(result?.error || "送出失敗，請稍後再試一次。");
+        return;
+      }
+      setSelections({});
+      showToast(`預購已送出（${result.orderNo || ""}）`);
+      switchTab("mine");
+      loadMine();
+      loadBootstrap();
+    } catch {
+      setSubmitError("送出失敗，請稍後再試一次。");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleConfirmCancel() {
+    if (!cancelTarget) return;
+    const target = cancelTarget;
+    setCancelTarget(null);
+    try {
+      const response = await fetch(`/api/live/preorder/${encodeURIComponent(target.id)}?token=${encodeURIComponent(token)}`, { method: "DELETE" });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "取消失敗，請稍後再試。");
+      setMineItems((prev) => prev.filter((item) => item.id !== target.id));
+      showToast(`已取消 ${target.orderNo}`);
+      loadBootstrap();
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "取消失敗，請稍後再試。");
+    }
+  }
+
+  function toggleChecked(id: string) {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  const checkedTotal = unpaidItems.filter((item) => checkedIds.has(item.id)).reduce((sum, item) => sum + (item.owed || 0), 0);
+
+  async function handleSubmitRemittance() {
+    setPayError("");
+    if (!checkedIds.size) {
+      setPayError("請至少勾選一項商品。");
+      return;
+    }
+    if (!selectedBankKey) {
+      setPayError("請選擇匯款銀行。");
+      return;
+    }
+    if (!/^\d{5}$/.test(payLast5)) {
+      setPayError("轉帳帳號末五碼要是 5 位數字。");
+      return;
+    }
+    if (!/^\d+$/.test(payAmount.trim()) || Number(payAmount) <= 0) {
+      setPayError("請輸入你實際匯款的正整數金額。");
+      return;
+    }
+
+    setPaySubmitting(true);
+    try {
+      const response = await fetch("/api/live/preorder/remittance/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, orderItemIds: [...checkedIds], bankKey: selectedBankKey, amount: Number(payAmount), last5: payLast5 }),
+      });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款申報失敗，請稍後再試一次。");
+      setPayDone(true);
+      setCheckedIds(new Set());
+      loadPay();
+      loadBootstrap();
+    } catch (error) {
+      setPayError(error instanceof Error ? error.message : "匯款申報失敗，請稍後再試一次。");
+    } finally {
+      setPaySubmitting(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!cancelTarget) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setCancelTarget(null);
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [cancelTarget]);
+
+  const mineFiltered = mineFilter ? mineItems.filter((item) => item.statusLabel === mineFilter) : mineItems;
+  const seriesProducts = products.filter((p) => p.seriesId === selectedSeriesId);
+  const currentSeries = series.find((s) => s.id === selectedSeriesId) || null;
+
+  return (
+    <main className="max-w-full overflow-x-hidden px-4 pb-10 pt-3">
+      <div className="mx-auto w-full max-w-md space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="truncate text-base font-black text-penguin-gray">{TAB_LABELS[tab]}</h1>
+          <span className="flex max-w-[112px] shrink-0 items-center gap-1 text-xs font-bold text-penguin-gray">
+            <PersonIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{bindingLoaded ? myBindingName || "未綁定" : "..."}</span>
+          </span>
+        </div>
+
+        {showBindPrompt ? (
+          <section className="rounded-2xl border-2 border-penguin-pink-dark bg-penguin-pink-light p-4">
+            <h2 className="text-sm font-black text-penguin-gray">請先綁定社群帳號</h2>
+            <p className="mt-1 text-xs font-bold text-penguin-gray">綁定一次就好，賣家才認得出你是誰。</p>
+            <div className="mt-3 flex items-center gap-2">
+              <button type="button" onClick={() => bindUrl && (window.location.href = bindUrl)} className="h-[30px] rounded-full bg-penguin-pink-dark px-4 text-xs font-black text-white">
+                前往綁定
+              </button>
+              <button type="button" onClick={() => setShowBindPrompt(false)} className="h-[30px] rounded-full border-2 border-penguin-peach px-4 text-xs font-bold text-penguin-gray">
+                取消
+              </button>
+            </div>
+          </section>
+        ) : (
+          <>
+            <div className="grid grid-cols-3 rounded-full border-2 border-penguin-peach bg-white p-1 text-xs font-bold text-penguin-gray">
+              <button type="button" onClick={() => switchTab("preorder")} className={`rounded-full py-1.5 ${tab === "preorder" ? "bg-penguin-pink-dark text-white" : ""}`}>
+                預購
+              </button>
+              <button type="button" onClick={() => switchTab("mine")} className={`relative rounded-full py-1.5 ${tab === "mine" ? "bg-penguin-pink-dark text-white" : ""}`}>
+                我的訂單
+                {myItemCount > 0 ? (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                    {myItemCount}
+                  </span>
+                ) : null}
+              </button>
+              <button type="button" onClick={() => switchTab("pay")} className={`rounded-full py-1.5 ${tab === "pay" ? "bg-penguin-pink-dark text-white" : ""}`}>
+                匯款
+              </button>
+            </div>
+
+            {tab === "preorder" ? (
+              <section className="space-y-3">
+                <div
+                  ref={scrollerRef}
+                  className="hide-scrollbar flex touch-pan-y gap-2 overflow-x-auto pb-1"
+                  style={{ scrollSnapType: "x proximity" }}
+                  onPointerDown={handleScrollerPointerDown}
+                  onPointerMove={handleScrollerPointerMove}
+                  onPointerUp={handleScrollerPointerUp}
+                  onPointerCancel={handleScrollerPointerUp}
+                >
+                  {series.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelectSeries(item.id)}
+                      className="shrink-0 text-left"
+                      style={{ width: 132, scrollSnapAlign: "start", opacity: item.closed ? 0.55 : 1 }}
+                    >
+                      <div
+                        className="relative h-[132px] w-[132px] overflow-hidden rounded-xl bg-penguin-pink-light"
+                        style={selectedSeriesId === item.id ? { outline: "2px solid var(--pink-dark)" } : undefined}
+                      >
+                        {item.coverImageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={item.coverImageUrl} alt="" className="h-full w-full object-cover" />
+                        ) : null}
+                        {item.closed ? (
+                          <span className="absolute left-1 top-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-xs font-bold text-penguin-gray">{item.name}</p>
+                      <p className="text-[10px] font-bold text-gray-400">{item.deadlineDisplay ? `${item.deadlineDisplay} 截止` : "截止時間未定"}</p>
+                    </button>
+                  ))}
+                </div>
+
+                {currentSeries ? (
+                  <div className="flex items-center justify-between text-xs font-bold text-penguin-gray">
+                    <span>{currentSeries.deadlineDisplay ? `${currentSeries.deadlineDisplay} 截止` : "截止時間未定"}</span>
+                    <span>{currentSeries.closed ? "此系列已截止，只能查看" : `共 ${currentSeries.productCount} 款`}</span>
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-3 gap-2">
+                  {seriesProducts.map((product) => {
+                    const selection = selectionFor(product);
+                    const stockLeft = stockLeftFor(product, selection.variantId);
+                    const limitFull = product.limitQuantity != null && product.myRegisteredQuantity >= product.limitQuantity;
+                    const priceText = product.variants.length ? (product.priceRange ? `$${product.priceRange}` : "") : money(product.price || 0).replace("NT$ ", "$");
+                    return (
+                      <div key={product.id} className="rounded-xl border border-penguin-peach bg-white p-1.5">
+                        <div className="relative aspect-square overflow-hidden rounded-lg bg-penguin-pink-light" style={selection.quantity > 0 ? { outline: "2px solid var(--pink-dark)" } : undefined}>
+                          {product.imageUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={product.imageUrl} alt="" className="h-full w-full object-cover" />
+                          ) : null}
+                          {product.limitQuantity != null ? (
+                            <span className="absolute left-1 top-1 rounded-md bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-white">
+                              限購 {product.limitQuantity}
+                              {limitFull ? " 已滿" : ""}
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-[11px] font-bold leading-tight text-penguin-gray">{product.name}</p>
+                        <div className="mt-1 flex items-center justify-between gap-1">
+                          <span className="text-xs font-black text-penguin-pink-dark">{priceText}</span>
+                          {product.variants.length > 1 ? (
+                            <select
+                              value={selection.variantId || ""}
+                              onChange={(event) => changeVariant(product, event.target.value)}
+                              className="h-6 w-[64px] rounded-md border border-penguin-peach bg-white text-[10px] font-bold text-penguin-gray"
+                              disabled={product.closed}
+                            >
+                              {product.variants.map((variant) => (
+                                <option key={variant.id} value={variant.id}>
+                                  {variant.spec}
+                                </option>
+                              ))}
+                            </select>
+                          ) : null}
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            disabled={product.closed || selection.quantity <= 0}
+                            onClick={() => changeQuantity(product, -1)}
+                            className="flex h-6 w-6 items-center justify-center rounded-full border border-penguin-peach text-xs font-bold text-penguin-pink-dark disabled:opacity-40"
+                          >
+                            －
+                          </button>
+                          <b className="w-5 text-center text-xs font-bold text-penguin-gray">{selection.quantity}</b>
+                          <button
+                            type="button"
+                            disabled={product.closed || selection.quantity >= stockLeft || limitReachedFor(product, selection.quantity + 1)}
+                            onClick={() => changeQuantity(product, 1)}
+                            className="flex h-6 w-6 items-center justify-center rounded-full border border-penguin-peach text-xs font-bold text-penguin-pink-dark disabled:opacity-40"
+                          >
+                            ＋
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {!seriesProducts.length ? <p className="col-span-3 py-6 text-center text-xs font-bold text-gray-400">這個系列目前沒有商品</p> : null}
+                </div>
+
+                {submitError ? <p className="text-xs font-bold text-red-500">{submitError}</p> : null}
+              </section>
+            ) : null}
+
+            {tab === "mine" ? (
+              <section className="space-y-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="min-w-0 rounded-2xl border border-penguin-peach bg-white p-3">
+                    <p className="truncate text-xs font-bold text-gray-400">尚未匯款</p>
+                    <p className="truncate text-lg font-black text-amber-600">{money(unpaidTotal)}</p>
+                  </div>
+                  <div className="min-w-0 rounded-2xl border border-penguin-peach bg-white p-3">
+                    <p className="truncate text-xs font-bold text-gray-400">已匯款</p>
+                    <p className="truncate text-lg font-black text-green-600">{money(paidTotal)}</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="rounded-t-xl rounded-bl-none rounded-br-xl border border-penguin-peach bg-penguin-pink-light px-3 py-1 text-xs font-bold text-penguin-pink-dark">
+                    全部商品
+                  </span>
+                  <select
+                    value={mineFilter}
+                    onChange={(event) => setMineFilter(event.target.value)}
+                    className="ml-auto h-8 rounded-lg border border-penguin-peach bg-white px-2 text-xs font-bold text-penguin-gray"
+                    aria-label="篩選狀態"
+                  >
+                    <option value="">全部</option>
+                    <option value="預購中">預購中</option>
+                    <option value="已確認購買">已確認購買</option>
+                    <option value="已到貨">已到貨</option>
+                    <option value="已取消">已取消</option>
+                  </select>
+                </div>
+
+                {mineLoading ? (
+                  <p className="py-6 text-center text-xs font-bold text-gray-400">載入中...</p>
+                ) : !mineFiltered.length ? (
+                  <p className="py-6 text-center text-xs font-bold text-gray-400">沒有符合的商品</p>
+                ) : (
+                  <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
+                    {mineFiltered.map((item) => (
+                      <div key={item.id} className="p-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-black text-penguin-gray">{item.orderNo}</span>
+                          <ChipBadge label={item.statusLabel} tone={item.statusTone} />
+                          <span className="ml-auto shrink-0 text-[10px] font-bold text-gray-400">{formatOrderTime(item.createdAt)}</span>
+                        </div>
+                        <p className="mt-1 text-xs font-bold text-penguin-gray">
+                          {item.productName} × {item.quantity}
+                        </p>
+                        <div className="mt-1 flex items-center gap-2">
+                          <span className="text-xs font-bold text-gray-500">{money(item.unitPrice * item.quantity)}</span>
+                          {item.cancellable ? (
+                            <button
+                              type="button"
+                              onClick={() => setCancelTarget(item)}
+                              className="ml-auto shrink-0 rounded-lg border border-[#f4c4c4] bg-[#fde8e8] px-2 py-1 text-[11px] font-bold text-[#b3302f]"
+                            >
+                              取消
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ) : null}
+
+            {tab === "pay" ? (
+              <section className="space-y-3">
+                <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-700">
+                  只有已確認購買的商品可以匯款。勾選這次要匯的商品，金額會自動加總。
+                </p>
+
+                {payLoading ? (
+                  <p className="py-6 text-center text-xs font-bold text-gray-400">載入中...</p>
+                ) : payDone ? (
+                  <div className="rounded-2xl border border-green-200 bg-green-50 p-3 text-center text-xs font-bold text-green-700">
+                    已收到你的匯款資料，我們會盡快核對，謝謝你！
+                  </div>
+                ) : (
+                  <>
+                    {unpaidItems.length ? (
+                      <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
+                        {unpaidItems.map((item) => (
+                          <label key={item.id} className="flex items-center gap-2 p-3 text-xs font-bold text-penguin-gray">
+                            <input type="checkbox" checked={checkedIds.has(item.id)} onChange={() => toggleChecked(item.id)} className="h-4 w-4" />
+                            <span className="min-w-0 flex-1 truncate">
+                              {item.productName} × {item.quantity}
+                            </span>
+                            <span className="shrink-0 text-amber-600">{money(item.owed || 0)}</span>
+                          </label>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有待匯款的商品</p>
+                    )}
+
+                    <div className="rounded-2xl border border-penguin-peach bg-white p-3">
+                      <p className="text-xs font-bold text-gray-400">已勾選應匯金額</p>
+                      <p className="text-lg font-black text-penguin-pink-dark">{money(checkedTotal)}</p>
+                    </div>
+
+                    <div>
+                      <p className="mb-1.5 text-xs font-bold text-penguin-gray">匯到哪一家銀行？</p>
+                      <div className="grid grid-cols-3 gap-2">
+                        {banks.map((bank) => (
+                          <button
+                            key={bank.key}
+                            type="button"
+                            onClick={() => setSelectedBankKey(bank.key)}
+                            className={`min-w-0 truncate rounded-xl border-2 py-2 text-sm font-bold ${selectedBankKey === bank.key ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark" : "border-penguin-peach text-penguin-gray"}`}
+                          >
+                            {bank.label}
+                          </button>
+                        ))}
+                      </div>
+                      {selectedBankKey ? (
+                        <div className="mt-2 flex items-center gap-2 rounded-xl border border-dashed border-penguin-peach px-3 py-2 text-sm font-bold text-penguin-gray">
+                          <span className="min-w-0 flex-1 break-all">
+                            ({banks.find((b) => b.key === selectedBankKey)?.code})　{banks.find((b) => b.key === selectedBankKey)?.account}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const bank = banks.find((b) => b.key === selectedBankKey);
+                              if (!bank) return;
+                              try {
+                                await navigator.clipboard.writeText(bank.account);
+                                showToast("已複製帳號");
+                              } catch {
+                                showToast("複製失敗，請手動選取帳號文字");
+                              }
+                            }}
+                            className="ml-auto shrink-0 rounded-lg border border-penguin-peach px-2 py-1 text-xs font-bold text-penguin-pink-dark"
+                          >
+                            複製
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="min-w-0">
+                      <label className="mb-1 block text-xs font-bold text-penguin-gray">你匯的金額</label>
+                      <div className="flex min-w-0 items-center gap-1 rounded-xl border-2 border-penguin-peach px-3 py-1.5">
+                        <span className="shrink-0 text-xs text-gray-400">NT$</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="輸入你實際匯款的金額"
+                          value={payAmount}
+                          onChange={(event) => setPayAmount(event.target.value.replace(/\D/g, ""))}
+                          className="min-w-0 w-full flex-1 border-0 text-base font-bold text-penguin-gray outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="min-w-0">
+                      <label className="mb-1 block text-xs font-bold text-penguin-gray">帳號末五碼</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={5}
+                        placeholder="例如 31201"
+                        value={payLast5}
+                        onChange={(event) => setPayLast5(event.target.value.replace(/\D/g, "").slice(0, 5))}
+                        className="h-10 w-full min-w-0 rounded-xl border-2 border-penguin-peach px-3 text-base font-bold text-penguin-gray outline-none"
+                      />
+                    </div>
+
+                    {payError ? <p className="text-xs font-bold text-red-500">{payError}</p> : null}
+
+                    <button
+                      type="button"
+                      onClick={handleSubmitRemittance}
+                      disabled={paySubmitting}
+                      className="h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {paySubmitting ? "送出中..." : "我已匯款"}
+                    </button>
+                  </>
+                )}
+              </section>
+            ) : null}
+          </>
+        )}
+      </div>
+
+      {tab === "preorder" && !showBindPrompt ? (
+        <div
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-[#eee] bg-white px-4 py-2.5"
+          style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
+        >
+          <div className="mx-auto flex max-w-md items-center gap-3">
+            <span className="shrink-0 text-xs font-bold text-penguin-gray">
+              共 {totalQuantity} 件／合計 {money(totalAmount)}
+            </span>
+            <button
+              type="button"
+              onClick={handleSubmitPreorder}
+              disabled={submitting || !selectedEntries.length}
+              className="h-11 flex-1 rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {submitting ? "送出中..." : "送出預購"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {cancelTarget ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={(event) => event.target === event.currentTarget && setCancelTarget(null)}>
+          <div className="w-full max-w-xs rounded-2xl bg-white p-4">
+            <h2 className="text-sm font-black text-penguin-gray">確定要取消 {cancelTarget.orderNo} 嗎？</h2>
+            <p className="mt-2 text-xs font-bold text-gray-400">取消後這個商品會從訂單裡拿掉，無法復原。</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => setCancelTarget(null)} className="h-9 flex-1 rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray">
+                不取消
+              </button>
+              <button type="button" onClick={handleConfirmCancel} className="h-9 flex-1 rounded-full bg-red-500 text-xs font-black text-white">
+                確定取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div className="fixed inset-x-4 bottom-20 z-50 mx-auto max-w-xs rounded-xl bg-penguin-gray px-4 py-2.5 text-center text-xs font-bold text-white shadow-lg">{toast}</div>
+      ) : null}
+    </main>
+  );
+
+  function handleOpenComposerGateCheck(): boolean {
+    return bindingLoaded && Boolean(myBindingName);
+  }
+}

@@ -21,7 +21,12 @@ const TTL_MS = 60 * 60 * 1000;
 // 三分頁合一），跟舊流程的 order-confirm（/live/confirm 傳照片確認頁）
 // order-edit（/live/orders 查詢/取消舊頁）刻意是不同 purpose，互不相通
 // ——新舊兩套流程並存期間，任何一邊的連結都不該能冒充另一邊使用。
-export type LivestreamMagicLinkPurpose = "order-confirm" | "order-edit" | "bind" | "wish" | "order-window";
+// preorder-window：2026-12-04 新增的「LINE 預購 LIFF 視窗」，跟其他
+// purpose 一樣互不相通——這個視窗背後的身分模型跟 order-window/wish
+// 完全不同（server 端另外用 line_user_id 透過 member_line_accounts 找/
+// 建會員帳號，見 src/lib/line/preorder-window-data.ts），但「簽章連結
+// token 本身長什麼樣子」這套機制刻意沿用，不另外寫一份。
+export type LivestreamMagicLinkPurpose = "order-confirm" | "order-edit" | "bind" | "wish" | "order-window" | "preorder-window";
 
 type LivestreamMagicLinkPayload = {
   lineUserId: string;
