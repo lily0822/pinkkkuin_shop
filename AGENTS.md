@@ -220,6 +220,11 @@ See `docs/risk-review.md` for the full list. Highest-priority risks:
     functions stay callable by `anon`/`authenticated` until the
     2026-11-11 cleanup (see `supabase/manual-fixes/
     202611110003_lock_down_function_grants.sql`); do not repeat it.
+13. When adding a backend page or feature, use the shared components and
+    icon library in `docs/backend-ui-standard.md`; do not build another
+    one-off delete button, edit button, date input, status pill, or table
+    style. If a needed component is missing, add it to the shared
+    components first, then use it.
 
 ## Module Documentation
 
@@ -241,6 +246,8 @@ Read these before touching the related area:
 - `docs/module-exchange-rates.md` - exchange-rate UI
 - `docs/module-legacy-portal.md` - legacy portal pages
 - `docs/module-admin-push-pwa.md` - backend PWA and Web Push admin notifications
+- `docs/backend-ui-standard.md` - backend shared component rules (sizing,
+  icons, text color, datetime, tables)
 
 ## Deployment Guardrails
 
