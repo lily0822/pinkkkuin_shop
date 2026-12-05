@@ -476,35 +476,51 @@
 
 ---
 
-## 七之四、後台統一元件改版（2026-12-05 新增，**進行中，分段做**，取代上一份「後台預購：系列列表調整」裡跟這份重疊的部分——折扣改折數/下單狀態/貨運狀態/不限名額這四項以這份的最新說法為準，只在本機）
+## 七之四、後台統一元件改版（2026-12-05，**全部段落已完成並 commit，只在本機，沒有 push、沒有部署到任何環境**；取代上一份「後台預購：系列列表調整」裡跟這份重疊的部分——折扣改折數/下單狀態/貨運狀態/不限名額這四項以這份的最新說法為準）
 
-這是目前最大的一個分段任務，使用者明確同意分段 commit。切分計畫：①基礎建設（共用CSS變數/元件class＋SVG圖示庫，純新增）②日期時間元件（JS邏輯，先不接任何頁面）③套用到預購系列管理＋預購商品管理（含這次更新版的下單/貨運狀態、折扣改折數migration、不限名額）④全站圖示/按鈕/表格逐頁替換（會再拆更多子段）。**只改 `.backend-product-publish/lily-backend.html` 這一個檔案**（除非到③才會新增SQL）。
+分段做完：①基礎建設 ②日期時間元件 JS ③套用到預購系列管理＋預購商品管理（含下單/貨運狀態、折扣改折數 migration、不限名額、批量新增預購商品重新設計）④全站圖示/按鈕統一（編輯/刪除、關閉/清除、展開/收合、上傳/Excel/相機、顯示隱藏開關、集運帳表按鈕、零星關閉/移除變體）。另外插進來修過一個第③段自己造成的 bug（編輯系列會洗掉狀態），以及文件化任務（`docs/backend-ui-standard.md` + AGENTS.md）。詳細清單見文末「本輪 commit 總表」。
 
-### 第①段：基礎建設（已完成，`node --check` 通過，CSS 花括號配平衡確認過）
+### 第①②段：共用元件基礎建設＋日期時間元件 JS（已完成，沒有任何既有頁面呼叫過）
 
-- 新增 CSS 變數：`--primary`(直接 `var(--primary-color)`，沒有另立新主色)、`--primary-soft`/`--trash-bg`/`--trash-fg`/`--text`/`--muted`/`--text-th`/`--link`/`--ok-fg`/`--ok-bg`/`--warn-fg`/`--warn-bg`/`--bad-fg`/`--bad-bg`/`--info-fg`/`--info-bg`/`--rv-fg`/`--rv-bg`/`--h`(34px)/`--r`(10px)。深色模式比照既有 `--cr-*` 的做法用 `@media (prefers-color-scheme: dark)` 覆寫（這個後台本來就沒有手動切換深色的開關，純跟系統設定）。**`--primary-hover` 沒有重新定義**——上面既有 `:root` 已經有這個名稱（`#cf5d88`），這次直接沿用，第一版曾經不小心寫成 `var(--primary-hover)` 參照自己造成循環定義，寫的時候就發現並改掉了。
-- 新增共用 class：`.ctl`（輸入框/下拉共用，含 select 去掉瀏覽器箭頭換成粉色 SVG 箭頭）、`.w-s/.w-m/.w-l/.w-grow`（4 檔寬度）、`.btn`/`.btn-sm`（含 primary/secondary/soft/success/line/danger 六種）、`.ibtn`（32×32 圖示按鈕，含 edit/trash/expand/search-go/clear）、`.pill`（ok/warn/bad/info/rv/gray 六色）、`.ck`（16px 核取框）、`.sw`（開關）、`.chip-f`（篩選膠囊）、`.pager`、`table.std`＋`.std-wrap`（表格）、`.mh/.mb/.mf`（彈窗內部版面，疊加在既有 `.modal-header/-body/-footer` 上，不取代）、`.tabs/.tab`、`.seg`（近期/長期切換）、`.field`、`.stepper`、`.tag`、`.drop`、`.thumb`/`.thumb-wrap`、`.alert`、`.empty2`、`.spin2`、`.menu2`、`.stat`、`.card2`、日期時間彈窗殼 `.dt-pop`/`.dt-wrap`（手機版 `.dt-drawer`/`.dt-drawer-mask`，只在 `max-width:768px`，沒有動到既有手機版規則）、日本出貨 `.jaship`。
-- 新增 SVG 圖示庫：`<body>` 開頭一個 `display:none` 的 `<svg><defs>` 放 35 個 `<symbol id="i-xxx">`（逐個數過確認剛好 35 個，名稱跟使用者規格列表逐一對應），各頁用 `<svg class="isvg"><use href="#i-xxx"/></svg>` 引用。線條風格（stroke，不填色），`i-more`/`i-drag` 是實心點，在各自 `<symbol>` 內用 `fill="currentColor" stroke="none"` 蓋掉外層線條風格設定，不依賴 CSS 層疊順序（避免以後其他 CSS 規則不小心把這兩個圖示的填色蓋掉）。
-- **這一段刻意沒有改動任何既有頁面的 HTML/JS**——新 class/圖示目前沒有任何呼叫點，純粹是先把底層建好，確認不會把現有畫面弄壞。4 段既有 `<script>` 原樣通過語法檢查（因為真的沒改到）。
+- CSS 變數：`--primary`/`--primary-soft`/`--trash-bg`/`--trash-fg`/`--text`/`--muted`/`--text-th`/`--link`/`--ok-fg`/`--ok-bg`/`--warn-fg`/`--warn-bg`/`--bad-fg`/`--bad-bg`/`--info-fg`/`--info-bg`/`--rv-fg`/`--rv-bg`/`--h`(34px)/`--r`(10px)，深色模式用 `@media (prefers-color-scheme: dark)` 覆寫。
+- 共用 class：`.ctl`/`.w-s/.w-m/.w-l/.w-grow`/`.btn`/`.btn-sm`/`.ibtn`/`.pill`/`.ck`/`.sw`/`.chip-f`/`.pager`/`table.std`+`.std-wrap`/`.mh/.mb/.mf`/`.tabs/.tab`/`.seg`/`.field`/`.stepper`/`.tag`/`.drop`/`.thumb`+`.thumb-wrap`/`.alert`/`.empty2`/`.spin2`/`.menu2`/`.stat`/`.card2`/`.chev-toggle`（第④段展開收合統一時新增）。35 個 SVG 圖示 sprite（`<body>`開頭）。完整清單跟用途對照見 **`docs/backend-ui-standard.md`**（第④段結束後新增的規範文件，之後新增後台頁面要先看這份，不要另刻一套）。
+- 日期時間元件：`initDatetimeField(inputEl, opts)` + `maskD/T/DT()` + `parseD/T/DT()`，全站共用一份彈窗 DOM，手機版（`≤768px`）改底部抽屜。`pickChip3()` 單選 chip 群共用小工具。
+- **現況落差（誠實記錄，不是忘記做）**：這兩個元件目前**完全沒有任何既有輸入框在用**——「預購系列管理」的收單時間還是原生 `datetime-local`，日本出貨旬份還是原生 `<select>`，沒有換成日期時間元件/`.chip3`。第③段套用時只做了欄位/狀態/表格那部分，沒有把這兩個元件接上去。這是已知、還沒排進度的落差。
 
-### 第②段：日期時間元件 JS 邏輯（已完成，`node --check` 通過，還沒接到任何頁面）
+### 第③段：套用到預購系列管理＋預購商品管理（已完成）
 
-- `maskD()`/`maskT()`/`maskDT()`：純數字自動插入「/」「:」，`maskDT()` 處理合併的 12 位數字（超過 8 位自動切成日期+時間兩段）。
-- `parseD()`/`parseT()`/`parseDT()`：驗證格式與數值合法性，日期用 `new Date(y,m-1,d)` 建構後反查三個欄位有沒有被「推算掉」（像 2/30 這種會被 Date 自動推成 3/2，反查比對不吃起來就當不合法，不是只檢查數字範圍）。
-- `initDatetimeField(inputEl, opts)`：把一支既有的 `<input>` 變成日期時間欄位（自動包一層 `.dt-wrap`、綁 input/focus/blur 事件），`opts.onChange(value)` 在完成/清除/blur 驗證通過時都會被呼叫。
-- 全站只有一份彈窗 DOM（`#dt-pop-global` 電腦版、`#dt-drawer-global`＋`#dt-drawer-mask-global` 手機版，第一次用到才動態建立），哪個輸入框觸發就重新畫內容/搬過去定位——這樣批量新增系列那種「同一頁同時有好幾個收單時間欄位」不會疊出一堆閒置的彈窗節點。各輸入框自己的狀態（月曆顯示到哪一年哪一月、目前選到的日期時間、`onChange` 呼叫誰）存在 `dtFieldInstances[輸入框id]`。
-- 快捷鈕（今天/明天/一週後/兩週後/本月底）只改日期不動時間；第一次選日期才預設帶 23:59，之後改日期維持原本已選的時間；清除同時清掉日期與時間；只填日期沒填時間算格式不合法（`parseDT` 要求兩段都要有）。
-- 手機版（`window.innerWidth <= 768`）改用底部抽屜＋遮罩，點遮罩或完成才關閉；電腦版彈窗點外面關閉（全域一個 `mousedown` 監聽判斷點擊位置，不是每個輸入框各自綁一份）。兩種版面共用同一份 `dtContentHtml()`，外觀差異完全交給第①段已經寫好的 CSS media query（`.dt-drawer .quick`/`.cal-grid .day`/`.cols` 這些規則），不是兩套不同的 HTML。
-- 新增通用 `pickChip3(button, onPick)`：單選 chip 按鈕群（點了一個留 `.on`、其餘拿掉），日本出貨「上旬/中旬/下旬」三選一會在第③段改接這支——這一段只先把共用邏輯寫好，還沒有動既有的 `setSeriesPreorderType()`/`setSeriesBatchRowType()`（近期/長期二選一，概念類似但那兩支是第③段才處理）。
-- **這一段也沒有改動任何既有頁面**——目前沒有任何 `<input>` 呼叫 `initDatetimeField()`，純粹是把元件本身寫好、確認語法正確，風險跟第①段一樣低（沒有呼叫點，不會把現有畫面弄壞）。
+- **新 migration** `supabase/migrations/202612050001_preorder_status_rate_quota.sql`（排在 `202612040002` 之後，**還沒套用到任何環境**）：
+  - `product_series` 新增 `order_status`（not_ordered/ordered/cancelled_out_of_stock）、`shipping_status`（not_shipped/shipped_from_japan/arrived_taiwan/arrived）。
+  - `discount_percent` 改名 `discount_rate`，語意改成「折數」（85＝×0.85），**Production 這欄位目前無值，純改名+改語意，沒做資料換算**。
+  - `products` 新增 `original_price_jpy`（初始價格/日圓）、`exchange_rate_at_save`（存檔當下匯率），兩者比照既有 `cost_price` 做法，**沒有**加欄位層級 grant 限制（只靠應用層 service_role）。
+  - 修正 `create_preorder_registration_core()`/`cancel_preorder_item()`：`preorder_quota` 是 null 時原本會被 `coalesce(...,0)` 誤判成「0 件」擋下登記，改成 null 時完全跳過檢查/異動（不影響有規格商品、不影響既有已填實際名額的商品）。
+- **TS 層**：`product-series-sync.ts` 新增 `orderStatus`/`shippingStatus`/`discountRate`（改名）+ `updateSeriesStatus()`（給列表 pill 快速切換用，**唯一能改這兩個狀態的地方**）；`product-sync.ts` 新增 `originalPriceJpy`/`exchangeRateAtSave`/`unlimitedQuota`（批量新增預購商品專用旗標，true 時 `preorder_quota` 直接存 null，且 `supabaseStatus()` 判斷改用佔位值 1，不會被 0 名額誤判成 sold_out）。新增 `/api/backend/preorder-series/status` 小端點。
+- **預購系列管理列表**：套用 `table.std`，主圖放大 72px（桌機限定），編輯/刪除換 `.ibtn`，新增收單時間/日本出貨/下單狀態(pill,可點切換)/貨運狀態(pill,可點切換) 欄。
+- **預購商品管理主表改版**：欄位改成商品圖/名稱/系列/初始價格(日圓)/定價(台幣)/限購/下單狀態(唯讀pill，跟系列)/貨運狀態(唯讀pill)/操作——IP/類別/說明沒有刪除，只是不放主列，編輯表單還能改；上下架併進操作格，不獨立佔欄（這是沒把它列進新欄位清單時的判斷）。編輯表單新增初始價格(日圓)/匯率輸入＋即時成本價預覽＋「套用到成本價」按鈕。
+- **批量新增預購商品全新流程**（獨立 modal `preorderBatchModal`，跟現貨共用的 `productBatchModal`完全分開）：多系列區塊（各自選系列+填匯率+顯示系列資訊），每區塊拖放多圖自動建立商品列（1圖=1商品，單區塊上限30），每列圖/名稱/初始價格/成本價(自動算,可覆蓋)/定價/限購/描述，區塊可「套用到全部商品」一鍵填值，送出沿用既有 `/api/backend/products/preorder/batch`，每個商品送 `unlimitedQuota:true`。
+- **⚠️ 踩到並修正的 bug（已 commit `66b9400`）**：`saveBackendSeries()` 原本無條件 `order_status: payload.orderStatus || "not_ordered"`，但系列編輯視窗/批量新增系列從不帶這兩個欄位，導致**每次編輯既有系列存檔都會把已經切換好的狀態洗回預設值**。改成只有 payload 真的帶了才寫進去，沒帶就不送這個 key（insert 讓 DB default 生效、update 保留現有值）。**驗證方式（沒有實機測，用程式碼邏輯推演）**：建立系列→用列表 pill 切成「已訂貨＋日本出貨」→編輯系列改個名字存檔→預期狀態不變（因為編輯視窗的 payload 不會帶 orderStatus/shippingStatus，新的條件式不會覆寫）；沒有瀏覽器環境實際跑過這個流程。
 
-### 還沒開始的段
+### 第④段：全站圖示/按鈕統一（已完成）
 
-③套用到預購系列管理＋預購商品管理（含這次更新版的下單/貨運狀態、折扣改折數 migration、不限名額）④全站逐頁替換圖示/按鈕/表格。
+- 編輯/刪除 icon-only 按鈕（~22處，涵蓋廠商/官網/帳本/現貨商品/商品標籤/擺攤連線時程/連線下單明細/LINE訊息模板/訂單列表等）統一成 `.ibtn.edit`/`.ibtn.trash`。
+- 全站 modal 關閉鈕（40處）、搜尋列清除鈕（16+3處）圖示源統一換成 sprite。
+- 展開/收合（側邊選單/商品規格展開/訂單明細展開/表頭箭頭/篩選下拉/連線訂單分組/記事本出貨明細，共30+處）統一成單一下箭頭(`i-chev`)+`.open`180°旋轉，不再切換成不同形狀箭頭；導覽型右箭頭（「點我進去」提示，跟展開收合不同語意）維持 `i-chev-r` 不旋轉。**連帶修正**：改成`.open`機制後，手機版專用的`i`標籤選擇器CSS（`td[data-mc=chevron] i`、`[aria-expanded=true] i`）跟著改成`svg`選擇器，否則手機版旋轉會失效；3處「批次動作後自動展開該筆」的輔助函式原本直接`querySelector('i')`，圖示換SVG後會整個報錯（icon是null），已改成跟主要toggle函式同一套`.chev-toggle`/`.open`寫法。
+- 上傳/Excel/相機圖示（9處）統一換sprite；4處文字版「顯示中/隱藏中」切換鈕改成`.sw`開關（含連帶修正：SortableJS的`filter`選項、3個手機版grid定位選擇器都要跟著改名，否則點開關可能誤觸發拖曳/手機版排版跑掉；確認無殘留引用後刪除兩個舊class的死CSS）。
+- 集運帳表（`#section-shipping-settings`，**靜態示範資料，目前沒有接onclick/真實功能**）編輯/發票/貨況3顆按鈕桌機改圖示+文字、手機沿用`.btn-label`既有慣例縮回純圖示32px正方形。
+- 零星關閉/移除變體（手機全部功能面板關閉鈕、側邊欄分頁關閉鈕、圖片預覽燈箱關閉鈕、批量新增訂單表單的刪除列按鈕）圖示源統一。
+- **這次沒動、明確留著的**：
+  - 「明細/收合」文字按鈕的 `fa-eye`/`fa-chevron-up` 交替圖示（2處）——文字+圖示混合既有設計，不是純icon-only展開收合，沒有強行套用統一規則。
+  - 「解除綁定」(`fa-link-slash`) 那顆圖示（`community-remittances-icon-btn danger`其中一個實例）——是unbind不是delete，沒有跟著delete一起統一，之後可以用`i-unlink`另外處理。
+  - 縮圖角標的小x刪除鈕（`product-image-thumb-delete`，20px角標版型）——跟獨立32px刪除鈕是不同版型，沒有整合進`.thumb-wrap .x`既有角標樣式。
+  - 搜尋列的「搜尋」「清除」按鈕目前還是用舊的`.btn.btn-primary.btn-search-icon`/`.btn.btn-secondary.btn-clear-icon`，沒有改名成`.ibtn.search-go`/`.ibtn.clear`——**但視覺上已經等價**（這組舊class的尺寸34×34px/圓角10px/顏色，實際上跟`.ibtn.search-go`/`.ibtn.clear`相同，因為`.btn`/`.btn-primary`/`.btn-secondary`這三個class本身已經在第①段被整個改寫套用新變數），純粹是兩組class並存、還沒整併成一組，不是視覺不一致。
 
-### 完全沒測試的部分
+### 文件化（已完成）
 
-這兩段都只做了 `node --check` 通過＋逐行審查，**完全沒有在真實瀏覽器打開過這個頁面**——新的 CSS 視覺效果、日期時間元件的月曆/快捷鈕/時分清單實際點起來順不順、手機版底部抽屜的版面，一次都沒有看過。因為這兩段都還沒有任何頁面真的在用，即使有瑕疵也不會影響任何現有功能，風險低；但也意味著「元件本身是否真的如規格運作」這件事完全沒有驗證過，要等第③段接上實際欄位、使用者在瀏覽器測過才知道。
+新增 `docs/backend-ui-standard.md`：共用CSS class清單、尺寸規則、文字顏色變數、35個SVG圖示用途對照、日期時間元件規格、展開收合規則，誠實標註上面提到的「元件已建好但還沒被任何輸入框呼叫」的落差。AGENTS.md 只加兩處：Development Workflow 加第13條（後台新增頁面要用共用元件）、Module Documentation 加一行指向新文件，其他段落沒有動。
+
+### 完全沒辦法測試的部分（照實講）
+
+這整個任務全程沒有瀏覽器環境，所有驗證都是：`node --check`（語法）、CSS大括號配對（手算）、`npx tsc --noEmit`、`npm run build`、逐行比對選擇器/class有沒有殘留引用。**沒有驗證過的**：新CSS視覺效果實際呈現、日期時間元件操作手感（因為還沒接上任何欄位，連這點都無法測）、`.sw`開關的視覺位置在各頁實際對不對齊、展開收合旋轉動畫手機版/桌機版實際跑起來順不順、所有圖示在sprite裡實際畫出來的樣子對不對。
 
 ---
 
