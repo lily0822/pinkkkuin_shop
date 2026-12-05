@@ -21,13 +21,42 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
 | --- | --- |
 | `--primary` / `--primary-hover` / `--primary-soft` | 主色（沿用既有 `--primary-color`/`--primary-hover`，不是新色） |
 | `--trash-bg` / `--trash-fg` | 刪除類圖示按鈕底色/前景色 |
-| `--text` / `--muted` / `--text-th` / `--link` | 內文字/輔助字/表頭字/連結字顏色 |
-| `--ok-fg` / `--ok-bg`、`--warn-fg` / `--warn-bg`、`--bad-fg` / `--bad-bg`、`--info-fg` / `--info-bg`、`--rv-fg` / `--rv-bg` | `.pill` 五種狀態色（成功/警告/異常/資訊/退款） |
+| `--text` / `--muted` / `--text-th` / `--link` | 內文字/輔助字/表頭字/連結字顏色（文字顏色的實際色值來源，見下方「文字顏色」小節） |
+| `--text-main` / `--text-link` / `--text-success` / `--text-warn` / `--text-danger` / `--text-disabled` | 文字顏色語意別名，分別 `var()` 參照 `--text`/`--link`/`--ok-fg`/`--warn-fg`/`--bad-fg`，`--text-disabled` 是次要文字色降 40% 透明度算出的 rgba（不是另一組色碼） |
+| `--ok-fg` / `--ok-bg`、`--warn-fg` / `--warn-bg`、`--bad-fg` / `--bad-bg`、`--info-fg` / `--info-bg`、`--rv-fg` / `--rv-bg` | `.pill` 六種狀態色（成功/警告/異常/資訊/待核對/灰），`--text-success`/`--text-warn`/`--text-danger` 直接沿用這裡的 fg |
 | `--h` | 控制項標準高度，`34px` |
 | `--r` | 標準圓角，`10px` |
 
 深色模式（`@media (prefers-color-scheme: dark)`）有對應一組同名變數覆蓋，
 新增變數時要記得同時補深色版本，不要只改亮色。
+
+### 文字顏色（殘留項目 B，全檔案已統一套用）
+
+- **主文字**（頁面標題/區塊標題/卡片視窗標題/表格內容/一般內文）：
+  `var(--text)`（= `var(--text-main)` = `#2b2330`，深色模式自動換成
+  `#f1e9f3`）。標題跟內容同色，只靠字級/粗細分層，不要再讓標題用
+  `--primary-color` 或其他顏色跟內容區分。
+- **表格欄位標題**：`var(--text-th)`（`#6b6073`／深色 `#c4b8cc`）。
+- **次要文字**（說明文字、時間戳、placeholder、欄位旁小字、空狀態）：
+  `var(--muted)`（= `var(--text-muted)` = `#7b6f82`／深色 `#b3a7bb`）。
+- **連結/可點文字**：`var(--text-link)`（= `var(--link)` = `#cf5d88`），
+  套用共用 class `.text-link`（底線＋`font-weight:600`，hover 變
+  `--primary-hover`）。
+- **狀態文字**：成功 `var(--text-success)`、警告 `var(--text-warn)`、
+  錯誤 `var(--text-danger)`——跟 `.pill` 狀態標籤同一組 `--ok-fg`/
+  `--warn-fg`/`--bad-fg`，不是另外取值。
+- **停用文字**：`var(--text-disabled)`（次要文字色的 60% alpha，不是
+  固定色碼）；其他 disabled 元件大多原本就用 `opacity` 做視覺降階，不用
+  跟著改成這個變數。
+- **舊名稱**（`--text-dark`/`--text-light`/`--text-muted`，全檔案合計
+  近 300 處引用）：維持這三個名稱可用，但改成 `var(--text)`/`var(--muted)`
+  的別名，不是獨立色值——之後只要改 `--text`/`--muted` 本身，全站會
+  一起變，不用逐一改名。
+- 字級階層（桌機＋手機同一套顏色變數，字級以桌機為準，手機既有的
+  `@media` 版面縮放規則不受影響）：頁面標題 `.page-title` 22px/700、
+  區塊標題 16px/600、卡片/視窗標題 `.modal-header h3` 14px/600、內文
+  13px、表格欄位標題（`th`/`table.std th`）12.5px/600、次要文字 12px。
+  數字欄位用 `font-variant-numeric: tabular-nums`。
 
 ## 2. 共用 class 清單與用途
 
