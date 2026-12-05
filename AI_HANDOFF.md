@@ -498,6 +498,14 @@
 - **文字顏色**（殘留項目 B，已完成）：新增語意變數 `--text-main`/`--text-link`/`--text-success`/`--text-warn`/`--text-danger`/`--text-disabled`，全部 `var()` 參照既有的 `--text`/`--link`/`--ok-fg`/`--warn-fg`/`--bad-fg`；舊名稱 `--text-dark`/`--text-light`/`--text-muted` 改成指到 `--text`/`--muted` 的別名，不再是獨立色值。全檔案硬編碼 `color:` 色碼已掃描替換（詳見 `docs/backend-ui-standard.md`「文字顏色」小節）；仍保留不動的只有白底色上的白字（按鈕/徽章/toast/圖片遮罩）跟一組粉色上傳拖曳區塊裝飾色。字級階層：`.page-title` 22px/700、`.modal-header h3` 14px/600、`th`/`table.std th` 12.5px/600。LINE 通知狀態「未通知」原本跟匯款「待審核」共用紫色，已分離成灰色，「待審核」維持紫色不變。
 - **圖示**：編輯/刪除/展開收合/搜尋清除/上傳/關閉等全站圖示統一用共用 SVG sprite（`docs/backend-ui-standard.md` 列了完整對照表），不再是零散的 Font Awesome class。
 
+### 正式環境實測回報的 4 個問題（2026-12-06，已修正）
+
+1. **B1 預購/現貨商品管理電腦版多出一欄**：`.product-table .mobile-only-cell { display: none; }` 原本只寫在 `@media(max-width:720px)` 裡面，電腦版完全沒有對應隱藏規則，表格最右邊多出手機摘要文字那一欄，後面欄位（操作欄按鈕）跟著往右多擠一欄，跟表頭對不齊。補上電腦版的隱藏規則；連帶發現現貨商品管理主列還有一個獨立的「說明」`data-mc="detail"` 欄位（設計上只給手機展開區用，桌面版名稱底下已經顯示說明，不該重複），同樣漏補電腦版隱藏規則，一併修正。全檔案確認過其他手機專用格機制（全站共用的 `.mc-new`）本身就是桌機預設隱藏，沒有這個問題。
+2. **B2 總帳表篩選列日期框寬度對不齊**：開始/結束日期框包進共用日期時間元件的 `.dt-wrap`（`display:inline-block`，沒有設寬度），本頁 `.ledger-filter-card input` 原本設的 `width:100%` 沒有東西可以撐滿。補上 `.ledger-filter-card .dt-wrap { display:block; width:100% }`；順手清掉跟 `.ctl` 衝突的本頁專屬 border/padding/font 樣式。**往下查發現這其實是全域性問題**：所有彈窗共用的 `.form-group` 也是同樣「對 input 設 width:100% 但沒照顧到 .dt-wrap」的寫法，改成加一條全域的 `.form-group .dt-wrap { display:block; width:100% }`，一次修正全檔案所有彈窗內的日期時間欄位，不用每個彈窗各自補。篩選列上用固定寬度 class（`.w-m` 等）或本身是 CSS Grid 容器（`.backend-member-filter-field`／`.stall-day-row`）的日期欄位不受影響，不用修。
+3. **B3 批量新增預購商品視窗破框、不能捲動**：`#preorderBatchModal` 用了只定義排列方式、沒有內距/捲動行為的過渡 class `.mh/.mb/.mf`（原本想逐頁取代 `.modal-header/-body/-footer`，但全檔案只有這一個彈窗真的在用）。改回套用既有 `.modal-header/.modal-body/.modal-footer`（直接繼承正確的捲動/手機版底部抽屜行為），刪除 `.mh/.mb/.mf`；商品列表格欄位有 `min-width` 撐開視窗的問題，補 `.pb-rows-wrap{overflow-x:auto}` 讓表格在區塊內自己橫向捲動、`#pb-blocks{min-width:0}` 讓外層能正常縮小；新增系列區塊後用 `scrollIntoView` 自動捲過去。
+4. **B4 批量新增視窗圖片縮圖一直轉圈圈**：逐行比對過跟既有、結構幾乎逐字相同的「批量新增系列」圖片上傳功能，上傳狀態機/FormData 欄位/回傳格式解析都對得上，**沒有找到確定的根本原因**（沒有瀏覽器/網路環境能實際重現）。確認並修正了一個真實的程式碼落差：上傳失敗時原本沒有擋下送出（只擋「上傳中」，沒擋「失敗」），商品會被存成沒有圖片，使用者不會發現；另外補上 fetch 30 秒逾時防護（原本完全沒有逾時機制，如果請求真的卡住，畫面會永遠停在轉圈圈、沒有任何錯誤或重試提示），逾時會換成可點擊重試的錯誤圖示。
+5. **⚠️ 沒辦法測試的部分**：這四項全部只做到 `node --check`／CSS 大括號配對／逐行比對選擇器有沒有殘留引用，**完全沒有瀏覽器環境驗證過**。特別是 B4：無法確認使用者實測到的「一直轉圈圈」實際上是 CORS/認證/Cloudinary 設定/網路環境問題中的哪一種，只能確認並修正查得到的程式碼邏輯落差跟補上逾時防護，沒辦法保證症狀 100% 解決。
+
 ### 還沒處理、或刻意留著的項目
 
 - 全檔案還有一批「待使用者決定」的色碼沒有自動替換（主要是社群連線訂單結算徽章跟客人端 LIFF 顏色綁定的一組顏色、Excel 圖示的品牌綠色、幾個扭蛋/已扭好小標籤的裝飾色），已在個別批次的回報裡列出色碼/位置/建議，等使用者確認。
