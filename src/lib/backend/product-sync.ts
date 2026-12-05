@@ -574,6 +574,10 @@ export type BackendProductListItem = {
   preorderLimitQuantity?: number;
   originalPriceJpy?: number;
   exchangeRateAtSave?: number;
+  // true＝preorder_quota 在資料庫裡是 null（不限名額）。給後台單筆編輯
+  // 表單的「不限名額」核取框預設勾選狀態用——不是新欄位，只是把既有的
+  // preorder_quota is null 這個狀態多算一個布林值讓前端判斷。
+  unlimitedQuota?: boolean;
   tagIds: string[];
   description: string;
   image: string;
@@ -657,6 +661,7 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
     preorderLimitQuantity: row.preorder_limit_quantity != null ? Number(row.preorder_limit_quantity) : undefined,
     originalPriceJpy: row.original_price_jpy != null ? Number(row.original_price_jpy) : undefined,
     exchangeRateAtSave: row.exchange_rate_at_save != null ? Number(row.exchange_rate_at_save) : undefined,
+    unlimitedQuota: productType === "preorder" ? row.preorder_quota == null : undefined,
     tagIds,
     description: row.description || "",
     image,

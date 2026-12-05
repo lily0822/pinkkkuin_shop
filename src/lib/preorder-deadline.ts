@@ -46,15 +46,22 @@ export function isPreorderDeadlinePassed(deadline: string | null | undefined): b
   return date.getTime() < Date.now();
 }
 
-// datetime-local 字串（"YYYY-MM-DDTHH:mm"，台北本地時間，後台輸入框
-// 送出的格式）→ Supabase timestamptz 要的明確帶時區字串。明確補
-// "+08:00"，不依賴資料庫連線的 session timezone 設定。
+// 台北本地時間字串 → Supabase timestamptz 要的明確帶時區字串。明確補
+// "+08:00"，不依賴資料庫連線的 session timezone 設定。接受兩種輸入
+// 格式：原生 datetime-local 送出的 "YYYY-MM-DDTHH:mm"，跟後台統一元件
+// 改版（20261206）共用日期時間元件送出的 "YYYY/MM/DD HH:mm"（後台
+// 「預購系列管理」收單時間這輪換成這個元件，輸入框本身不再是
+// type="datetime-local"）——兩種格式都接受，不是只支援新格式，避免
+// 之後還有別的呼叫端送舊格式進來時悄悄失效。
 export function toTaipeiTimestamptz(value: string | null | undefined): string | null {
   if (!value) return null;
   const trimmed = value.trim();
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2})?$/.exec(trimmed);
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2})?$/.exec(trimmed);
+  const slashMatch = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2})$/.exec(trimmed);
+  const match = isoMatch || slashMatch;
   if (!match) return null;
-  return `${match[1]}:00+08:00`;
+  const [, y, mo, d, h, mi] = match;
+  return `${y}-${mo}-${d}T${h}:${mi}:00+08:00`;
 }
 
 // Supabase 回來的帶時區 ISO 字串 → datetime-local 輸入框要的台北本地
@@ -75,6 +82,27 @@ export function toTaipeiDatetimeLocalValue(iso: string | null | undefined): stri
   }).formatToParts(date);
   const get = (type: string) => parts.find((part) => part.type === type)?.value || "00";
   return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
+}
+
+// Supabase 回來的帶時區 ISO 字串 → 後台共用日期時間元件要的
+// "YYYY/MM/DD HH:mm" 字串（後台統一元件改版，給「預購系列管理」的
+// 收單時間欄位用；跟 toTaipeiDatetimeLocalValue 分開一支，因為後者
+// 還有 product-sync.ts 的既有呼叫端在用，不去動它的輸出格式）。
+export function toTaipeiSlashDisplayValue(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value || "00";
+  return `${get("year")}/${get("month")}/${get("day")} ${get("hour")}:${get("minute")}`;
 }
 
 // 日本出貨時間顯示——年/月必填才顯示（旬可留空），格式「2027年1月」或

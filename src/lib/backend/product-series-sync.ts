@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-import { toTaipeiTimestamptz, toTaipeiDatetimeLocalValue, formatJapanShipDisplay } from "@/lib/preorder-deadline";
+import { toTaipeiTimestamptz, toTaipeiSlashDisplayValue, formatJapanShipDisplay } from "@/lib/preorder-deadline";
 
 // 預購系列管理：取代上一輪 preorder-link-batches.ts 的 batchName ->
 // categoryId KV 對照表——這是一張真正的表，id 就是真的 Supabase uuid，
@@ -96,7 +96,7 @@ function mapSeriesRow(row: RawSeriesRow): BackendSeries {
     productCount: Number(row.products?.[0]?.count ?? 0),
     ipTagIds,
     createdAt: row.created_at || "",
-    deadline: toTaipeiDatetimeLocalValue(row.deadline),
+    deadline: toTaipeiSlashDisplayValue(row.deadline),
     japanShipYear: row.japan_ship_year ?? null,
     japanShipMonth: row.japan_ship_month ?? null,
     japanShipPeriod: row.japan_ship_period ?? null,

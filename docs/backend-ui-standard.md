@@ -52,16 +52,15 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
   - `.ibtn.search-go`：34×34px，粉紅實色，搜尋送出用。
   - `.ibtn.clear`：34×34px，灰底，清除用。
 
-  > 現況備註：搜尋列的「搜尋」「清除」按鈕目前大多還是用既有的
-  > `.btn.btn-primary.btn-search-icon` / `.btn.btn-secondary.btn-clear-icon`
-  > 這組舊 class，不是 `.ibtn.search-go`/`.ibtn.clear`——這組舊 class 的
-  > 尺寸（34×34px）、圓角（`0.625rem` = `--r`）、顏色實際上已經跟
-  > `.ibtn.search-go`/`.ibtn.clear` 等價（`.btn`/`.btn-primary`/
-  > `.btn-secondary` 這三個 class 本身已經被改成套用 `--h`/`--r`/
-  > `--primary` 這組新變數），所以視覺上沒有不一致，純粹是兩組 class
-  > 並存、還沒整併成一組。新寫搜尋列**直接用 `.ibtn.search-go`/
-  > `.ibtn.clear`**，不要再繼續用 `.btn-search-icon`/`.btn-clear-icon`
-  > 這組舊 class；既有頁面要不要一次性改名整併，之後再排。
+  > 現況備註：「預購商品管理」的搜尋列已經改成 `.ibtn.search-go`/
+  > `.ibtn.clear`，其他大部分頁面還是用舊的 `.btn.btn-primary.btn-
+  > search-icon` / `.btn.btn-secondary.btn-clear-icon`——這組舊 class
+  > 的尺寸（34×34px）、圓角（`--r`）、顏色實際上已經跟新class等價
+  > （`.btn`/`.btn-primary`/`.btn-secondary` 本身已經套用 `--h`/`--r`/
+  > `--primary`），視覺上沒有不一致，純粹是還沒整併成一組。新寫搜尋列
+  > **一律用 `.ibtn.search-go`/`.ibtn.clear`**，不要再用
+  > `.btn-search-icon`/`.btn-clear-icon`；其他既有頁面要不要一次性
+  > 改名整併，排進之後的批次。
 
 ### 標籤／狀態
 
@@ -74,6 +73,14 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
   開關狀態。
 - `.chip-f`：篩選用的選取晶片，`.on` 表示已選取。
 
+### 搜尋／篩選列
+
+- `.filter-row`：取代舊的 `.filter-bar`（白卡片、邊框、圓角、內距）——
+  不包卡片，直接放在頁面底色上，一列排完，放不下才換行。固定順序：
+  搜尋框（`.ctl.w-grow`，吃剩餘寬度）→ 下拉（`.ctl`+寬度檔）→
+  `.ibtn.search-go` → `.ibtn.clear`。舊的 `.filter-bar` 還留著給沒遷移
+  的頁面用，新頁面一律用 `.filter-row`，不要再用 `.filter-bar`。
+
 ### 表格
 
 - `table.std` + 外層 `.std-wrap`：固定版面（`table-layout:fixed`）、
@@ -81,8 +88,14 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
   摘要卡片機制）可以同時套在同一張 `<table>` 上，互不衝突（`.mobile-
   card-table` 的手機 media query規則都用 `!important`，優先權天然蓋過
   `table.std` 桌機規則，桌機寬度以上才是 `table.std` 生效）。
+- 每張表格的 `<th>` 寬度建議同時用 `<colgroup><col style="width:...">`
+  明確列一次（跟 `<th style="width:...">` 的值對齊），不要只靠
+  `<th>` 自己的 inline width——`table-layout:fixed` 雖然兩種寫法都認，
+  但 colgroup 比較不會被之後其他人改表頭時不小心漏改。
 
 ### 其他
+
+- `.req`：必填欄位標籤後面的紅色星號（`<span class="req">*</span>`）。
 
 - `.tabs`/`.tab`：分頁籤。
 - `.seg`：近期/長期這類二選一分段切換。
@@ -197,10 +210,11 @@ media query 處理），改成固定在螢幕底部的抽屜：
 ### 日本出貨（年/月/旬）變體
 
 不用月曆：年、月各一個 `<select class="ctl">`，上旬/中旬/下旬用
-`.chip3` 三顆按鈕單選（`pickChip3()` 共用小工具），不是另外刻一個日期
-選擇器。**現況：`pickChip3()` 這個共用小工具第②段就建好了，但「預購
-系列管理」目前上/中/下旬欄位還是原生 `<select id="series-japan-
-period">`，還沒換成 `.chip3` 按鈕——這是已知、還沒排進度的落差。**
+`.chip3` 三顆按鈕單選（`pickChip3()`／單筆欄位用 `syncChip3Value()` 帶
+既有值，不透過使用者點擊）。**現況（後台統一元件改版補做批次一已套用）**：
+「預購系列管理」單筆系列模態窗、批量新增系列的每一列、批量新增系列
+「套用到全部」工具列，三處的上/中/下旬都已經換成 `.chip3` 按鈕，不是
+原生 `<select>`。
 
 ## 6. 模板連結
 
@@ -211,8 +225,14 @@ period">`，還沒換成 `.chip3` 按鈕——這是已知、還沒排進度的�
   裡。
 - 日期時間範例：見 `lily-backend.html` 裡 `initDatetimeField()` 跟
   `dtContentHtml()` 的程式碼與行內註解，裡面有完整的桌機/手機版行為
-  說明；**目前還沒有任何既有輸入框實際呼叫 `initDatetimeField()`**
-  （這個元件是後台統一元件改版第②段獨立建好的，第③段套用到「預購系列
-  管理」時只做了欄位/狀態/表格那部分，收單時間欄位目前還是原生
-  `<input type="datetime-local">`，沒有換成這個元件——這是已知、還沒
-  排進度的落差，不是文件寫錯）。
+  說明。`initDatetimeField(inputEl, { mode: 'date' })` 支援純日期模式
+  （不顯示時分欄、`parseD`/`formatD`，給「預計到貨日期」這種只有日期
+  的欄位用），不帶 `mode` 就是預設的完整日期時間模式。
+  **現況（後台統一元件改版補做批次一已套用）**：「預購系列管理」的
+  收單時間（單筆模態窗、批量新增每一列、批量新增套用到全部列）、
+  「預購商品管理」編輯表單的預計到貨日期，都已經換成這個共用元件，
+  不是原生 `<input type="date">`/`type="datetime-local">`。存進
+  Supabase／API 送出的格式沒有變（`toTaipeiTimestamptz()` 現在同時
+  接受舊的 `YYYY-MM-DDTHH:mm` 跟新的 `YYYY/MM/DD HH:mm`，預計到貨日期
+  在送出前會轉成原本的 `YYYY-MM-DD`）。其他頁面（現貨商品管理、訂單
+  管理等等）的日期/時間欄位還沒套用，留給後面的批次。
