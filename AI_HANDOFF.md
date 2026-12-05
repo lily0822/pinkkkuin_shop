@@ -484,7 +484,7 @@
 
 ### 補做：把「版面」與「日期時間」真的套到整個後台（進行中，分批）
 
-分批順序：批次一（預購系列管理、預購商品管理，含兩頁全部彈窗＋日期時間元件接上）→批次二（現貨商品管理、商品標籤管理、訂單管理、客戶訂單明細）→批次三（社群管理底下所有頁面、叫貨管理、擺攤連線管理）→批次四（運營管理、帳表管理、品牌外觀、其餘視窗彈窗）。
+分批順序：批次一（預購系列管理、預購商品管理，含兩頁全部彈窗＋日期時間元件接上，**已完成**）→批次二（現貨商品管理、商品標籤管理、訂單管理、客戶訂單明細，**已完成**）→批次三（社群管理底下所有頁面、叫貨管理、擺攤連線管理，**還沒開始**）→批次四（運營管理、帳表管理、品牌外觀、其餘視窗彈窗，**還沒開始**）。每批做完都要等使用者核對通過才能做下一批，不能連續做。
 
 **批次一（已完成並 commit）**：
 - 預購系列管理：篩選列拿掉白卡片（新增共用 `.filter-row` 取代 `.filter-bar`，`.filter-bar` 本身留著給還沒遷移的頁面用）、篩選下拉換 `.ctl`、表格補 `<colgroup>` 固定欄寬。
@@ -494,7 +494,22 @@
 - `initDatetimeField()` 這輪新增純日期模式（`opts.mode:'date'`）：不顯示時分欄、用 `parseD`/`formatD`，日本出貨仍是「年/月下拉＋旬chip3」不走這個日期元件。
 - **連帶修正（真的接上去之後才會冒出來的格式相容問題）**：`toTaipeiTimestamptz()`（`src/lib/preorder-deadline.ts`）原本只認 `YYYY-MM-DDTHH:mm`，新元件送出的是 `YYYY/MM/DD HH:mm`，已經改成兩種格式都接受；新增 `toTaipeiSlashDisplayValue()` 給系列收單時間讀回來顯示用（跟商品編輯表單既有的 `toTaipeiDatetimeLocalValue()` 分開一支，不影響既有呼叫端）；預計到貨日期存檔前會把畫面上的 `YYYY/MM/DD` 轉回 `YYYY-MM-DD` 再送出，**存進資料庫的格式沒有變**。
 - 連帶刪除的死 CSS：`.series-type-toggle`/`.series-batch-type-toggle`/`.sb-field-group`/`.product-listing-toggle-pill`/`.btn-action-edit`（舊button-danger實心紅規則也拿掉），改名後同步修正過的連動點：SortableJS `filter` 選項、品牌外觀 grid-area 定位選擇器（這兩個是上一輪 Segment 4 做顯示/隱藏開關時的連動，這輪做上/下架開關時又踩到一次同樣的坑）。
-- **這次沒做、留給後面批次或另外排**：`#section-shipping-settings` 集運帳表的靜態示範資料（舊 `productBatchModal` 裡預購分支的 `.pb-deadline`/`.pb-arrival`，型別是原生 date/datetime-local，但這整條路徑現在沒有任何按鈕會打開，是死碼不是活的違規）；「明細/收合」眼睛混chevron-up按鈕、「解除綁定」圖示、縮圖角標小x——這三項是上一輪就列為不碰的，這輪也還沒處理；全檔案文字顏色只順手修了批次一頁面上碰到的 2～3 處 `#94a3b8`，沒有做全檔案掃描替換（她的規格原文是全檔案要求，但考量批次節奏，排到後面批次一起處理比較合理，已在回報裡跟她說明）。
+- **這次沒做、留給後面批次或另外排**：`#section-shipping-settings` 集運帳表的靜態示範資料（舊 `productBatchModal` 裡預購分支的 `.pb-deadline`/`.pb-arrival`，型別是原生 date/datetime-local，但這整條路徑現在沒有任何按鈕會打開，是死碼不是活的違規）；「明細/收合」眼睛混chevron-up按鈕、「解除綁定」圖示——這兩項上一輪就列為不碰，這輪也還沒處理（縮圖角標小x批次二已經做掉了，見下面）；全檔案文字顏色只順手修了批次一頁面上碰到的 2～3 處 `#94a3b8`，沒有做全檔案掃描替換。
+
+### 補做批次二：現貨商品管理、商品標籤管理、訂單管理、客戶訂單明細（已完成並 commit）
+
+- **現貨商品管理**：篩選列拿掉卡片（`.filter-row`）、搜尋框/狀態下拉換 `.ctl`、搜尋清除按鈕換 `.ibtn.search-go`/`.ibtn.clear`，表格補 `table.std`+colgroup，核取框 `.ck`。這頁跟預購商品管理共用 `productEditRow()`/`productDisplayRow()`/`productImagesEditorHtml()`/`tagCheckboxesInlineHtml()`/`variantThumbPickerHtml()` 這些函式，批次一已經把共用部分的輸入框/縮圖/狀態開關改掉，這頁幾乎直接受益，這批次主要補的是這頁自己專屬的篩選列/表頭/checkbox。
+- **連帶在共用函式裡補做、兩頁（現貨+預購）都受益**：
+  - `tagCheckboxesInlineHtml()` 的 IP/類別核取框補 `.ck`（原本完全沒 class）。
+  - 商品圖片縮圖（`productImageThumbHtml()`）從舊的 `.product-image-thumb`+右上角黑底垂圾桶圖示，改成共用的 `.thumb-wrap`+`.thumb`+`.x`（紅色圓點叉叉角標）——這是上一輪 E3 列為「沒做」的項目，這輪做掉了，刪除對應死 CSS。
+  - 規格縮圖挑選面板的放大預覽鈕圖示從 `fa-magnifying-glass` 換成共用 sprite 的 `i-zoom`（放大檢視專用圖示，不是search）。
+  - 上架/下架開關（`productStatusSelectHtml()`）、系列下拉顯示文字（`productSeriesDeadlineDisplayText()`，批次一改成直接顯示新格式字串，不用再 `.replace('T',' ')`）在批次一已經改好，這輪確認沒有漏掉的殘留引用。
+- **商品標籤管理**：這頁本身是卡片式版面（兩欄標籤清單），沒有篩選列/表格，不受 A3/B 規則影響。改的是「新增IP/新增類別」彈窗（`#productTagModal`）：每一列的名稱/色碼輸入框換 `.ctl`，刪除列按鈕從裸 `×` 文字改成 `.ibtn.trash`；「儲存標籤設定」圖示換共用sprite。刪除確認無殘留引用後的死CSS `.product-edit-field`。
+- **訂單管理**：這頁的篩選列（`.storefront-order-filterbar`）跟清單表格（`.storefront-order-table`）都有**很深的手機版 grid-template-areas耦合**（sticky首尾欄、橫向捲動、13欄卡片化），風險評估後採用「不改HTML class名稱、只加一個桌機限定(`min-width:721px`)的CSS覆蓋」做法去掉卡片外觀＋統一輸入框視覺，刻意沒有去動手機版那組規則，也沒有把這張表硬套進`table.std`（既有的sticky欄/橫向捲動是刻意設計，套件化colgroup會打掉這個功能）。搜尋框/下拉補 `.ctl`，搜尋/清除按鈕換 `.ibtn.search-go`/`.ibtn.clear`，開始/結束日期兩個 `type="date"` 欄位真的接上 `initDatetimeField(mode:'date')`。**狀態標籤(`.status-pill`，訂單/付款/配送狀態)沒有改成`.pill`**——這套是「每個狀態值各自一個class」的精細系統（不是通用5色），沒有實機環境下重新分類每個狀態該對應哪個顏色風險太高（跟營運判斷直接相關，比圖示統一更容易出錯），刻意沒有碰，留給之後有把握時再做。
+- **客戶訂單明細**：篩選列拿掉卡片（`.customer-order-filterbar`→`.filter-row`，保留內部 `.form-group` 包裝不變，手機版`:first-child`滿版規則才不會失效），搜尋框/下拉換 `.ctl`，搜尋/清除按鈕換 `.ibtn`，表格補 `table.std`+colgroup。**開始/結束日期兩個 `type="date"` 欄位真的接上 `initDatetimeField(mode:'date')`**。**順手補了一個既有bug**：「清除」按鈕原本 onclick 寫的 `clearCustomerOrderFilters()` 這支函式根本沒有定義過（點了會整頁報錯），跟這輪改版無關的既有問題，但清除功能本來就要能測，所以順手補上最小實作。
+- **連帶的格式相容修正（真的接上日期元件後才會冒出來）**：客戶訂單明細的 `o.date >= filterStart` 跟訂單管理送給後端API的 `date_from`/`date_to`，都是拿字串互相比大小/當查詢參數，畫面上換成共用元件的 `YYYY/MM/DD` 後，如果直接把這個格式送出去會跟既有資料（原生 date 存的 `YYYY-MM-DD`）比不出正確結果——新增 `slashToDashDate()`/用既有 `dashToSlashDate()` 在讀/寫兩個方向各轉一次格式，**送出/比對用的值維持原本 `YYYY-MM-DD` 格式，沒有改變**。
+- **連帶修正第①版 `.filter-row` 的手機版落差（批次一引入、批次二才發現並補上）**：批次一把「預購系列管理」「預購商品管理」的篩選列從 `.filter-bar` 改名成 `.filter-row` 時，沒注意到 `.filter-bar` 在手機版有一組專用的2欄grid排版規則（`width:100%/display:grid/grid-template-columns:repeat(2,...)` 等 `!important` 覆寫），改名後這組規則就不再套用到這兩頁，手機版版面可能跟改版前不一樣。這輪把 `.filter-row` 也加進同一組手機版選擇器清單（跟 `.filter-bar` 共用同一套手機行為），把這個落差補上。
+- **這次沒做、留給後面批次或另外排**：訂單管理/客戶訂單明細清單裡的狀態標籤（`.status-pill`）沒有改成`.pill`（原因見上）；「明細/收合」眼睛混chevron-up、「解除綁定」圖示還沒處理；全檔案文字顏色依然只是順手修到的才改，沒有全檔案掃描。
 
 ### 第③段：套用到預購系列管理＋預購商品管理（資料層／API／migration 部分，已完成；畫面版面部分見上面「補做」）
 
@@ -529,7 +544,7 @@
 
 ### 完全沒辦法測試的部分（照實講）
 
-這整個任務全程沒有瀏覽器環境，所有驗證都是：`node --check`（語法）、CSS大括號配對（手算）、`npx tsc --noEmit`、`npm run build`、逐行比對選擇器/class有沒有殘留引用。**沒有驗證過的**：新CSS視覺效果實際呈現、`.sw`開關的視覺位置在各頁實際對不對齊、展開收合旋轉動畫手機版/桌機版實際跑起來順不順、所有圖示在sprite裡實際畫出來的樣子對不對。批次一新增的部分也完全沒實機測過：日期時間元件接上欄位後實際點起來的手感（月曆/快捷鈕/時分清單）、「不限名額」核取框勾選後的實際存檔結果、系列收單時間改成新格式後讀回來顯示是否正確、手機版底部抽屜在這兩頁實際開起來的樣子。
+這整個任務全程沒有瀏覽器環境，所有驗證都是：`node --check`（語法）、CSS大括號配對（手算）、`npx tsc --noEmit`、`npm run build`、逐行比對選擇器/class有沒有殘留引用。**沒有驗證過的**：新CSS視覺效果實際呈現、`.sw`開關的視覺位置在各頁實際對不對齊、展開收合旋轉動畫手機版/桌機版實際跑起來順不順、所有圖示在sprite裡實際畫出來的樣子對不對。批次一新增的部分也完全沒實機測過：日期時間元件接上欄位後實際點起來的手感（月曆/快捷鈕/時分清單）、「不限名額」核取框勾選後的實際存檔結果、系列收單時間改成新格式後讀回來顯示是否正確、手機版底部抽屜在這兩頁實際開起來的樣子。批次二同樣沒實機測過：訂單管理/客戶訂單明細的日期篩選實際送出查詢後有沒有篩對（`slashToDashDate`/`dashToSlashDate`轉換邏輯只靠程式碼推演，沒有實際資料驗證過）、訂單管理桌機版拿掉卡片外觀後跟手機版切換時有沒有突兀的跳動、縮圖角標x在各頁實際顯示的大小位置、商品標籤管理彈窗的刪除列按鈕視覺。
 
 ---
 
