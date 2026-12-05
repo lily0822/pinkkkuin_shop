@@ -183,7 +183,11 @@ export async function GET(request: NextRequest) {
                 return min === max ? String(min) : `${min}~${max}`;
               })()
             : null,
-          quota: hasVariants ? null : Number(product.preorder_quota || 0),
+          // preorder_quota 是 null 代表「不限名額」（後台批量新增預購
+          // 商品的既有設計），不能用 Number(x || 0) 轉成 0——那會讓不限
+          // 名額的商品看起來「0 件」被當成額滿。null 直接原樣傳給前端，
+          // 前端 stockLeftFor() 會把 null 當成無上限處理。
+          quota: hasVariants ? null : product.preorder_quota == null ? null : Number(product.preorder_quota),
           limitQuantity: product.preorder_limit_quantity != null ? Number(product.preorder_limit_quantity) : null,
           myRegisteredQuantity: registeredByProductId.get(product.id) || 0,
           // 商品是否已截止以所屬系列為準（單一來源），不是看商品自己的

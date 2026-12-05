@@ -348,7 +348,7 @@
 
 ---
 
-## 七之二、LINE 預購 LIFF 視窗（2026-12-04 新增，全新獨立功能——跟上面「預購獨立購物流程」是兩個不同入口，共用同一套商品/系列資料與訂單表，只在本機，**沒有 push、沒有部署到任何環境**，有 1 支 SQL migration 待套用）
+## 七之二、LINE 預購 LIFF 視窗（2026-12-04 新增，全新獨立功能——跟上面「預購獨立購物流程」是兩個不同入口，共用同一套商品/系列資料與訂單表；**已上正式環境**，下面有多輪正式環境實測回報的 bug 修正記錄）
 
 **目標**：做一個跟連線下單視窗同一套做法（LIFF＋簽章連結，客人不用登入/感覺不到會員系統）的新視窗，三分頁「預購／我的訂單／匯款」，取代不了、也不影響既有「官方LINE現有預購流程」（回頭客關鍵字/批次連結→逛網站→加入預購清單→送出登記），兩條路是客人的兩種選擇，共用同一批商品/系列/訂單資料。
 
@@ -413,6 +413,14 @@
 3. **商品牌面最後（或版面較短時任何一排）被底部固定「送出預購」列擋住**：量過固定列實際高度（按鈕 44px＋上下 padding＋safe-area，比原本給的 `pb-10`＝40px 明顯不夠），`<main>` 的底部留白改成「預購分頁用 `pb-28`、其他分頁維持 `pb-10`」（只有預購分頁才有這條固定列，其他分頁沒有這個問題不需要多留白）。
 4. **順手加強拖曳手感**：系列橫向滑動容器的 `pointerdown` 補上 `setPointerCapture`，手指移動時即使滑出卡片範圍也不會中斷拖曳判斷——這是順手的強健性修正，不是回報裡列出的 bug，但跟「拖曳要順」這條驗收項目直接相關。
 5. **⚠️ 這輪一樣沒辦法在這個環境實機測試**：只做了 `npx tsc --noEmit`／`npm run build` 通過＋逐行審查（CSS 盒模型/裁切規則、新的 fallback 圖片邏輯、padding 數值）確認邏輯跟規格對應，**完全沒有在真實手機 LINE 內建瀏覽器上看過修完後的實際畫面**。部署後請重複原本發現問題的操作確認：①選中系列主圖四邊粉色框完整、不被切；②後台沒設主圖的系列正確退回顯示第一個商品圖，兩者都沒有才顯示星星圖示；③系列橫向滑動在手機 LINE 內拖曳順暢、不誤觸選取；④捲到商品牌面最後一排，確認沒有被底部「送出預購」列擋住。
+
+### 正式環境實測回報的 3 個問題（2026-12-06 第三次，已修正）
+
+1. **預設分類固定停在「近期」，近期沒系列時看不到任何東西**：`live-preorder-view.tsx` 原本初始 `preorderTypeFilter` 寫死 `"short_term"`，使用者的系列全是長期預購時，視窗一開就卡在「近期」顯示「目前沒有系列」。改成新增 `pickDefaultPreorderType()`，首次載入資料後依「近期有未截止系列→近期；否則長期有未截止系列→長期；兩邊都沒有未截止的→有系列的那一類（近期優先）；都沒有才維持近期」決定預設分類，同步設定 `preorderTypeFilter`／`selectedSeriesId`；新增 `hasAutoPickedTypeRef` 只讓這段邏輯在第一次成功載入時跑一次，之後客人手動切換分類、或送出/取消後重新整理資料，都不會被覆蓋回去。
+2. **不限名額的商品被當成「0 件」擋下，不能下單**：`/api/live/preorder` 原本 `quota: Number(product.preorder_quota || 0)` 把 `preorder_quota` 是 `null`（後台批量新增預購商品的「不限名額」）硬轉成 `0`，視窗 `stockLeftFor()` 當成沒名額、商品反灰。**選定的「不限」表示法**：維持單一 `quota: number | null` 欄位、不新增額外的 `unlimited` 布林欄位——`null` 就代表不限，有規格的商品 `quota` 本來就一律是 `null`（改看 `variant.stock`），語意上跟「不限名額」共用同一個值不會互相干擾，不用為了同一件事多開一個欄位。API 改成 `preorder_quota == null` 時原樣回傳 `null`；`stockLeftFor()` 回傳型別改成 `number | null`，呼叫端（`changeQuantity`／`changeVariant`／加號按鈕 disabled 判斷）全部補上 `stockLeft != null &&` 的判斷，`null` 時不限制數量、畫面不顯示剩餘數量或「已額滿」。**下單路徑逐一確認**：視窗送出→`submit/route.ts`→RPC `create_preorder_registration_for_line_user`→`create_preorder_registration_core`。往下查到的是**兩個子任務原本以為「RPC 已經對 null 放行」其實指的是舊版 `202612040001` migration，那一版的 `create_preorder_registration_core`／`cancel_preorder_item` 其實還是用 `coalesce(preorder_quota, 0)`，null 會被擋下、取消時 null 會被洗成一個數字——但後來的 `202612050001_preorder_status_rate_quota.sql` 已經重新 `create or replace` 這兩支函式，改成 `preorder_quota is not null and quantity > preorder_quota` 才擋、`is not null` 才扣/還庫存，null 完全不受影響，是正確版本**。這次沒有再動 SQL（任務限制），只確認了現有 migration 檔案的邏輯是對的——**但這支 migration 實際有沒有套用到 Staging/Production 需要使用者確認，套用之前「不限名額」商品在資料庫層還是會被舊邏輯擋下**。
+3. **確認批量新增的預購商品不會被 GET /api/live/preorder 濾掉**：逐一核對 `product-sync.ts::saveBackendProductsBatch`（批量新增預購商品 UI 呼叫的同一條路徑）實際寫入值——`product_type: 'preorder'`、`series_id`: 選的系列 id（送出前已擋空值）、`status`: `supabaseStatus(active=true, 不限名額時用佔位值1否則用規格庫存合計)` → 一定是 `'active'`（UI 固定送 `active: true`）。三個條件跟 GET 路由的篩選（`product_type='preorder'`、`status='active'`、`series_id` 非空）完全對得上，**沒有發現濾掉這批商品的問題**。商品 `deadline` 寫入時就是當下系列的 deadline（`getSeriesDeadline()`），GET 路由判斷「是否已截止」又是直接讀系列當下的 `deadline`（不是商品自己鏡像的那份），兩邊永遠同步，系列沒截止時商品不會被誤判成已截止。
+4. **確認客人端 API 沒有洩漏後台欄位**：`/api/live/preorder` 回傳的商品欄位只有 `id/seriesId/name/imageUrl/price/priceRange/quota/limitQuantity/myRegisteredQuantity/deadline/closed/variants`，沒有 `discountRate`／`costPrice`／`originalPriceJpy`／`exchangeRateAtSave` 這些後台專用欄位，維持現狀。
+5. **⚠️ 沒辦法測試的部分**：`npx tsc --noEmit`／`npm run build` 都過，**完全沒有瀏覽器/真實 LINE 環境測試過**——預設分類邏輯在「近期/長期都有未截止系列」「兩邊都截止」「完全沒有系列」各種組合下的實際畫面、不限名額商品實際加減數量/送出/我的訂單/取消的完整流程、`202612050001` migration 是否已經套用到目標環境，都只能靠讀程式碼/SQL 檔案推演，沒有實際跑過。
 
 ---
 

@@ -81,6 +81,21 @@ function pickDefaultSeriesId(seriesList: SeriesItem[], type: PreorderSeriesType)
   return firstOpen?.id || null;
 }
 
+// 首次載入時決定預設停在「近期」還是「長期」：近期有未截止的系列就選
+// 近期；近期沒有但長期有未截止的系列就選長期；兩邊都沒有未截止的系列
+// 時，選有系列的那一類（近期優先）；兩邊都完全沒有系列才維持近期（畫面
+// 顯示「目前沒有系列」）。只在首次載入呼叫一次，不要在客人手動切換分類
+// 之後、或資料重新整理時再呼叫（會覆蓋客人自己的選擇）。
+function pickDefaultPreorderType(seriesList: SeriesItem[]): PreorderSeriesType {
+  const shortTermSeries = seriesList.filter((s) => s.preorderType === "short_term");
+  const longTermSeries = seriesList.filter((s) => s.preorderType === "long_term");
+  if (shortTermSeries.some((s) => !s.closed)) return "short_term";
+  if (longTermSeries.some((s) => !s.closed)) return "long_term";
+  if (shortTermSeries.length) return "short_term";
+  if (longTermSeries.length) return "long_term";
+  return "short_term";
+}
+
 function formatOrderTime(iso: string): string {
   const d = new Date(iso);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -154,6 +169,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; scrollLeft: number; moved: boolean } | null>(null);
+  // 預設分類只在「第一次成功載入資料」決定一次；之後客人手動切換分類、
+  // 或者 loadBootstrap 被重新呼叫（送出預購/取消後重新整理資料、分頁
+  // 切回來），都不會再被這個邏輯覆蓋。
+  const hasAutoPickedTypeRef = useRef(false);
 
   function showToast(text: string) {
     setToast(text);
@@ -181,12 +200,18 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       const seriesList = result.series || [];
       setSeries(seriesList);
       setProducts(result.products || []);
-      // 預設「近期預購」這個分類裡，優先選第一個未截止的系列，都截止了
-      // 就選第一個——跟下面切換分類時的邏輯共用同一支 pickDefaultSeriesId，
-      // 只是初次載入時多一層「目前還沒有選過系列」的保護
-      // （current || ...），避免覆蓋使用者已經手動選過的系列。
-      const defaultId = pickDefaultSeriesId(seriesList, "short_term");
-      setSelectedSeriesId((current) => current || defaultId);
+      // 預設分類（近期/長期）只在第一次成功載入資料時決定一次：近期有
+      // 未截止系列選近期，否則長期有未截止系列選長期，兩邊都沒有未截止
+      // 系列就選有系列的那一類（近期優先），都沒有系列才維持近期。決定
+      // 好分類後，同步用同一套 pickDefaultSeriesId 選出該分類裡的預設
+      // 系列。之後客人手動切換分類、或這支函式被重新呼叫（送出/取消後
+      // 重新整理），都不會再跑這段、不會覆蓋客人目前的選擇。
+      if (!hasAutoPickedTypeRef.current) {
+        hasAutoPickedTypeRef.current = true;
+        const defaultType = pickDefaultPreorderType(seriesList);
+        setPreorderTypeFilter(defaultType);
+        setSelectedSeriesId(pickDefaultSeriesId(seriesList, defaultType));
+      }
       setBindingLoaded(true);
     } catch {
       setBindingLoaded(true);
@@ -297,12 +322,16 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     return { variantId: product.variants[0]?.id || null, quantity: 0 };
   }
 
-  function stockLeftFor(product: ProductItem, variantId: string | null): number {
+  // null 代表「不限名額」（沒有規格的商品才可能是 null，有規格一律看
+  // variant.stock），回傳 null 讓呼叫端知道要用「無上限」邏輯處理，不要
+  // 直接回傳 Infinity——呼叫端如果忘記特判，Infinity 在畫面上顯示或拿去
+  // 做其他數字運算容易出現非預期結果（例如顯示「剩 Infinity 件」）。
+  function stockLeftFor(product: ProductItem, variantId: string | null): number | null {
     if (product.variants.length) {
       const variant = product.variants.find((v) => v.id === variantId);
       return variant?.stock ?? 0;
     }
-    return product.quota ?? 0;
+    return product.quota;
   }
 
   function limitReachedFor(product: ProductItem, nextQuantity: number): boolean {
@@ -316,14 +345,15 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     const selection = selectionFor(product);
     const stockLeft = stockLeftFor(product, selection.variantId);
     const next = Math.max(0, selection.quantity + delta);
-    if (next > stockLeft) return;
+    if (stockLeft != null && next > stockLeft) return;
     if (limitReachedFor(product, next)) return;
     updateSelection(product.id, { quantity: next });
   }
 
   function changeVariant(product: ProductItem, variantId: string) {
     const stockLeft = stockLeftFor(product, variantId);
-    updateSelection(product.id, { variantId, quantity: Math.min(selectionFor(product).quantity, stockLeft) });
+    const cappedQuantity = stockLeft == null ? selectionFor(product).quantity : Math.min(selectionFor(product).quantity, stockLeft);
+    updateSelection(product.id, { variantId, quantity: cappedQuantity });
   }
 
   const selectedEntries = Object.entries(selections).filter(([, selection]) => selection.quantity > 0);
@@ -636,7 +666,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                           <b className="w-5 text-center text-xs font-bold text-penguin-gray">{selection.quantity}</b>
                           <button
                             type="button"
-                            disabled={product.closed || selection.quantity >= stockLeft || limitReachedFor(product, selection.quantity + 1)}
+                            disabled={product.closed || (stockLeft != null && selection.quantity >= stockLeft) || limitReachedFor(product, selection.quantity + 1)}
                             onClick={() => changeQuantity(product, 1)}
                             className="flex h-6 w-6 items-center justify-center rounded-full border border-penguin-peach text-xs font-bold text-penguin-pink-dark disabled:opacity-40"
                           >
