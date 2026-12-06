@@ -18,7 +18,6 @@ type SeriesRow = {
   japan_ship_year?: number | null;
   japan_ship_month?: number | null;
   japan_ship_period?: string | null;
-  preorder_type?: string | null;
 };
 
 // ⚠️ 絕對不要把 discount_rate（原 discount_percent，202612050001 改名/
@@ -26,8 +25,10 @@ type SeriesRow = {
 // 客人端 API 完全不能帶出去（見使用者這輪「折扣只有後台看得到」的
 // 硬性要求）。新增這個 select 時如果要補欄位，務必比對
 // src/lib/backend/product-series-sync.ts 的 BackendSeries 型別，拿掉
-// discountRate 對應的那一欄再抄。
-const SERIES_SELECT_WITH_NEW_FIELDS = "id,name,cover_image_url,sort_order,deadline,japan_ship_year,japan_ship_month,japan_ship_period,preorder_type";
+// discountRate 對應的那一欄再抄。preorder_type（近期/長期）是後台自己
+// 分類用的欄位，客人端不分近期/長期（A 項決策），這裡故意不選這一欄，
+// 回應裡也不會有這個欄位。
+const SERIES_SELECT_WITH_NEW_FIELDS = "id,name,cover_image_url,sort_order,deadline,japan_ship_year,japan_ship_month,japan_ship_period";
 const SERIES_SELECT_LEGACY = "id,name,cover_image_url,sort_order";
 
 type ProductRow = {
@@ -114,29 +115,33 @@ export async function GET(request: NextRequest) {
     // 原本「該系列商品裡最早的截止時間」這個推算，不要讓舊系列突然
     // 變成「截止時間未定」——跟 storefront-preorder.ts 的既有邏輯一致。
     const seriesEffectiveDeadlineById = new Map<string, string | null>();
-    const series = (seriesRows || []).map((row) => {
-      const seriesProducts = productsBySeriesId.get(row.id) || [];
-      const deadlines = seriesProducts.map((p) => p.deadline).filter((d): d is string => Boolean(d));
-      const earliestProductDeadline = deadlines.length ? deadlines.sort()[0] : null;
-      const effectiveDeadline = row.deadline || earliestProductDeadline;
-      seriesEffectiveDeadlineById.set(row.id, effectiveDeadline);
-      // 系列沒設主圖時的備援：改用這個系列第一個「有圖」的商品圖——
-      // seriesProducts 的順序跟商品牌面顯示順序一致（都來自同一份
-      // products 查詢，created_at 新到舊），不是另外重排。兩個都沒有
-      // 才是真的空白（前端會顯示淡色預設小圖示，不是壞掉的空色塊）。
-      const fallbackCoverImageUrl = seriesProducts.find((p) => p.image_url)?.image_url || "";
-      return {
-        id: row.id as string,
-        name: (row.name as string) || "",
-        coverImageUrl: (row.cover_image_url as string) || fallbackCoverImageUrl,
-        deadline: effectiveDeadline,
-        deadlineDisplay: effectiveDeadline ? formatPreorderDeadlineDisplay(effectiveDeadline) : "",
-        closed: effectiveDeadline ? isPreorderDeadlinePassed(effectiveDeadline) : false,
-        productCount: seriesProducts.length,
-        japanShipDisplay: formatJapanShipDisplay(row.japan_ship_year, row.japan_ship_month, row.japan_ship_period),
-        preorderType: row.preorder_type === "long_term" ? "long_term" : "short_term",
-      };
-    });
+    const series = (seriesRows || [])
+      .map((row) => {
+        const seriesProducts = productsBySeriesId.get(row.id) || [];
+        const deadlines = seriesProducts.map((p) => p.deadline).filter((d): d is string => Boolean(d));
+        const earliestProductDeadline = deadlines.length ? deadlines.sort()[0] : null;
+        const effectiveDeadline = row.deadline || earliestProductDeadline;
+        seriesEffectiveDeadlineById.set(row.id, effectiveDeadline);
+        // 系列沒設主圖時的備援：改用這個系列第一個「有圖」的商品圖——
+        // seriesProducts 的順序跟商品牌面顯示順序一致（都來自同一份
+        // products 查詢，created_at 新到舊），不是另外重排。兩個都沒有
+        // 才是真的空白（前端會顯示淡色預設小圖示，不是壞掉的空色塊）。
+        const fallbackCoverImageUrl = seriesProducts.find((p) => p.image_url)?.image_url || "";
+        return {
+          id: row.id as string,
+          name: (row.name as string) || "",
+          coverImageUrl: (row.cover_image_url as string) || fallbackCoverImageUrl,
+          deadline: effectiveDeadline,
+          deadlineDisplay: effectiveDeadline ? formatPreorderDeadlineDisplay(effectiveDeadline) : "",
+          closed: effectiveDeadline ? isPreorderDeadlinePassed(effectiveDeadline) : false,
+          productCount: seriesProducts.length,
+          japanShipDisplay: formatJapanShipDisplay(row.japan_ship_year, row.japan_ship_month, row.japan_ship_period),
+        };
+      })
+      // A 項：未截止的在前，已截止的排後面——Array.prototype.sort 是穩定
+      //排序，只比 closed 這一個欄位就能在「組內維持原本 sort_order 順序」
+      // 的前提下把已截止的往後挪，不用另外再比 sort_order。
+      .sort((a, b) => Number(a.closed) - Number(b.closed));
 
     // 限購商品要知道「這個客人目前已經累計登記多少」才能正確顯示
     // 「限購N已滿」——只查有設限購、而且這個客人已經有會員對照關係的

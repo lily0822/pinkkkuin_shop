@@ -4,8 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 type Tab = "preorder" | "mine" | "pay";
 
-type PreorderSeriesType = "short_term" | "long_term";
-
 type SeriesItem = {
   id: string;
   name: string;
@@ -15,7 +13,6 @@ type SeriesItem = {
   closed: boolean;
   productCount: number;
   japanShipDisplay: string;
-  preorderType: PreorderSeriesType;
 };
 
 type ProductVariant = { id: string; spec: string; price: number; stock: number };
@@ -72,28 +69,11 @@ function money(n: number): string {
   return `NT$ ${Math.round(n).toLocaleString("zh-TW")}`;
 }
 
-// 切換近期/長期分類時都要用同一套「選預設系列」邏輯：該分類裡優先選
-// 第一個未截止的系列，都截止了就選清單第一個，該分類完全沒有系列就是
-// null（畫面顯示「目前沒有系列」，下面商品區也不顯示）。
-function pickDefaultSeriesId(seriesList: SeriesItem[], type: PreorderSeriesType): string | null {
-  const typeSeries = seriesList.filter((s) => s.preorderType === type);
-  const firstOpen = typeSeries.find((s) => !s.closed) || typeSeries[0] || null;
-  return firstOpen?.id || null;
-}
-
-// 首次載入時決定預設停在「近期」還是「長期」：近期有未截止的系列就選
-// 近期；近期沒有但長期有未截止的系列就選長期；兩邊都沒有未截止的系列
-// 時，選有系列的那一類（近期優先）；兩邊都完全沒有系列才維持近期（畫面
-// 顯示「目前沒有系列」）。只在首次載入呼叫一次，不要在客人手動切換分類
-// 之後、或資料重新整理時再呼叫（會覆蓋客人自己的選擇）。
-function pickDefaultPreorderType(seriesList: SeriesItem[]): PreorderSeriesType {
-  const shortTermSeries = seriesList.filter((s) => s.preorderType === "short_term");
-  const longTermSeries = seriesList.filter((s) => s.preorderType === "long_term");
-  if (shortTermSeries.some((s) => !s.closed)) return "short_term";
-  if (longTermSeries.some((s) => !s.closed)) return "long_term";
-  if (shortTermSeries.length) return "short_term";
-  if (longTermSeries.length) return "long_term";
-  return "short_term";
+// 近期/長期只是後台自己的分類，客人端不分（A 項決策）——預設選中清單
+// 裡第一個未截止的系列，都截止了（或沒有系列）就是 null（畫面顯示
+// 「目前沒有開放預購的系列」）。
+function pickDefaultSeriesId(seriesList: SeriesItem[]): string | null {
+  return seriesList.find((s) => !s.closed)?.id || null;
 }
 
 function formatOrderTime(iso: string): string {
@@ -135,7 +115,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const [series, setSeries] = useState<SeriesItem[]>([]);
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
-  const [preorderTypeFilter, setPreorderTypeFilter] = useState<PreorderSeriesType>("short_term");
   const [selections, setSelections] = useState<Record<string, Selection>>({});
 
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -169,10 +148,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; scrollLeft: number; moved: boolean } | null>(null);
-  // 預設分類只在「第一次成功載入資料」決定一次；之後客人手動切換分類、
-  // 或者 loadBootstrap 被重新呼叫（送出預購/取消後重新整理資料、分頁
-  // 切回來），都不會再被這個邏輯覆蓋。
-  const hasAutoPickedTypeRef = useRef(false);
 
   function showToast(text: string) {
     setToast(text);
@@ -200,18 +175,12 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       const seriesList = result.series || [];
       setSeries(seriesList);
       setProducts(result.products || []);
-      // 預設分類（近期/長期）只在第一次成功載入資料時決定一次：近期有
-      // 未截止系列選近期，否則長期有未截止系列選長期，兩邊都沒有未截止
-      // 系列就選有系列的那一類（近期優先），都沒有系列才維持近期。決定
-      // 好分類後，同步用同一套 pickDefaultSeriesId 選出該分類裡的預設
-      // 系列。之後客人手動切換分類、或這支函式被重新呼叫（送出/取消後
-      // 重新整理），都不會再跑這段、不會覆蓋客人目前的選擇。
-      if (!hasAutoPickedTypeRef.current) {
-        hasAutoPickedTypeRef.current = true;
-        const defaultType = pickDefaultPreorderType(seriesList);
-        setPreorderTypeFilter(defaultType);
-        setSelectedSeriesId(pickDefaultSeriesId(seriesList, defaultType));
-      }
+      // 只在「目前還沒選過系列」時才套用預設值（current || ...）——第一次
+      // 載入時 selectedSeriesId 是 null，會選中第一個未截止的系列；之後
+      // 客人手動選過系列、或這支函式被重新呼叫（送出/取消後重新整理資料），
+      // 都不會覆蓋客人目前的選擇。
+      const defaultId = pickDefaultSeriesId(seriesList);
+      setSelectedSeriesId((current) => current || defaultId);
       setBindingLoaded(true);
     } catch {
       setBindingLoaded(true);
@@ -302,11 +271,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   function handleSelectSeries(seriesId: string) {
     if (dragRef.current?.moved) return;
     setSelectedSeriesId(seriesId);
-  }
-
-  function handleSelectPreorderType(type: PreorderSeriesType) {
-    setPreorderTypeFilter(type);
-    setSelectedSeriesId(pickDefaultSeriesId(series, type));
   }
 
   function updateSelection(productId: string, patch: Partial<Selection>) {
@@ -477,7 +441,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const mineFiltered = mineFilter ? mineItems.filter((item) => item.statusLabel === mineFilter) : mineItems;
   const seriesProducts = products.filter((p) => p.seriesId === selectedSeriesId);
   const currentSeries = series.find((s) => s.id === selectedSeriesId) || null;
-  const filteredSeries = series.filter((s) => s.preorderType === preorderTypeFilter);
 
   return (
     <main className={`max-w-full overflow-x-hidden px-4 pt-3 ${tab === "preorder" ? "pb-28" : "pb-10"}`}>
@@ -524,25 +487,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
             {tab === "preorder" ? (
               <section className="space-y-3">
-                <div className="grid grid-cols-2 gap-1.5 rounded-full border-2 border-penguin-peach bg-white p-1 text-xs font-bold text-penguin-gray">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectPreorderType("short_term")}
-                    className={`rounded-full py-1 ${preorderTypeFilter === "short_term" ? "bg-penguin-pink-dark text-white" : ""}`}
-                  >
-                    近期預購
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectPreorderType("long_term")}
-                    className={`rounded-full py-1 ${preorderTypeFilter === "long_term" ? "bg-penguin-pink-dark text-white" : ""}`}
-                  >
-                    長期預購
-                  </button>
-                </div>
-
-                {!filteredSeries.length ? (
-                  <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有系列</p>
+                {!series.length ? (
+                  <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有開放預購的系列</p>
                 ) : (
                   <>
                     <div
@@ -554,7 +500,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                       onPointerUp={handleScrollerPointerUp}
                       onPointerCancel={handleScrollerPointerUp}
                     >
-                      {filteredSeries.map((item) => {
+                      {series.map((item) => {
                         const selected = selectedSeriesId === item.id;
                         // 邊框優先序：選中(深粉粗框) > 已截止(灰框) > 一般
                         // (淡粉細框)，三種都用 inset box-shadow（畫在圖片
@@ -615,7 +561,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                   </>
                 )}
 
-                {filteredSeries.length ? (
+                {series.length ? (
                 <div className="grid grid-cols-3 gap-2">
                   {seriesProducts.map((product) => {
                     const selection = selectionFor(product);
