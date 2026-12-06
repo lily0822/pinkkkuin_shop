@@ -231,3 +231,10 @@ button {
 .hide-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* C 項：已截止的系列/縮圖半透明，改用 class 而不是每格各自算一次
+   inline style opacity——純粹只是少一次每格的物件建立/比較，視覺效果
+   跟原本的 inline opacity:0.55 完全一樣。 */
+.preorder-closed-dim {
+  opacity: 0.55;
+}

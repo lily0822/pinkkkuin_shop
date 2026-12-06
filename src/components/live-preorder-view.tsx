@@ -69,6 +69,20 @@ function money(n: number): string {
   return `NT$ ${Math.round(n).toLocaleString("zh-TW")}`;
 }
 
+// C 項：系列主圖／商品圖目前都是直接載入原圖（可能是手機拍的大檔），
+// 手機上一次要畫一整排縮圖時明顯拖慢捲動。如果網址是 Cloudinary 的
+// /image/upload/ 路徑，在那段後面插入轉換參數，讓 Cloudinary 直接回傳
+// 縮圖大小、自動選格式/品質；不是 Cloudinary 網址（例如舊資料殘留的
+// 其他圖床連結）原樣使用，不做任何改動。
+function optimizeCloudinaryUrl(url: string, size: number): string {
+  if (!url) return url;
+  const marker = "/image/upload/";
+  const index = url.indexOf(marker);
+  if (index === -1 || !url.includes("res.cloudinary.com")) return url;
+  const insertAt = index + marker.length;
+  return `${url.slice(0, insertAt)}c_fill,w_${size},h_${size},f_auto,q_auto/${url.slice(insertAt)}`;
+}
+
 // 近期/長期只是後台自己的分類，客人端不分（A 項決策）——預設選中清單
 // 裡第一個未截止的系列，都截止了（或沒有系列）就是 null（畫面顯示
 // 「目前沒有開放預購的系列」）。
@@ -293,16 +307,22 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     return true;
   }
 
-  // ----- 系列橫向滑動：手動拖曳，拖曳距離>4px才算拖曳、不觸發點擊 -----
+  // ----- 系列橫向滑動（C 項）-----
+  // 觸控（手指/觸控筆）完全交給瀏覽器原生橫向捲動——原來這裡用 JS
+  // pointermove 手動改 scrollLeft，手機上沒有原生慣性、又同時設了
+  // scroll-snap，兩者互相拉扯造成卡頓。現在手動拖曳只保留給滑鼠
+  // （pointerType === "mouse"，電腦網頁版測試用），觸控/觸控筆事件直接
+  // 不處理，不呼叫 setPointerCapture、不改 scrollLeft，容器本身的
+  // overflow-x:auto + touch-action 讓瀏覽器自己接手。
   function handleScrollerPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.pointerType !== "mouse") return;
     const el = scrollerRef.current;
     if (!el) return;
-    // 拖曳中讓這個元素一路收到同一個手指的 pointermove/pointerup，不會
-    // 因為手指移出元素範圍（手機螢幕小很容易發生）就中斷、變得卡頓。
     el.setPointerCapture?.(event.pointerId);
     dragRef.current = { startX: event.clientX, scrollLeft: el.scrollLeft, moved: false };
   }
   function handleScrollerPointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.pointerType !== "mouse") return;
     const el = scrollerRef.current;
     const drag = dragRef.current;
     if (!el || !drag) return;
@@ -538,8 +558,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                   <>
                     <div
                       ref={scrollerRef}
-                      className="hide-scrollbar flex touch-pan-y gap-2 overflow-x-auto pb-1"
-                      style={{ scrollSnapType: "x proximity" }}
+                      className="hide-scrollbar flex gap-2 overflow-x-auto pb-1"
+                      style={{ touchAction: "pan-x pan-y", overscrollBehaviorX: "contain", WebkitOverflowScrolling: "touch" }}
                       onPointerDown={handleScrollerPointerDown}
                       onPointerMove={handleScrollerPointerMove}
                       onPointerUp={handleScrollerPointerUp}
@@ -560,13 +580,16 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                             key={item.id}
                             type="button"
                             onClick={() => handleSelectSeries(item.id)}
-                            className="shrink-0 text-left"
+                            className={`shrink-0 text-left ${item.closed ? "preorder-closed-dim" : ""}`}
                             // 跟下方商品牌面「一行三個」的正方形同一套欄寬
                             // 算法：容器寬度減掉兩個 gap-2(共1rem)後三等分。
                             // 比嚴格的三等分再略窄一點（除以 3.15 不是 3），
                             // 讓第四張系列會自然露出一點點提示可以往右滑，
                             // 視覺上跟商品格幾乎一樣大，不是另外寫死尺寸。
-                            style={{ width: "calc((100% - 1rem) / 3.15)", scrollSnapAlign: "start", opacity: item.closed ? 0.55 : 1 }}
+                            // C 項：移除 scroll-snap（跟手動 JS 改 scrollLeft
+                            // 互相拉扯是卡頓原因之一），改交給瀏覽器原生
+                            // 橫向捲動的慣性捲動。
+                            style={{ width: "calc((100% - 1rem) / 3.15)" }}
                           >
                             <div
                               className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-penguin-pink-light"
@@ -574,7 +597,15 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                             >
                               {item.coverImageUrl ? (
                                 // eslint-disable-next-line @next/next/no-img-element
-                                <img src={item.coverImageUrl} alt="" className="h-full w-full object-cover" />
+                                <img
+                                  src={optimizeCloudinaryUrl(item.coverImageUrl, 320)}
+                                  alt=""
+                                  loading="lazy"
+                                  decoding="async"
+                                  width={320}
+                                  height={320}
+                                  className="h-full w-full object-cover"
+                                />
                               ) : (
                                 <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true" className="text-penguin-pink-dark/30">
                                   <path
@@ -618,7 +649,15 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                         <div className="relative aspect-square overflow-hidden rounded-lg bg-penguin-pink-light" style={selection.quantity > 0 ? { outline: "2px solid var(--pink-dark)" } : undefined}>
                           {product.imageUrl ? (
                             // eslint-disable-next-line @next/next/no-img-element
-                            <img src={product.imageUrl} alt="" className="h-full w-full object-cover" />
+                            <img
+                              src={optimizeCloudinaryUrl(product.imageUrl, 320)}
+                              alt=""
+                              loading="lazy"
+                              decoding="async"
+                              width={320}
+                              height={320}
+                              className="h-full w-full object-cover"
+                            />
                           ) : null}
                           {product.limitQuantity != null ? (
                             <span className="absolute left-1 top-1 rounded-md bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-white">
@@ -698,12 +737,20 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                     className="shrink-0 text-left"
                                   >
                                     <div
-                                      className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-penguin-pink-light"
-                                      style={{ boxShadow: selected ? "inset 0 0 0 3px var(--pink-dark)" : "inset 0 0 0 1.5px #9ca3af", opacity: 0.55 }}
+                                      className="preorder-closed-dim relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-penguin-pink-light"
+                                      style={{ boxShadow: selected ? "inset 0 0 0 3px var(--pink-dark)" : "inset 0 0 0 1.5px #9ca3af" }}
                                     >
                                       {item.coverImageUrl ? (
                                         // eslint-disable-next-line @next/next/no-img-element
-                                        <img src={item.coverImageUrl} alt="" className="h-full w-full object-cover" />
+                                        <img
+                                          src={optimizeCloudinaryUrl(item.coverImageUrl, 320)}
+                                          alt=""
+                                          loading="lazy"
+                                          decoding="async"
+                                          width={320}
+                                          height={320}
+                                          className="h-full w-full object-cover"
+                                        />
                                       ) : null}
                                       <span className="absolute left-1 top-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
                                     </div>
@@ -740,7 +787,15 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                         <div className="relative aspect-square overflow-hidden rounded-lg bg-penguin-pink-light">
                                           {product.imageUrl ? (
                                             // eslint-disable-next-line @next/next/no-img-element
-                                            <img src={product.imageUrl} alt="" className="h-full w-full object-cover" />
+                                            <img
+                                              src={optimizeCloudinaryUrl(product.imageUrl, 320)}
+                                              alt=""
+                                              loading="lazy"
+                                              decoding="async"
+                                              width={320}
+                                              height={320}
+                                              className="h-full w-full object-cover"
+                                            />
                                           ) : null}
                                           {product.limitQuantity != null ? (
                                             <span className="absolute left-1 top-1 rounded-md bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-white">
