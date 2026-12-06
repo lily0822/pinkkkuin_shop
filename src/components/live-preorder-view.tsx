@@ -117,6 +117,17 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
   const [selections, setSelections] = useState<Record<string, Selection>>({});
 
+  // ----- B 項：已截止系列的分級展開區（預設收合、點開才呼叫 API） -----
+  const [closedCount, setClosedCount] = useState(0);
+  const [closedSectionOpen, setClosedSectionOpen] = useState(false);
+  const [closedSeries, setClosedSeries] = useState<SeriesItem[]>([]);
+  const [closedProducts, setClosedProducts] = useState<ProductItem[]>([]);
+  const [closedLoaded, setClosedLoaded] = useState(false);
+  const [closedLoading, setClosedLoading] = useState(false);
+  const [closedHasMore, setClosedHasMore] = useState(false);
+  const [closedNextPage, setClosedNextPage] = useState(1);
+  const [selectedClosedSeriesId, setSelectedClosedSeriesId] = useState<string | null>(null);
+
   const [tab, setTab] = useState<Tab>(initialTab);
   const [toast, setToast] = useState("");
 
@@ -166,6 +177,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
             myItemCount?: number;
             series?: SeriesItem[];
             products?: ProductItem[];
+            closedCount?: number;
           }
         | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "視窗讀取失敗，請稍後再試。");
@@ -175,6 +187,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       const seriesList = result.series || [];
       setSeries(seriesList);
       setProducts(result.products || []);
+      setClosedCount(result.closedCount || 0);
       // 只在「目前還沒選過系列」時才套用預設值（current || ...）——第一次
       // 載入時 selectedSeriesId 是 null，會選中第一個未截止的系列；之後
       // 客人手動選過系列、或這支函式被重新呼叫（送出/取消後重新整理資料），
@@ -190,6 +203,38 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   useEffect(() => {
     loadBootstrap();
   }, [loadBootstrap]);
+
+  // B 項：已截止系列分頁載入——page 從 1 開始，每次把回來的系列/商品
+  // 疊加（append）到既有清單後面，不是取代，這樣「載入更多」才會越疊
+  // 越多而不是每次都只顯示最新一頁。
+  const loadClosedSeries = useCallback(
+    async (page: number) => {
+      setClosedLoading(true);
+      try {
+        const response = await fetch(`/api/live/preorder/closed?token=${encodeURIComponent(token)}&page=${page}`, { cache: "no-store" });
+        const result = (await response.json().catch(() => null)) as
+          | { ok?: boolean; error?: string; series?: SeriesItem[]; products?: ProductItem[]; hasMore?: boolean }
+          | null;
+        if (!response.ok || !result?.ok) throw new Error(result?.error || "讀取失敗，請稍後再試。");
+        setClosedSeries((prev) => (page === 1 ? result.series || [] : [...prev, ...(result.series || [])]));
+        setClosedProducts((prev) => (page === 1 ? result.products || [] : [...prev, ...(result.products || [])]));
+        setClosedHasMore(Boolean(result.hasMore));
+        setClosedNextPage(page + 1);
+        setClosedLoaded(true);
+      } catch {
+        setClosedLoaded(true);
+      } finally {
+        setClosedLoading(false);
+      }
+    },
+    [token],
+  );
+
+  function toggleClosedSection() {
+    const next = !closedSectionOpen;
+    setClosedSectionOpen(next);
+    if (next && !closedLoaded) loadClosedSeries(1);
+  }
 
   const loadMine = useCallback(async () => {
     setMineLoading(true);
@@ -627,6 +672,98 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                 ) : null}
 
                 {submitError ? <p className="text-xs font-bold text-red-500">{submitError}</p> : null}
+
+                {closedCount > 0 ? (
+                  <div className="border-t border-penguin-peach/60 pt-3">
+                    <button type="button" onClick={toggleClosedSection} className="flex w-full items-center justify-between text-xs font-bold text-penguin-gray">
+                      <span>已截止（{closedCount}）</span>
+                      <span className={`inline-block transition-transform ${closedSectionOpen ? "rotate-180" : ""}`}>▼</span>
+                    </button>
+                    {closedSectionOpen ? (
+                      <div className="mt-2 space-y-3">
+                        {closedLoading && !closedSeries.length ? (
+                          <p className="py-4 text-center text-xs font-bold text-gray-400">載入中...</p>
+                        ) : !closedSeries.length ? (
+                          <p className="py-4 text-center text-xs font-bold text-gray-400">沒有可顯示的已截止系列</p>
+                        ) : (
+                          <>
+                            <div className="grid grid-cols-3 gap-2">
+                              {closedSeries.map((item) => {
+                                const selected = selectedClosedSeriesId === item.id;
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    onClick={() => setSelectedClosedSeriesId(item.id)}
+                                    className="shrink-0 text-left"
+                                  >
+                                    <div
+                                      className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-penguin-pink-light"
+                                      style={{ boxShadow: selected ? "inset 0 0 0 3px var(--pink-dark)" : "inset 0 0 0 1.5px #9ca3af", opacity: 0.55 }}
+                                    >
+                                      {item.coverImageUrl ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img src={item.coverImageUrl} alt="" className="h-full w-full object-cover" />
+                                      ) : null}
+                                      <span className="absolute left-1 top-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
+                                    </div>
+                                    <p className="mt-1 line-clamp-2 text-xs font-bold text-penguin-gray">{item.name}</p>
+                                    <p className="text-[10px] font-bold text-gray-400">{item.deadlineDisplay ? `${item.deadlineDisplay} 截止` : "已截止"}</p>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {closedHasMore ? (
+                              <button
+                                type="button"
+                                onClick={() => loadClosedSeries(closedNextPage)}
+                                disabled={closedLoading}
+                                className="w-full rounded-full border-2 border-penguin-peach py-2 text-xs font-bold text-penguin-gray disabled:opacity-60"
+                              >
+                                {closedLoading ? "載入中..." : "載入更多"}
+                              </button>
+                            ) : null}
+
+                            {selectedClosedSeriesId ? (
+                              <div className="grid grid-cols-3 gap-2">
+                                {closedProducts
+                                  .filter((product) => product.seriesId === selectedClosedSeriesId)
+                                  .map((product) => {
+                                    const priceText = product.variants.length
+                                      ? product.priceRange
+                                        ? `$${product.priceRange}`
+                                        : ""
+                                      : money(product.price || 0).replace("NT$ ", "$");
+                                    return (
+                                      <div key={product.id} className="rounded-xl border border-penguin-peach bg-white p-1.5 opacity-70">
+                                        <div className="relative aspect-square overflow-hidden rounded-lg bg-penguin-pink-light">
+                                          {product.imageUrl ? (
+                                            // eslint-disable-next-line @next/next/no-img-element
+                                            <img src={product.imageUrl} alt="" className="h-full w-full object-cover" />
+                                          ) : null}
+                                          {product.limitQuantity != null ? (
+                                            <span className="absolute left-1 top-1 rounded-md bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-white">
+                                              限購 {product.limitQuantity}
+                                            </span>
+                                          ) : null}
+                                        </div>
+                                        <p className="mt-1 line-clamp-2 text-[11px] font-bold leading-tight text-penguin-gray">{product.name}</p>
+                                        <p className="mt-1 text-xs font-black text-penguin-pink-dark">{priceText}</p>
+                                      </div>
+                                    );
+                                  })}
+                                {!closedProducts.some((product) => product.seriesId === selectedClosedSeriesId) ? (
+                                  <p className="col-span-3 py-4 text-center text-xs font-bold text-gray-400">這個系列目前沒有商品</p>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </section>
             ) : null}
 

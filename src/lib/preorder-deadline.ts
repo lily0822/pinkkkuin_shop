@@ -46,6 +46,20 @@ export function isPreorderDeadlinePassed(deadline: string | null | undefined): b
   return date.getTime() < Date.now();
 }
 
+// B 項：已截止的系列會越來越多，客人端不能每次都全部載入——截止超過
+// 這個天數的系列，客人端任何預購系列 API 都不回傳（資料庫與後台保留，
+// 不刪除，只是客人端看不到）。數字可調整，之後要改成 60/120 天只要改
+// 這裡一個常數。
+export const PREORDER_CLOSED_VISIBLE_DAYS = 90;
+
+export function isPreorderClosedBeyondVisibleWindow(deadline: string | null | undefined): boolean {
+  if (!deadline) return false;
+  const date = new Date(deadline);
+  if (Number.isNaN(date.getTime())) return false;
+  const cutoff = Date.now() - PREORDER_CLOSED_VISIBLE_DAYS * 24 * 60 * 60 * 1000;
+  return date.getTime() < cutoff;
+}
+
 // 台北本地時間字串 → Supabase timestamptz 要的明確帶時區字串。明確補
 // "+08:00"，不依賴資料庫連線的 session timezone 設定。接受兩種輸入
 // 格式：原生 datetime-local 送出的 "YYYY-MM-DDTHH:mm"，跟後台統一元件
