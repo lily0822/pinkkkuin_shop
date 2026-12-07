@@ -25,26 +25,46 @@ async function guardBackendRequest(request: NextRequest, mutation = false) {
   return null;
 }
 
-type SessionRow = { id: string; name: string; starts_at: string; ends_at: string };
+type SessionRow = {
+  id: string;
+  name: string;
+  starts_at: string;
+  ends_at: string;
+  is_active: boolean;
+  last_activated_at: string | null;
+};
+
+function toSessionJson(session: SessionRow) {
+  return {
+    id: session.id,
+    name: session.name,
+    starts_at: session.starts_at,
+    ends_at: session.ends_at,
+    isActive: session.is_active,
+    lastActivatedAt: session.last_activated_at,
+  };
+}
 
 // 同一時間只能有一個場次——這裡先查一次重疊給出可讀的錯誤訊息
 // （「和「某某場次」的時間重疊了」），資料庫的 exclusion constraint 是
 // 最後一道防線，不應該讓它的錯誤直接炸給前端。excludeId 給 PATCH 用
 // （編輯自己不算跟自己重疊）。
+type OverlapRow = { id: string; name: string };
+
 async function findOverlappingSession(
   startsAt: string,
   endsAt: string,
   excludeId?: string,
-): Promise<SessionRow | null> {
+): Promise<OverlapRow | null> {
   const supabase = createSupabaseServiceClient();
   let query = supabase
     .from("community_livestream_sessions")
-    .select("id, name, starts_at, ends_at")
+    .select("id, name")
     .lt("starts_at", endsAt)
     .gt("ends_at", startsAt);
   if (excludeId) query = query.neq("id", excludeId);
   const { data } = await query.limit(1).maybeSingle();
-  return (data as SessionRow | null) || null;
+  return (data as OverlapRow | null) || null;
 }
 
 export async function GET(request: NextRequest) {
@@ -62,7 +82,7 @@ export async function GET(request: NextRequest) {
   const supabase = createSupabaseServiceClient();
   const { data, error } = await supabase
     .from("community_livestream_sessions")
-    .select("id, name, starts_at, ends_at")
+    .select("id, name, starts_at, ends_at, is_active, last_activated_at")
     .order("starts_at", { ascending: false });
 
   if (error) {
@@ -81,7 +101,7 @@ export async function GET(request: NextRequest) {
         .eq("order_status", "submitted");
       const rows = (orderRows as { line_user_id: string | null }[] | null) || [];
       const customerCount = new Set(rows.map((row) => row.line_user_id).filter(Boolean)).size;
-      return { ...session, customerCount, productCount: rows.length };
+      return { ...toSessionJson(session), customerCount, productCount: rows.length };
     }),
   );
 
@@ -132,12 +152,16 @@ export async function POST(request: NextRequest) {
   const { data, error } = await supabase
     .from("community_livestream_sessions")
     .insert({ name, starts_at: startsDate.toISOString(), ends_at: endsDate.toISOString() })
-    .select("id, name, starts_at, ends_at")
+    .select("id, name, starts_at, ends_at, is_active, last_activated_at")
     .single();
 
   if (error) {
     return NextResponse.json({ ok: false, error: "場次新增失敗，請稍後再試。" }, { status: 500 });
   }
 
-  return NextResponse.json({ ok: true, session: data });
+  // 「建立後立即開啟」由前端在這支成功之後，再呼叫
+  // POST /api/backend/community/livestream-sessions/[id]/active 完成——
+  // 這支本身不接受 activate 旗標，新建的場次預設就是未開啟
+  // （is_active 預設值 false）。
+  return NextResponse.json({ ok: true, session: toSessionJson(data as SessionRow) });
 }

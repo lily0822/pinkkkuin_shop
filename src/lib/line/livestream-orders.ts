@@ -336,10 +336,13 @@ async function resolveOrderingGate(
   if (state.order_session_id) {
     const { data: session } = await supabase
       .from("community_livestream_sessions")
-      .select("ends_at")
+      .select("is_active")
       .eq("id", state.order_session_id)
       .maybeSingle();
-    const ended = !session || new Date((session as { ends_at: string }).ends_at).getTime() <= Date.now();
+    // 「場次結束」改成看這個場次是否還是開啟狀態（is_active），不再比
+    // ends_at 跟現在時間——場次可能在 ends_at 之前就被後台手動關閉，也
+    // 可能 ends_at 已過仍保持開啟（繼續開放下單）。
+    const ended = !session || !(session as { is_active: boolean }).is_active;
     if (ended) {
       const { data: stagedRows } = await supabase
         .from("community_livestream_orders")
@@ -1962,9 +1965,10 @@ async function handleBindTrigger(
 // （createLivestreamMagicLink + buildLiveLiffUrl），purpose 用新的
 // "wish"，不跟 bind/order-confirm/order-edit 共用 token。這支完全不碰
 // community_line_bot_states，許願是無狀態的一次性動作，不需要任何多
-// 步驟狀態機。但「許願」本身需要有場次可歸屬（見 resolveCurrentOrUpcomingSession）：
-// 沒有連線中、也沒有即將到來的場次時，使用者明確決定整個擋住，不給
-// 按鈕，直接回純文字「目前沒有開放許願的連線」。
+// 步驟狀態機。但「許願」本身需要有場次可歸屬（見 resolveCurrentOrUpcomingSession，
+// 現在等同 getActiveSession：只看後台有沒有手動開啟一場，不再看時間）：
+// 沒有任何場次開啟時，使用者明確決定整個擋住，不給按鈕，直接回純文字
+// 「目前沒有開放許願的連線」。
 async function handleWishTrigger(
   supabase: SupabaseService,
   userId: string,

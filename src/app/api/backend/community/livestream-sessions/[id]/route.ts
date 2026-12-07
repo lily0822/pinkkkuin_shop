@@ -25,23 +25,43 @@ async function guardBackendRequest(request: NextRequest, mutation = false) {
   return null;
 }
 
-type SessionRow = { id: string; name: string; starts_at: string; ends_at: string };
+type SessionRow = {
+  id: string;
+  name: string;
+  starts_at: string;
+  ends_at: string;
+  is_active: boolean;
+  last_activated_at: string | null;
+};
+
+function toSessionJson(session: SessionRow) {
+  return {
+    id: session.id,
+    name: session.name,
+    starts_at: session.starts_at,
+    ends_at: session.ends_at,
+    isActive: session.is_active,
+    lastActivatedAt: session.last_activated_at,
+  };
+}
+
+type OverlapRow = { id: string; name: string };
 
 async function findOverlappingSession(
   startsAt: string,
   endsAt: string,
   excludeId: string,
-): Promise<SessionRow | null> {
+): Promise<OverlapRow | null> {
   const supabase = createSupabaseServiceClient();
   const { data } = await supabase
     .from("community_livestream_sessions")
-    .select("id, name, starts_at, ends_at")
+    .select("id, name")
     .lt("starts_at", endsAt)
     .gt("ends_at", startsAt)
     .neq("id", excludeId)
     .limit(1)
     .maybeSingle();
-  return (data as SessionRow | null) || null;
+  return (data as OverlapRow | null) || null;
 }
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
@@ -87,18 +107,20 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
   }
 
   const supabase = createSupabaseServiceClient();
+  // 編輯開始/結束時間不影響開啟狀態（is_active／last_activated_at 不
+  // 在這份 update 裡，PostgREST 預設不動沒列出的欄位）。
   const { data, error } = await supabase
     .from("community_livestream_sessions")
     .update({ name, starts_at: startsDate.toISOString(), ends_at: endsDate.toISOString() })
     .eq("id", id)
-    .select("id, name, starts_at, ends_at")
+    .select("id, name, starts_at, ends_at, is_active, last_activated_at")
     .maybeSingle();
 
   if (error || !data) {
     return NextResponse.json({ ok: false, error: "場次更新失敗，請稍後再試。" }, { status: 500 });
   }
 
-  return NextResponse.json({ ok: true, session: data });
+  return NextResponse.json({ ok: true, session: toSessionJson(data as SessionRow) });
 }
 
 export async function DELETE(request: NextRequest, context: { params: Promise<{ id: string }> }) {
@@ -115,6 +137,18 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
 
   const { id } = await context.params;
   const supabase = createSupabaseServiceClient();
+
+  const { data: target } = await supabase
+    .from("community_livestream_sessions")
+    .select("is_active")
+    .eq("id", id)
+    .maybeSingle();
+  if ((target as { is_active: boolean } | null)?.is_active) {
+    return NextResponse.json(
+      { ok: false, error: "這個場次開啟中，不能刪除，請先關閉再刪除。" },
+      { status: 409 },
+    );
+  }
 
   const { count } = await supabase
     .from("community_livestream_orders")
