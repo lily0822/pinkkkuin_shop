@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PREORDER_EXPIRED_MESSAGE } from "@/lib/line/preorder-expired-message";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { createLivestreamMagicLink, verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { buildLiveLiffUrl } from "@/lib/line/liff-url";
@@ -37,7 +38,7 @@ export async function GET(request: NextRequest) {
   const token = url.searchParams.get("token") || "";
   const payload = verifyLivestreamMagicLink(token, "preorder-window");
   if (!payload) {
-    return NextResponse.json({ ok: false, error: "連結已過期，請回到 LINE 重新輸入「我要預購」。" }, { status: 401 });
+    return NextResponse.json({ ok: false, error: PREORDER_EXPIRED_MESSAGE }, { status: 401 });
   }
   const viewerId = payload.lineUserId;
 
@@ -113,6 +114,7 @@ export async function GET(request: NextRequest) {
         .from("order_items")
         .select("id, orders!inner(user_id,order_type)", { count: "exact", head: true })
         .eq("orders.order_type", "preorder")
+        .is("orders.preorder_deleted_at", null)
         .eq("orders.user_id", memberLink.user_id);
       myItemCount = count || 0;
     }

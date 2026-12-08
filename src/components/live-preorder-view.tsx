@@ -21,7 +21,6 @@ type ProductItem = {
   name: string;
   imageUrl: string;
   price: number | null;
-  priceRange: string | null;
   quota: number | null;
   limitQuantity: number | null;
   myRegisteredQuantity: number;
@@ -36,6 +35,7 @@ type MineItem = {
   statusLabel: string;
   statusTone: string;
   productName: string;
+  variantSpec: string | null;
   seriesName: string;
   imageUrl: string;
   quantity: number;
@@ -55,7 +55,25 @@ type PayItem = {
 
 type Bank = { key: string; label: string; code: string; account: string };
 
-type Selection = { variantId: string | null; quantity: number };
+type Selection = { productId: string; variantId: string | null; quantity: number };
+const MAX_VARIANT_QUANTITY = 99;
+
+function preorderCards(products: ProductItem[]) {
+  return products.flatMap((product) => {
+    const variants = product.variants.length ? product.variants : [null];
+    return variants.map((variant) => ({
+      key: `${product.id}:${variant?.id || ""}`,
+      product,
+      variant,
+      stock: variant ? variant.stock : product.quota,
+      unitPrice: variant?.price ?? product.price ?? 0,
+    }));
+  });
+}
+
+function selectedProductQuantity(selections: Record<string, Selection>, productId: string) {
+  return Object.values(selections).reduce((total, line) => total + (line.productId === productId ? line.quantity : 0), 0);
+}
 
 const STATUS_TONE_STYLE: Record<string, { background: string; borderColor: string; color: string }> = {
   pending: { background: "#eef0f4", borderColor: "#d7dbe3", color: "#6b7280" },
@@ -133,7 +151,7 @@ function ChipBadge({ label, tone }: { label: string; tone: string }) {
   const style = STATUS_TONE_STYLE[tone] || STATUS_TONE_STYLE.pending;
   return (
     <span
-      className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+      className="inline-block whitespace-nowrap rounded-full px-0.5 text-[10px] font-bold leading-[14px]"
       style={{ background: style.background, border: `1px solid ${style.borderColor}`, color: style.color }}
     >
       {label}
@@ -184,7 +202,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   // ----- 我的訂單分頁 -----
   const [mineItems, setMineItems] = useState<MineItem[]>([]);
   const [mineLoading, setMineLoading] = useState(false);
-  const [mineLoaded, setMineLoaded] = useState(false);
+  const [mineError, setMineError] = useState("");
+  const mineRequest = useRef(0);
   const [mineFilter, setMineFilter] = useState("");
   const [cancelTarget, setCancelTarget] = useState<MineItem | null>(null);
 
@@ -234,7 +253,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       setMyItemCount(result.myItemCount || 0);
       const seriesList = result.series || [];
       setSeries(seriesList);
-      setProducts(result.products || []);
+      const productList = result.products || [];
+      setProducts(productList);
+      const availableCards = new Set(preorderCards(productList).map((card) => card.key));
+      setSelections((current) => Object.fromEntries(Object.entries(current).filter(([key]) => availableCards.has(key))));
       setClosedCount(result.closedCount || 0);
       // 只在「目前還沒選過系列」時才套用預設值（current || ...）——第一次
       // 載入時 selectedSeriesId 是 null，會選中第一個未截止的系列；之後
@@ -285,17 +307,18 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   }
 
   const loadMine = useCallback(async () => {
+    const request = ++mineRequest.current;
     setMineLoading(true);
+    setMineError("");
     try {
       const response = await fetch(`/api/live/preorder/items?token=${encodeURIComponent(token)}`, { cache: "no-store" });
       const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; items?: MineItem[] } | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "訂單讀取失敗，請稍後再試。");
-      setMineItems(result.items || []);
-      setMineLoaded(true);
-    } catch {
-      setMineLoaded(true);
+      if (request === mineRequest.current) setMineItems(result.items || []);
+    } catch (error) {
+      if (request === mineRequest.current) setMineError(error instanceof Error ? error.message : "訂單讀取失敗，請稍後再試。");
     } finally {
-      setMineLoading(false);
+      if (request === mineRequest.current) setMineLoading(false);
     }
   }, [token]);
 
@@ -322,9 +345,18 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
   function switchTab(next: Tab) {
     setTab(next);
-    if (next === "mine" && !mineLoaded) loadMine();
+    if (next === "mine") loadMine();
     if (next === "pay" && !payLoaded) loadPay();
   }
+
+  useEffect(() => {
+    if (tab !== "mine") return;
+    function refreshVisibleOrders() {
+      if (document.visibilityState === "visible") void loadMine();
+    }
+    document.addEventListener("visibilitychange", refreshVisibleOrders);
+    return () => document.removeEventListener("visibilitychange", refreshVisibleOrders);
+  }, [tab, loadMine]);
 
   useEffect(() => {
     if (initialTab === "mine") loadMine();
@@ -372,87 +404,45 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     setSelectedSeriesId(seriesId);
   }
 
-  function updateSelection(productId: string, patch: Partial<Selection>) {
-    setSelections((prev) => {
-      const current = prev[productId] || { variantId: null, quantity: 0 };
-      return { ...prev, [productId]: { ...current, ...patch } };
-    });
-  }
-
-  function selectionFor(product: ProductItem): Selection {
-    const current = selections[product.id];
-    if (current) return current;
-    return { variantId: product.variants[0]?.id || null, quantity: 0 };
-  }
-
-  // null 代表「不限名額」（沒有規格的商品才可能是 null，有規格一律看
-  // variant.stock），回傳 null 讓呼叫端知道要用「無上限」邏輯處理，不要
-  // 直接回傳 Infinity——呼叫端如果忘記特判，Infinity 在畫面上顯示或拿去
-  // 做其他數字運算容易出現非預期結果（例如顯示「剩 Infinity 件」）。
-  function stockLeftFor(product: ProductItem, variantId: string | null): number | null {
-    if (product.variants.length) {
-      const variant = product.variants.find((v) => v.id === variantId);
-      return variant ? variant.stock : 0;
-    }
-    return product.quota;
-  }
-
-  function limitReachedFor(product: ProductItem, nextQuantity: number): boolean {
-    if (product.limitQuantity == null) return false;
-    return product.myRegisteredQuantity + nextQuantity > product.limitQuantity;
-  }
-
-  function changeQuantity(product: ProductItem, delta: number) {
-    if (!handleOpenComposerGate()) return;
-    if (product.closed) return;
+  function changeQuantity({ key, product, variant, stock }: ReturnType<typeof preorderCards>[number], delta: 1 | -1) {
+    if (submitting || !handleOpenComposerGate()) return;
     if (delta > 0 && selectedSeriesIds.size && !selectedSeriesIds.has(product.seriesId)) {
       showToast("每筆預購只能選一個系列，請先送出或清空目前的商品。");
       return;
     }
-    const selection = selectionFor(product);
-    const stockLeft = stockLeftFor(product, selection.variantId);
-    const next = Math.max(0, selection.quantity + delta);
-    if (stockLeft != null && next > stockLeft) return;
-    if (limitReachedFor(product, next)) return;
-    updateSelection(product.id, { variantId: selection.variantId, quantity: next });
+    setSelections((current) => {
+      const quantity = Math.max(0, (current[key]?.quantity || 0) + delta);
+      if (delta > 0 && (product.closed || quantity > MAX_VARIANT_QUANTITY || (stock != null && quantity > stock))) return current;
+      if (delta > 0 && product.limitQuantity != null && product.myRegisteredQuantity + selectedProductQuantity(current, product.id) >= product.limitQuantity) return current;
+      const next = { ...current };
+      if (quantity === 0) delete next[key];
+      else next[key] = { productId: product.id, variantId: variant?.id || null, quantity };
+      return next;
+    });
   }
 
-  function changeVariant(product: ProductItem, variantId: string) {
-    const stockLeft = stockLeftFor(product, variantId);
-    const cappedQuantity = stockLeft == null ? selectionFor(product).quantity : Math.min(selectionFor(product).quantity, stockLeft);
-    updateSelection(product.id, { variantId, quantity: cappedQuantity });
-  }
-
-  const selectedEntries = Object.entries(selections).filter(([, selection]) => selection.quantity > 0);
-  const selectedSeriesIds = new Set(selectedEntries.map(([id]) => products.find((product) => product.id === id)?.seriesId));
-  const totalQuantity = selectedEntries.reduce((sum, [, selection]) => sum + selection.quantity, 0);
-  const totalAmount = selectedEntries.reduce((sum, [productId, selection]) => {
-    const product = products.find((p) => p.id === productId);
-    if (!product) return sum;
-    const unitPrice = product.variants.length ? product.variants.find((v) => v.id === selection.variantId)?.price || 0 : product.price || 0;
-    return sum + unitPrice * selection.quantity;
-  }, 0);
+  const cards = preorderCards(products);
+  const selectedCards = cards.filter(({ key }) => Boolean(selections[key]));
+  const selectedEntries = selectedCards.map(({ key }) => selections[key]);
+  const selectedSeriesIds = new Set(selectedCards.map(({ product }) => product.seriesId));
+  const totalQuantity = selectedEntries.reduce((sum, selection) => sum + selection.quantity, 0);
+  const totalAmount = selectedCards.reduce((sum, { key, unitPrice }) => sum + unitPrice * selections[key].quantity, 0);
 
   async function handleSubmitPreorder() {
-    if (!handleOpenComposerGate()) return;
+    if (submitting || !handleOpenComposerGate()) return;
     setSubmitError("");
     if (!selectedEntries.length) return;
-    if (selectedSeriesIds.size !== 1 || selectedSeriesIds.has(undefined)) {
+    if (selectedSeriesIds.size !== 1) {
       setSubmitError("每筆預購只能選一個系列，請清空後重新選擇。");
       return;
     }
 
     setSubmitting(true);
     try {
-      const items = selectedEntries.map(([productId, selection]) => ({
-        productId,
-        variantId: selection.variantId,
-        quantity: selection.quantity,
-      }));
       const response = await fetch("/api/live/preorder/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, items }),
+        body: JSON.stringify({ token, items: selectedEntries }),
       });
       const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; orderNo?: string } | null;
       if (!response.ok || !result?.ok) {
@@ -462,7 +452,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       setSelections({});
       showToast(`預購已送出（${result.orderNo || ""}）`);
       switchTab("mine");
-      loadMine();
       loadBootstrap();
     } catch {
       setSubmitError("送出失敗，請稍後再試一次。");
@@ -547,7 +536,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   }, [cancelTarget]);
 
   const mineFiltered = mineFilter ? mineItems.filter((item) => item.statusLabel === mineFilter) : mineItems;
-  const seriesProducts = products.filter((p) => p.seriesId === selectedSeriesId);
+  const seriesCards = cards.filter(({ product }) => product.seriesId === selectedSeriesId);
 
   return (
     <main className={`max-w-full overflow-x-hidden px-4 pt-3 ${tab === "preorder" ? "pb-28" : "pb-10"}`}>
@@ -674,16 +663,17 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
                 {series.length ? (
                 <div className="grid grid-cols-3 gap-2">
-                  {seriesProducts.map((product) => {
-                    const selection = selectionFor(product);
-                    const stockLeft = stockLeftFor(product, selection.variantId);
-                    const limitFull = product.limitQuantity != null && product.myRegisteredQuantity >= product.limitQuantity;
-                    const priceText = product.variants.length ? (product.priceRange ? `$${product.priceRange}` : "") : money(product.price || 0).replace("NT$ ", "$");
+                  {seriesCards.map((card) => {
+                    const { key, product, variant, stock, unitPrice } = card;
+                    const quantity = selections[key]?.quantity || 0;
+                    const limitFull = product.limitQuantity != null && product.myRegisteredQuantity + selectedProductQuantity(selections, product.id) >= product.limitQuantity;
+                    const spec = variant?.spec === "預設款" ? "" : variant?.spec;
+                    const cardName = spec ? `${product.name}｜${spec}` : product.name;
                     return (
-                      <div key={product.id} className="rounded-xl border border-penguin-peach bg-white p-1.5">
-                        <div className="relative aspect-square overflow-hidden rounded-lg bg-penguin-pink-light" style={selection.quantity > 0 ? { outline: "2px solid var(--pink-dark)" } : undefined}>
+                      <div key={key} className="rounded-xl border border-penguin-peach bg-white p-1.5">
+                        <div className="relative aspect-square overflow-hidden rounded-lg bg-penguin-pink-light" style={quantity > 0 ? { outline: "2px solid var(--pink-dark)" } : undefined}>
                           {product.imageUrl ? (
-                            <PreorderPhoto url={product.imageUrl} name={product.name} size={320} className="h-full w-full" onPreview={setPhotoPreview} />
+                            <PreorderPhoto url={product.imageUrl} name={cardName} size={320} className="h-full w-full" onPreview={setPhotoPreview} />
                           ) : null}
                           {product.limitQuantity != null ? (
                             <span className="pointer-events-none absolute left-1 top-1 rounded-md bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-white">
@@ -694,39 +684,25 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                         </div>
                         <p className="mt-1 line-clamp-2 text-[11px] font-bold leading-tight text-penguin-gray">{product.name}</p>
                         <div className="mt-1 flex items-center justify-between gap-1">
-                          <span className="text-xs font-black text-penguin-pink-dark">{priceText}</span>
-                          {product.variants.length > 1 ? (
-                            <select
-                              aria-label={`${product.name} 規格`}
-                              value={selection.variantId || ""}
-                              onChange={(event) => changeVariant(product, event.target.value)}
-                              className="h-6 w-[64px] rounded-md border border-penguin-peach bg-white text-[10px] font-bold text-penguin-gray"
-                              disabled={product.closed}
-                            >
-                              {product.variants.map((variant) => (
-                                <option key={variant.id} value={variant.id}>
-                                  {variant.spec}
-                                </option>
-                              ))}
-                            </select>
-                          ) : product.variants.length === 1 && product.variants[0].spec !== "預設款" ? (
-                            <span className="text-[10px] font-bold text-penguin-gray">{product.variants[0].spec}</span>
-                          ) : null}
+                          <span className="shrink-0 text-xs font-black text-penguin-pink-dark">{money(unitPrice).replace("NT$ ", "$")}</span>
+                          {spec ? <span className="min-w-0 text-right text-[11px] font-black text-penguin-gray [overflow-wrap:anywhere]">{spec}</span> : null}
                         </div>
                         <div className="mt-1.5 flex items-center justify-center gap-1">
                           <button
                             type="button"
-                            disabled={product.closed || selection.quantity <= 0}
-                            onClick={() => changeQuantity(product, -1)}
+                            aria-label={`減少「${cardName}」數量`}
+                            disabled={submitting || quantity <= 0}
+                            onClick={() => changeQuantity(card, -1)}
                             className="flex h-6 w-6 items-center justify-center rounded-full border border-penguin-peach text-xs font-bold text-penguin-pink-dark disabled:opacity-40"
                           >
                             －
                           </button>
-                          <b className="w-5 text-center text-xs font-bold text-penguin-gray">{selection.quantity}</b>
+                          <b className="w-5 text-center text-xs font-bold text-penguin-gray">{quantity}</b>
                           <button
                             type="button"
-                            disabled={product.closed || (stockLeft != null && selection.quantity >= stockLeft) || limitReachedFor(product, selection.quantity + 1)}
-                            onClick={() => changeQuantity(product, 1)}
+                            aria-label={`增加「${cardName}」數量`}
+                            disabled={submitting || product.closed || quantity >= MAX_VARIANT_QUANTITY || (stock != null && quantity >= stock) || limitFull}
+                            onClick={() => changeQuantity(card, 1)}
                             className="flex h-6 w-6 items-center justify-center rounded-full border border-penguin-peach text-xs font-bold text-penguin-pink-dark disabled:opacity-40"
                           >
                             ＋
@@ -735,7 +711,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                       </div>
                     );
                   })}
-                  {!seriesProducts.length ? <p className="col-span-3 py-6 text-center text-xs font-bold text-gray-400">這個系列目前沒有商品</p> : null}
+                  {!seriesCards.length ? <p className="col-span-3 py-6 text-center text-xs font-bold text-gray-400">這個系列目前沒有商品</p> : null}
                 </div>
                 ) : null}
 
@@ -803,16 +779,11 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
                             {selectedClosedSeriesId ? (
                               <div className="grid grid-cols-3 gap-2">
-                                {closedProducts
-                                  .filter((product) => product.seriesId === selectedClosedSeriesId)
-                                  .map((product) => {
-                                    const priceText = product.variants.length
-                                      ? product.priceRange
-                                        ? `$${product.priceRange}`
-                                        : ""
-                                      : money(product.price || 0).replace("NT$ ", "$");
+                                {preorderCards(closedProducts.filter((product) => product.seriesId === selectedClosedSeriesId))
+                                  .map(({ key, product, variant, unitPrice }) => {
+                                    const spec = variant?.spec === "預設款" ? "" : variant?.spec;
                                     return (
-                                      <div key={product.id} className="rounded-xl border border-penguin-peach bg-white p-1.5 opacity-70">
+                                      <div key={key} className="rounded-xl border border-penguin-peach bg-white p-1.5 opacity-70">
                                         <div className="relative aspect-square overflow-hidden rounded-lg bg-penguin-pink-light">
                                           {product.imageUrl ? (
                                             <PreorderPhoto url={product.imageUrl} name={product.name} size={320} className="h-full w-full" onPreview={setPhotoPreview} />
@@ -824,7 +795,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                           ) : null}
                                         </div>
                                         <p className="mt-1 line-clamp-2 text-[11px] font-bold leading-tight text-penguin-gray">{product.name}</p>
-                                        <p className="mt-1 text-xs font-black text-penguin-pink-dark">{priceText}</p>
+                                        <div className="mt-1 flex items-center justify-between gap-1">
+                                          <span className="shrink-0 text-xs font-black text-penguin-pink-dark">{money(unitPrice).replace("NT$ ", "$")}</span>
+                                          {spec ? <span className="min-w-0 text-right text-[11px] font-black text-penguin-gray [overflow-wrap:anywhere]">{spec}</span> : null}
+                                        </div>
                                       </div>
                                     );
                                   })}
@@ -874,31 +848,38 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                   </select>
                 </div>
 
+                <p className="text-xs font-bold text-amber-800">請勿任意取消訂單，取消請先告知老闆娘。</p>
+
                 {mineLoading ? (
                   <p className="py-6 text-center text-xs font-bold text-gray-400">載入中...</p>
+                ) : mineError ? (
+                  <p role="alert" className="py-6 text-center text-xs font-bold text-red-600">{mineError}</p>
                 ) : !mineFiltered.length ? (
                   <p className="py-6 text-center text-xs font-bold text-gray-400">沒有符合的商品</p>
                 ) : (
                   <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
                     {mineFiltered.map((item) => (
-                      <div key={item.id} className="grid h-24 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 px-2 py-3 min-[361px]:gap-2.5 min-[361px]:px-3">
+                      <div key={item.id} className="grid h-24 grid-cols-[56px_minmax(0,1fr)] grid-rows-[20px_minmax(0,1fr)] items-center gap-x-2 px-2 py-1 text-xs text-penguin-gray min-[361px]:grid-cols-[68px_minmax(0,1fr)] min-[361px]:gap-x-2.5 min-[361px]:px-3">
+                        <div className="flex justify-center"><ChipBadge label={item.statusLabel} tone={item.statusTone} /></div>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="mr-auto min-w-0 truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
+                          {item.cancellable ? (
+                            <button
+                              type="button"
+                              onClick={() => setCancelTarget(item)}
+                              className="shrink-0 rounded-lg border border-[#f4c4c4] bg-[#fde8e8] px-1.5 py-0.5 text-[10px] font-bold text-[#b3302f]"
+                            >
+                              取消
+                            </button>
+                          ) : null}
+                        </div>
                         <PreorderPhoto url={item.imageUrl} name={item.productName} size={160} onPreview={setPhotoPreview}
-                          className="aspect-square w-14 shrink-0 overflow-hidden rounded-lg bg-penguin-pink-light min-[361px]:w-[68px]" />
-                        <div className="grid min-w-0 gap-0.5 text-xs text-penguin-gray">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span className="mr-auto min-w-0 truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
-                            <span className="shrink-0 whitespace-nowrap"><ChipBadge label={item.statusLabel} tone={item.statusTone} /></span>
-                            {item.cancellable ? (
-                              <button
-                                type="button"
-                                onClick={() => setCancelTarget(item)}
-                                className="shrink-0 rounded-lg border border-[#f4c4c4] bg-[#fde8e8] px-1.5 py-0.5 text-[10px] font-bold text-[#b3302f]"
-                              >
-                                取消
-                              </button>
-                            ) : null}
+                          className="aspect-square w-full overflow-hidden rounded-lg bg-penguin-pink-light" />
+                        <div className="grid min-w-0 gap-0.5">
+                          <div className="flex min-w-0 items-baseline font-black leading-[14px]">
+                            <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]" title={item.productName}>{item.productName}</span>
+                            {item.variantSpec ? <span className="max-w-[45%] shrink-0 truncate" title={item.variantSpec}>：{item.variantSpec}</span> : null}
                           </div>
-                          <p className="line-clamp-2 font-black leading-[14px] [overflow-wrap:anywhere]" title={item.productName}>{item.productName}</p>
                           <div className="flex min-w-0 items-center justify-between gap-1 leading-4">
                             <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-gray-600">{money(item.unitPrice)} × {item.quantity}</span>
                             <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] font-bold tabular-nums" aria-label={`總金額 ${money(item.unitPrice * item.quantity)}`}>

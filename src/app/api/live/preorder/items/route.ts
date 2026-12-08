@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PREORDER_EXPIRED_MESSAGE } from "@/lib/line/preorder-expired-message";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
@@ -11,6 +12,7 @@ type CatalogProduct = {
   deadline: string | null;
   image_url: string | null;
   product_series: { name: string } | { name: string }[] | null;
+  product_variants: { count: number }[] | null;
 };
 
 type Fulfillment = {
@@ -21,6 +23,7 @@ type Fulfillment = {
 type ItemRow = {
   id: string;
   product_name: string;
+  variant_spec: string | null;
   quantity: number;
   unit_price: number;
   orders: { status: string } | { status: string }[] | null;
@@ -57,7 +60,7 @@ export async function GET(request: NextRequest) {
   const token = url.searchParams.get("token") || "";
   const payload = verifyLivestreamMagicLink(token, "preorder-window");
   if (!payload) {
-    return NextResponse.json({ ok: false, error: "連結已過期，請回到 LINE 重新輸入「我要預購」。" }, { status: 401 });
+    return NextResponse.json({ ok: false, error: PREORDER_EXPIRED_MESSAGE }, { status: 401 });
   }
 
   const rate = await checkRateLimit("live_preorder_items", clientIpKey(request), 120, 300);
@@ -80,10 +83,11 @@ export async function GET(request: NextRequest) {
     const { data, error } = await supabase
       .from("order_items")
       .select(
-        "id,product_name,quantity,unit_price,orders!inner(status,user_id,order_type),preorder_item_fulfillments(status,catalog_snapshot),products(deadline,image_url,product_series(name))",
+        "id,product_name,variant_spec,quantity,unit_price,orders!inner(status,user_id,order_type),preorder_item_fulfillments(status,catalog_snapshot),products(deadline,image_url,product_series(name),product_variants(count))",
       )
       .eq("orders.user_id", memberLink.user_id)
       .eq("orders.order_type", "preorder")
+      .is("orders.preorder_deleted_at", null)
       .order("created_at", { ascending: false });
     if (error) throw error;
 
@@ -94,6 +98,7 @@ export async function GET(request: NextRequest) {
       const fulfillment = firstOf(row.preorder_item_fulfillments);
       const product = firstOf(row.products);
       const snapshot = fulfillment?.catalog_snapshot;
+      const variantCount = product?.product_variants?.[0]?.count ?? 0;
       const status = order?.status === "cancelled" ? "cancelled" : fulfillment?.status || "pending";
       const cancellable = status === "pending" && !isPreorderDeadlinePassed(product?.deadline);
       return {
@@ -102,6 +107,7 @@ export async function GET(request: NextRequest) {
         statusLabel: STATUS_LABELS[status] || "預購中",
         statusTone: STATUS_TONES[status] || "pending",
         productName: row.product_name,
+        variantSpec: variantCount > 1 ? row.variant_spec?.trim() || null : null,
         seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
         imageUrl: snapshot?.imageUrl || product?.image_url || "",
         quantity: row.quantity,

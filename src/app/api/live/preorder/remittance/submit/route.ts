@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PREORDER_EXPIRED_MESSAGE } from "@/lib/line/preorder-expired-message";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { LIVESTREAM_BANK_ACCOUNT_KEYS, LIVESTREAM_BANK_ACCOUNT_LABELS, getLivestreamBankAccounts, type LivestreamBankAccountKey } from "@/lib/line/livestream-bank-info";
@@ -28,7 +29,7 @@ export async function POST(request: NextRequest) {
   const token = typeof body.token === "string" ? body.token : "";
   const payload = verifyLivestreamMagicLink(token, "preorder-window");
   if (!payload) {
-    return NextResponse.json({ ok: false, error: "連結已過期，請回到 LINE 重新輸入「我要預購」。" }, { status: 401 });
+    return NextResponse.json({ ok: false, error: PREORDER_EXPIRED_MESSAGE }, { status: 401 });
   }
 
   const rate = await checkRateLimit("live_preorder_remittance_submit", clientIpKey(request), 10, 600);
@@ -72,6 +73,7 @@ export async function POST(request: NextRequest) {
       .select("id,unit_price,quantity,orders!inner(user_id,order_type),preorder_item_fulfillments!inner(status,paid_amount)")
       .eq("orders.user_id", memberLink.user_id)
       .eq("orders.order_type", "preorder")
+      .is("orders.preorder_deleted_at", null)
       .in("preorder_item_fulfillments.status", ["confirmed", "arrived"]);
 
     type EligibleRow = {

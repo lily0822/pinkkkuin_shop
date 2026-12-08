@@ -19,7 +19,11 @@ type LiffAuthPurpose = "order-window" | "wish" | "bind" | "preorder-window";
 //      不用改。
 //   4. 任何一步失敗（不在 LIFF、ID token 拿不到、伺服器驗證失敗）都
 //      顯示「請從 LINE 重新開啟」，不會讓視窗卡在空白畫面或壞掉。
-export function LiveLiffAuthGate({ purpose, targetPath }: { purpose: LiffAuthPurpose; targetPath: string }) {
+export function LiveLiffAuthGate({ purpose, targetPath, expiredMessage = "請從 LINE 重新開啟。" }: {
+  purpose: LiffAuthPurpose;
+  targetPath: string;
+  expiredMessage?: string;
+}) {
   const { status, getIdToken } = useLiff();
   const [failed, setFailed] = useState(false);
   const attemptedRef = useRef(false);
@@ -65,7 +69,7 @@ export function LiveLiffAuthGate({ purpose, targetPath }: { purpose: LiffAuthPur
     return status === "unavailable" ? (
       <LiveErrorScreen title="請在 LINE 裡開啟" message="請透過 LINE 開啟這個連結。" />
     ) : (
-      <LiveErrorScreen title="連結已過期" message="請從 LINE 重新開啟。" />
+      <LiveErrorScreen title="連結已過期" message={expiredMessage} />
     );
   }
 

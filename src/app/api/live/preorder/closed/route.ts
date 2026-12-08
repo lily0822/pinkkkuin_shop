@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PREORDER_EXPIRED_MESSAGE } from "@/lib/line/preorder-expired-message";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
@@ -27,7 +28,7 @@ export async function GET(request: NextRequest) {
   const token = url.searchParams.get("token") || "";
   const payload = verifyLivestreamMagicLink(token, "preorder-window");
   if (!payload) {
-    return NextResponse.json({ ok: false, error: "連結已過期，請回到 LINE 重新輸入「我要預購」。" }, { status: 401 });
+    return NextResponse.json({ ok: false, error: PREORDER_EXPIRED_MESSAGE }, { status: 401 });
   }
   const viewerId = payload.lineUserId;
 

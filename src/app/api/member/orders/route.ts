@@ -34,6 +34,7 @@ export async function GET(request: NextRequest) {
     .from("orders")
     .select("id,order_no,order_type,created_at,total,status,payment_status,shipping_status")
     .eq("user_id", user.id)
+    .is("preorder_deleted_at", null)
     .order("created_at", { ascending: false })
     .limit(50);
 

@@ -91,7 +91,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
         variant_id
       )
     `)
-    .eq("user_id", user.id);
+    .eq("user_id", user.id)
+    .is("preorder_deleted_at", null);
 
   query = isUuid(orderId) ? query.eq("id", orderId) : query.eq("order_no", orderId);
 

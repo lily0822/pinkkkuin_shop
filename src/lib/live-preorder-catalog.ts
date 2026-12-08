@@ -65,7 +65,9 @@ export async function fetchActivePreorderProductsBySeriesIds(
     .select(PRODUCT_SELECT)
     .eq("product_type", "preorder")
     .eq("status", "active")
-    .in("series_id", seriesIds);
+    .in("series_id", seriesIds)
+    .order("sort_order", { referencedTable: "product_variants" })
+    .order("id", { referencedTable: "product_variants" });
   const ordered = await query().order("preorder_sort_order", { ascending: true, nullsFirst: false })
     .order("created_at", { ascending: false }).order("id");
   if (!ordered.error) return (ordered.data || []) as PreorderProductRow[];
