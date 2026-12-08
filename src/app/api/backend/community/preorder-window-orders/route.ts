@@ -7,6 +7,7 @@ import {
   shouldRequireBackendAuth,
 } from "@/lib/backend-auth";
 import { backendRateLimit } from "@/lib/backend-security";
+import { listBackendSeries } from "@/lib/backend/product-series-sync";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { getLineUserBindingLabelsBatch } from "@/lib/line/live-bindings";
 
@@ -44,10 +45,12 @@ type Fulfillment = {
 };
 type ItemProduct = { series_id: string | null; image_url: string | null; product_series: { name: string } | { name: string }[] | null };
 type OrderRow = {
+  id: string;
   order_no: string;
   customer_name: string;
   user_id: string | null;
   status: string;
+  source: string;
   created_at: string;
   order_items: ItemRow[];
 };
@@ -84,9 +87,10 @@ export async function GET(request: NextRequest) {
     const { data, error } = await supabase
       .from("orders")
       .select(
-        "id,order_no,customer_name,user_id,status,created_at,order_items(id,product_id,product_name,variant_id,variant_spec,quantity,unit_price,preorder_item_fulfillments(status,internal_note,paid_amount,remittance_id,catalog_snapshot),products(series_id,image_url,product_series(name)))",
+        "id,order_no,customer_name,user_id,status,source,created_at,order_items(id,product_id,product_name,variant_id,variant_spec,quantity,unit_price,preorder_item_fulfillments(status,internal_note,paid_amount,remittance_id,catalog_snapshot),products(series_id,image_url,product_series(name)))",
       )
       .eq("order_type", "preorder")
+      .is("preorder_deleted_at", null)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
       .range(offset, offset + PAGE_SIZE);
@@ -111,7 +115,9 @@ export async function GET(request: NextRequest) {
       const binding = lineUserId ? bindingLabels.get(lineUserId) : undefined;
       return {
         id: row.id,
+        orderId: order.id,
         orderNo: order.order_no,
+        canDeleteOrder: canEditNotes && order.source === "line_preorder_registration",
         customerKey: order.user_id || order.order_no,
         customerName: binding?.value || order.customer_name || "（尚未綁定）",
         productId: row.product_id,
@@ -132,10 +138,43 @@ export async function GET(request: NextRequest) {
       };
     }));
 
-    return NextResponse.json({ ok: true, items, hasMore: (data?.length || 0) > PAGE_SIZE, nextOffset: offset + orders.length });
+    const seriesIds = [...new Set(items.flatMap((item) => item.seriesId ? [item.seriesId] : []))];
+    const series = (await listBackendSeries(seriesIds)).map((row) => ({
+      id: row.id, name: row.name, coverImageUrl: row.coverImageUrl, preorderType: row.preorderType,
+      deadline: row.deadline, japanShipDisplay: row.japanShipDisplay, orderStatus: row.orderStatus,
+      shippingStatus: row.shippingStatus, productCount: row.productCount, sortOrder: row.sortOrder,
+    }));
+    return NextResponse.json({ ok: true, items, series, hasMore: (data?.length || 0) > PAGE_SIZE, nextOffset: offset + orders.length });
   } catch (error) {
     console.error("backend preorder-window-orders GET failed", error);
     return NextResponse.json({ ok: false, error: "讀取失敗，請稍後再試。" }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  const guard = await guardBackendRequest(request, true);
+  if (guard) return guard;
+  if (!shouldRequireBackendAuth()) return backendAuthJsonError("請在啟用管理員登入的環境刪除訂單。", 403);
+
+  const rate = await backendRateLimit(request, "backend_preorder_window_orders_delete", 20);
+  if (!rate.ok) {
+    return NextResponse.json({ ok: false, error: "操作太頻繁，請稍後再試。" }, { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } });
+  }
+
+  const orderId = request.nextUrl.searchParams.get("id");
+  if (!orderId || !UUID.test(orderId)) {
+    return NextResponse.json({ ok: false, error: "訂單編號不正確。" }, { status: 400 });
+  }
+
+  try {
+    const { error } = await createSupabaseServiceClient().rpc("delete_line_preorder_order", { p_order_id: orderId });
+    if (error?.code === "P0002") return NextResponse.json({ ok: false, error: "找不到這筆 LINE 預購訂單。" }, { status: 404 });
+    if (error?.code === "P0001") return NextResponse.json({ ok: false, error: error.message }, { status: 409 });
+    if (error) throw error;
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    console.error("backend preorder-window-orders DELETE failed", error);
+    return NextResponse.json({ ok: false, error: "刪除失敗，請稍後再試。" }, { status: 500 });
   }
 }
 

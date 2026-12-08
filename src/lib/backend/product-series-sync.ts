@@ -127,12 +127,13 @@ function isMissingColumnError(error: { code?: string } | null): boolean {
   return error?.code === "42703" || error?.code === "PGRST204";
 }
 
-export async function listBackendSeries(): Promise<BackendSeries[]> {
+export async function listBackendSeries(seriesIds?: string[]): Promise<BackendSeries[]> {
+  if (seriesIds?.length === 0) return [];
   const supabase = createSupabaseServiceClient();
   for (const select of [SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
-    const { data, error } = await supabase
-      .from("product_series")
-      .select(select)
+    const query = supabase.from("product_series").select(select);
+    if (seriesIds) query.in("id", seriesIds);
+    const { data, error } = await query
       .order("sort_order", { ascending: true })
       .order("name", { ascending: true })
       .order("id", { ascending: true })
