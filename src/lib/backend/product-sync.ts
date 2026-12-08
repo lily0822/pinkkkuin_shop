@@ -565,6 +565,8 @@ function applyProductImages(imageUrl: string, rawImages: RawImageRow[]): { image
 
 export type BackendProductListItem = {
   id: string;
+  catalogId: string;
+  preorderSortOrder?: number;
   name: string;
   costPrice: number;
   listPrice: number;
@@ -594,6 +596,7 @@ export type BackendProductListItem = {
 
 type RawProductRow = {
   id: string;
+  preorder_sort_order?: number | null;
   legacy_id: string | null;
   name: string | null;
   description: string | null;
@@ -649,6 +652,8 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
   const { image, images } = applyProductImages(row.image_url || "", rawImages);
   return {
     id: String(row.legacy_id || row.id),
+    catalogId: row.id,
+    preorderSortOrder: row.preorder_sort_order ?? undefined,
     name: row.name || "",
     costPrice: Number(row.cost_price || 0),
     listPrice: Number(row.base_price || 0),
@@ -835,6 +840,7 @@ export async function listBackendProducts(productType: BackendProductType): Prom
   const supabase = createSupabaseServiceClient();
 
   for (const select of [
+    ...(productType === "preorder" ? [PRODUCT_LIST_SELECT_WITH_JPY_PRICE + ",preorder_sort_order"] : []),
     PRODUCT_LIST_SELECT_WITH_JPY_PRICE,
     PRODUCT_LIST_SELECT_WITH_LIMIT,
     PRODUCT_LIST_SELECT_WITH_SERIES,

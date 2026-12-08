@@ -9,6 +9,7 @@ import { useAddToPreorderList } from "@/components/use-add-to-preorder-list";
 import type { PreorderCatalogData, PreorderProduct, PreorderSeries } from "@/lib/storefront-preorder";
 
 type SortMode =
+  | "display"
   | "newest"
   | "price_asc"
   | "price_desc"
@@ -18,6 +19,7 @@ type SortMode =
   | "arrival_desc";
 
 const SORT_OPTIONS: { value: SortMode; label: string }[] = [
+  { value: "display", label: "預設排序" },
   { value: "newest", label: "最新上架" },
   { value: "price_asc", label: "價格低到高" },
   { value: "price_desc", label: "價格高到低" },
@@ -225,7 +227,7 @@ export function PreorderCatalog({ products, series, ips }: PreorderCatalogData) 
   const [selectedSeriesId, setSelectedSeriesId] = useState<string>("all");
   const [quickFilterIp, setQuickFilterIp] = useState(ALL_IP);
   const [bannerPage, setBannerPage] = useState(0);
-  const [sortMode, setSortMode] = useState<SortMode>("newest");
+  const [sortMode, setSortMode] = useState<SortMode>("display");
   const [query, setQuery] = useState("");
 
   const pillWidth = useMemo(() => {
@@ -292,7 +294,12 @@ export function PreorderCatalog({ products, series, ips }: PreorderCatalogData) 
     }
 
     const byDate = (value: string | null) => (value ? new Date(value).getTime() : null);
+    const seriesPosition = new Map(series.map((item, index) => [item.id, index]));
     const sorted = [...scoped].sort((a, b) => {
+      if (sortMode === "display") {
+        return (seriesPosition.get(a.seriesId || "") ?? series.length) -
+          (seriesPosition.get(b.seriesId || "") ?? series.length);
+      }
       if (sortMode === "price_asc") return a.priceMin - b.priceMin;
       if (sortMode === "price_desc") return b.priceMin - a.priceMin;
       if (sortMode === "deadline_asc" || sortMode === "deadline_desc") {
@@ -314,7 +321,7 @@ export function PreorderCatalog({ products, series, ips }: PreorderCatalogData) 
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
     return sorted;
-  }, [products, selectedSeriesId, effectiveIp, seriesIdsByIp, query, sortMode]);
+  }, [products, series, selectedSeriesId, effectiveIp, seriesIdsByIp, query, sortMode]);
 
   return (
     <div className="space-y-4">

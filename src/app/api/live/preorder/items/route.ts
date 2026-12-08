@@ -23,12 +23,14 @@ const STATUS_LABELS: Record<string, string> = {
   confirmed: "已確認購買",
   arrived: "已到貨",
   cancelled: "已取消",
+  unavailable: "未買到",
 };
 const STATUS_TONES: Record<string, string> = {
   pending: "pending",
   confirmed: "done",
   arrived: "done",
   cancelled: "cancelled",
+  unavailable: "cancelled",
 };
 
 function firstOf<T>(value: T | T[] | null): T | null {
@@ -88,7 +90,7 @@ export async function GET(request: NextRequest) {
     const items = rows.map((row) => {
       const order = firstOf(row.orders);
       const fulfillment = firstOf(row.preorder_item_fulfillments);
-      const status = fulfillment?.status || "pending";
+      const status = order?.status === "cancelled" ? "cancelled" : fulfillment?.status || "pending";
       const deadline = row.product_id ? deadlineByProductId.get(row.product_id) || null : null;
       const cancellable = status === "pending" && !isPreorderDeadlinePassed(deadline);
       return {

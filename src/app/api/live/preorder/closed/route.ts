@@ -46,9 +46,7 @@ export async function GET(request: NextRequest) {
 
     const closedRows = seriesRows
       .map((row) => ({ row, deadline: effectiveDeadlineById.get(row.id) || null }))
-      .filter(({ deadline }) => deadline && isPreorderDeadlinePassed(deadline) && !isPreorderClosedBeyondVisibleWindow(deadline))
-      // 新到舊：截止時間字串都是帶時區的 ISO 格式，可以直接字串比大小。
-      .sort((a, b) => (b.deadline as string).localeCompare(a.deadline as string));
+      .filter(({ deadline }) => deadline && isPreorderDeadlinePassed(deadline) && !isPreorderClosedBeyondVisibleWindow(deadline));
 
     const start = (page - 1) * PAGE_SIZE;
     const pageRows = closedRows.slice(start, start + PAGE_SIZE);

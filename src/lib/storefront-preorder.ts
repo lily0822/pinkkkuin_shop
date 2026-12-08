@@ -242,6 +242,10 @@ function mapProductRow(row: SupabaseProductRow): PreorderProduct {
 }
 
 async function fetchPreorderProductRows(): Promise<SupabaseProductRow[]> {
+  const ordered = await supabaseFetch<SupabaseProductRow[]>(
+    `products?select=${encodeURIComponent(PRODUCT_SELECT_WITH_SERIES_AND_IMAGE_VARIANT)}&product_type=eq.preorder&status=eq.active&order=preorder_sort_order.asc.nullslast,created_at.desc,id.asc`,
+  );
+  if (ordered) return ordered;
   for (const select of [PRODUCT_SELECT_WITH_SERIES_AND_IMAGE_VARIANT, PRODUCT_SELECT_WITH_SERIES, PRODUCT_SELECT_LEGACY]) {
     const rows = await supabaseFetch<SupabaseProductRow[]>(
       `products?select=${encodeURIComponent(select)}&product_type=eq.preorder&status=eq.active&order=created_at.desc`,
@@ -259,11 +263,11 @@ async function fetchPreorderProductRows(): Promise<SupabaseProductRow[]> {
 // 版本，不要讓「預購系列列表」這個既有功能被拖垮。
 async function fetchSeriesRows(): Promise<SupabaseSeriesRow[]> {
   const withDeadline = await supabaseFetch<SupabaseSeriesRow[]>(
-    "product_series?select=id,name,cover_image_url,sort_order,deadline&order=sort_order.asc,name.asc",
+    "product_series?select=id,name,cover_image_url,sort_order,deadline&order=sort_order.asc,name.asc,id.asc",
   );
   if (withDeadline) return withDeadline;
   const legacy = await supabaseFetch<SupabaseSeriesRow[]>(
-    "product_series?select=id,name,cover_image_url,sort_order&order=sort_order.asc,name.asc",
+    "product_series?select=id,name,cover_image_url,sort_order&order=sort_order.asc,name.asc,id.asc",
   );
   return legacy || [];
 }

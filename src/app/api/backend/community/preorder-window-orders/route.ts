@@ -27,13 +27,33 @@ type ItemRow = {
   id: string;
   product_id: string | null;
   product_name: string;
+  variant_id: string | null;
+  variant_spec: string | null;
   quantity: number;
   unit_price: number;
-  created_at: string;
-  orders: { order_no: string; user_id: string | null } | { order_no: string; user_id: string | null }[] | null;
-  preorder_item_fulfillments: { status: string } | { status: string }[] | null;
-  products: { series_id: string | null; name: string | null } | { series_id: string | null; name: string | null }[] | null;
+  preorder_item_fulfillments: Fulfillment | Fulfillment[] | null;
+  products: ItemProduct | ItemProduct[] | null;
 };
+
+type Fulfillment = {
+  status: string;
+  internal_note: string;
+  paid_amount: number;
+  remittance_id: string | null;
+  catalog_snapshot: { seriesId?: string | null; seriesName?: string | null; imageUrl?: string | null } | null;
+};
+type ItemProduct = { series_id: string | null; image_url: string | null; product_series: { name: string } | { name: string }[] | null };
+type OrderRow = {
+  order_no: string;
+  customer_name: string;
+  user_id: string | null;
+  status: string;
+  created_at: string;
+  order_items: ItemRow[];
+};
+
+const PAGE_SIZE = 100;
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function firstOf<T>(value: T | T[] | null): T | null {
   if (!value) return null;
@@ -58,17 +78,22 @@ export async function GET(request: NextRequest) {
 
   try {
     const supabase = createSupabaseServiceClient();
-    const { data } = await supabase
-      .from("order_items")
+    const canEditNotes = shouldRequireBackendAuth();
+    const rawOffset = Number(request.nextUrl.searchParams.get("offset") || 0);
+    const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+    const { data, error } = await supabase
+      .from("orders")
       .select(
-        "id,product_id,product_name,quantity,unit_price,created_at,orders!inner(order_no,user_id,order_type),preorder_item_fulfillments(status),products(series_id,name)",
+        "id,order_no,customer_name,user_id,status,created_at,order_items(id,product_id,product_name,variant_id,variant_spec,quantity,unit_price,preorder_item_fulfillments(status,internal_note,paid_amount,remittance_id,catalog_snapshot),products(series_id,image_url,product_series(name)))",
       )
-      .eq("orders.order_type", "preorder")
+      .eq("order_type", "preorder")
       .order("created_at", { ascending: false })
-      .limit(500);
+      .order("id", { ascending: false })
+      .range(offset, offset + PAGE_SIZE);
+    if (error) throw error;
 
-    const rows = (data as unknown as ItemRow[] | null) || [];
-    const userIds = [...new Set(rows.map((row) => firstOf(row.orders)?.user_id).filter((id): id is string => Boolean(id)))];
+    const orders = ((data || []) as unknown as OrderRow[]).slice(0, PAGE_SIZE);
+    const userIds = [...new Set(orders.map((order) => order.user_id).filter((id): id is string => Boolean(id)))];
 
     const lineUserIdByUserId = new Map<string, string>();
     if (userIds.length) {
@@ -78,26 +103,36 @@ export async function GET(request: NextRequest) {
     const lineUserIds = [...new Set([...lineUserIdByUserId.values()])];
     const bindingLabels = lineUserIds.length ? await getLineUserBindingLabelsBatch(lineUserIds) : new Map();
 
-    const items = rows.map((row) => {
-      const order = firstOf(row.orders);
+    const items = orders.flatMap((order) => order.order_items.map((row) => {
       const fulfillment = firstOf(row.preorder_item_fulfillments);
+      const snapshot = fulfillment?.catalog_snapshot;
       const product = firstOf(row.products);
-      const lineUserId = order?.user_id ? lineUserIdByUserId.get(order.user_id) : undefined;
+      const lineUserId = order.user_id ? lineUserIdByUserId.get(order.user_id) : undefined;
       const binding = lineUserId ? bindingLabels.get(lineUserId) : undefined;
       return {
         id: row.id,
-        orderNo: order?.order_no || "",
-        customerName: binding?.value || "（尚未綁定）",
+        orderNo: order.order_no,
+        customerKey: order.user_id || order.order_no,
+        customerName: binding?.value || order.customer_name || "（尚未綁定）",
+        productId: row.product_id,
         productName: row.product_name,
-        seriesId: product?.series_id || null,
+        variantId: row.variant_id,
+        variantSpec: row.variant_spec,
+        imageUrl: snapshot?.imageUrl || product?.image_url || "",
+        seriesId: snapshot?.seriesId || product?.series_id || null,
+        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
         quantity: row.quantity,
         unitPrice: Number(row.unit_price || 0),
-        status: fulfillment?.status || "pending",
-        createdAt: row.created_at,
+        status: order.status === "cancelled" ? "cancelled" : fulfillment?.status || "pending",
+        managed: Boolean(fulfillment),
+        hasPayment: Boolean(fulfillment && (Number(fulfillment.paid_amount) > 0 || fulfillment.remittance_id)),
+        canEditNotes: canEditNotes && Boolean(fulfillment),
+        internalNote: canEditNotes ? fulfillment?.internal_note || "" : "",
+        createdAt: order.created_at,
       };
-    });
+    }));
 
-    return NextResponse.json({ ok: true, items });
+    return NextResponse.json({ ok: true, items, hasMore: (data?.length || 0) > PAGE_SIZE, nextOffset: offset + orders.length });
   } catch (error) {
     console.error("backend preorder-window-orders GET failed", error);
     return NextResponse.json({ ok: false, error: "讀取失敗，請稍後再試。" }, { status: 500 });
@@ -113,26 +148,39 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "操作太頻繁，請稍後再試。" }, { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } });
   }
 
-  let body: { orderItemIds?: unknown; status?: unknown };
+  let body: { orderItemIds?: unknown; status?: unknown; internalNote?: unknown };
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ ok: false, error: "請提供正確的資料。" }, { status: 400 });
   }
 
-  const orderItemIds = Array.isArray(body.orderItemIds) ? body.orderItemIds.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
-  const status = typeof body.status === "string" ? body.status : "";
-  if (!orderItemIds.length) {
+  const orderItemIds = Array.isArray(body?.orderItemIds)
+    ? [...new Set(body.orderItemIds.filter((id): id is string => typeof id === "string" && UUID.test(id)))]
+    : [];
+  const status = typeof body?.status === "string" ? body.status : "";
+  if (!orderItemIds.length || orderItemIds.length > 100) {
     return NextResponse.json({ ok: false, error: "請至少選擇一筆。" }, { status: 400 });
   }
-  if (!["pending", "confirmed", "arrived"].includes(status)) {
+  const note = body.internalNote;
+  if (note !== undefined ? orderItemIds.length !== 1 || typeof note !== "string" || note.length > 500 :
+    !["pending", "confirmed", "arrived", "unavailable"].includes(status)) {
     return NextResponse.json({ ok: false, error: "狀態參數不正確。" }, { status: 400 });
   }
 
   try {
     const supabase = createSupabaseServiceClient();
+    if (typeof note === "string") {
+      if (!shouldRequireBackendAuth()) return backendAuthJsonError("請在啟用管理員登入的環境編輯內部備註。", 403);
+      const { data, error } = await supabase.from("preorder_item_fulfillments")
+        .update({ internal_note: note.trim() }).eq("order_item_id", orderItemIds[0]).select("order_item_id").maybeSingle();
+      if (error) throw error;
+      if (!data) return NextResponse.json({ ok: false, error: "找不到預購品項。" }, { status: 404 });
+      return NextResponse.json({ ok: true, internalNote: note.trim() });
+    }
     const { data, error } = await supabase.rpc("set_preorder_item_status", { p_order_item_ids: orderItemIds, p_status: status });
     if (error) throw error;
+    if (!data) return NextResponse.json({ ok: false, error: "這個品項已取消、已進入匯款流程，或已無法更新。" }, { status: 409 });
     return NextResponse.json({ ok: true, updated: data || 0 });
   } catch (error) {
     console.error("backend preorder-window-orders POST failed", error);

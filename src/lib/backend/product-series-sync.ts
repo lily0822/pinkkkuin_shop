@@ -135,6 +135,7 @@ export async function listBackendSeries(): Promise<BackendSeries[]> {
       .select(select)
       .order("sort_order", { ascending: true })
       .order("name", { ascending: true })
+      .order("id", { ascending: true })
       .returns<RawSeriesRow[]>();
     if (!error) return (data || []).map(mapSeriesRow);
     if (!isMissingRelationError(error) && !isMissingColumnError(error)) throw error;

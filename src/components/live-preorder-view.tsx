@@ -11,8 +11,6 @@ type SeriesItem = {
   deadline: string | null;
   deadlineDisplay: string;
   closed: boolean;
-  productCount: number;
-  japanShipDisplay: string;
 };
 
 type ProductVariant = { id: string; spec: string; price: number; stock: number };
@@ -371,6 +369,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   function changeQuantity(product: ProductItem, delta: number) {
     if (!handleOpenComposerGate()) return;
     if (product.closed) return;
+    if (delta > 0 && selectedSeriesIds.size && !selectedSeriesIds.has(product.seriesId)) {
+      showToast("每筆預購只能選一個系列，請先送出或清空目前的商品。");
+      return;
+    }
     const selection = selectionFor(product);
     const stockLeft = stockLeftFor(product, selection.variantId);
     const next = Math.max(0, selection.quantity + delta);
@@ -386,6 +388,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   }
 
   const selectedEntries = Object.entries(selections).filter(([, selection]) => selection.quantity > 0);
+  const selectedSeriesIds = new Set(selectedEntries.map(([id]) => products.find((product) => product.id === id)?.seriesId));
   const totalQuantity = selectedEntries.reduce((sum, [, selection]) => sum + selection.quantity, 0);
   const totalAmount = selectedEntries.reduce((sum, [productId, selection]) => {
     const product = products.find((p) => p.id === productId);
@@ -398,6 +401,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     if (!handleOpenComposerGate()) return;
     setSubmitError("");
     if (!selectedEntries.length) return;
+    if (selectedSeriesIds.size !== 1 || selectedSeriesIds.has(undefined)) {
+      setSubmitError("每筆預購只能選一個系列，請清空後重新選擇。");
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -505,7 +512,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
   const mineFiltered = mineFilter ? mineItems.filter((item) => item.statusLabel === mineFilter) : mineItems;
   const seriesProducts = products.filter((p) => p.seriesId === selectedSeriesId);
-  const currentSeries = series.find((s) => s.id === selectedSeriesId) || null;
 
   return (
     <main className={`max-w-full overflow-x-hidden px-4 pt-3 ${tab === "preorder" ? "pb-28" : "pb-10"}`}>
@@ -620,20 +626,13 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                             </div>
                             <p className="mt-1 line-clamp-2 text-xs font-bold text-penguin-gray">{item.name}</p>
                             <p className="text-[10px] font-bold text-gray-400">
-                              {item.closed ? "已截止" : item.deadlineDisplay ? `${item.deadlineDisplay} 截止` : "截止時間未定"}
+                              結單時間：{item.deadlineDisplay || "未定"}
                             </p>
-                            {item.japanShipDisplay ? <p className="text-[10px] font-bold text-gray-400">日本出貨：{item.japanShipDisplay}</p> : null}
                           </button>
                         );
                       })}
                     </div>
 
-                    {currentSeries ? (
-                      <div className="flex items-center justify-between text-xs font-bold text-penguin-gray">
-                        <span>{currentSeries.closed ? "已截止" : currentSeries.deadlineDisplay ? `${currentSeries.deadlineDisplay} 截止` : "截止時間未定"}</span>
-                        <span>{currentSeries.closed ? "此系列已截止，只能查看" : `共 ${currentSeries.productCount} 款`}</span>
-                      </div>
-                    ) : null}
                   </>
                 )}
 
@@ -755,7 +754,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                       <span className="absolute left-1 top-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
                                     </div>
                                     <p className="mt-1 line-clamp-2 text-xs font-bold text-penguin-gray">{item.name}</p>
-                                    <p className="text-[10px] font-bold text-gray-400">{item.deadlineDisplay ? `${item.deadlineDisplay} 截止` : "已截止"}</p>
+                                    <p className="text-[10px] font-bold text-gray-400">結單時間：{item.deadlineDisplay || "未定"}</p>
                                   </button>
                                 );
                               })}
@@ -850,6 +849,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                     <option value="已確認購買">已確認購買</option>
                     <option value="已到貨">已到貨</option>
                     <option value="已取消">已取消</option>
+                    <option value="未買到">未買到</option>
                   </select>
                 </div>
 
@@ -1017,6 +1017,14 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
             <span className="shrink-0 text-xs font-bold text-penguin-gray">
               共 {totalQuantity} 件／合計 {money(totalAmount)}
             </span>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => { setSelections({}); setSubmitError(""); }}
+              className="shrink-0 px-1 text-xs font-bold text-penguin-pink-dark disabled:opacity-40"
+            >
+              清空
+            </button>
             <button
               type="button"
               onClick={handleSubmitPreorder}

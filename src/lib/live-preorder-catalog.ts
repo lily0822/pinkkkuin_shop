@@ -30,9 +30,9 @@ export async function fetchAllPreorderSeriesRows(supabase: SupabaseClient): Prom
   const withNewFields = await supabase
     .from("product_series")
     .select(SERIES_SELECT_WITH_NEW_FIELDS)
-    .order("sort_order", { ascending: true });
+    .order("sort_order", { ascending: true }).order("name").order("id");
   if (!withNewFields.error) return (withNewFields.data || []) as PreorderSeriesRow[];
-  const legacy = await supabase.from("product_series").select(SERIES_SELECT_LEGACY).order("sort_order", { ascending: true });
+  const legacy = await supabase.from("product_series").select(SERIES_SELECT_LEGACY).order("sort_order", { ascending: true }).order("name").order("id");
   return (legacy.data || []) as PreorderSeriesRow[];
 }
 
@@ -60,13 +60,16 @@ export async function fetchActivePreorderProductsBySeriesIds(
   seriesIds: string[],
 ): Promise<PreorderProductRow[]> {
   if (!seriesIds.length) return [];
-  const { data } = await supabase
+  const query = () => supabase
     .from("products")
     .select(PRODUCT_SELECT)
     .eq("product_type", "preorder")
     .eq("status", "active")
-    .in("series_id", seriesIds)
-    .order("created_at", { ascending: false });
+    .in("series_id", seriesIds);
+  const ordered = await query().order("preorder_sort_order", { ascending: true, nullsFirst: false })
+    .order("created_at", { ascending: false }).order("id");
+  if (!ordered.error) return (ordered.data || []) as PreorderProductRow[];
+  const { data } = await query().order("created_at", { ascending: false }).order("id");
   return (data || []) as PreorderProductRow[];
 }
 
