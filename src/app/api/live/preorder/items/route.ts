@@ -7,15 +7,25 @@ import { isPreorderDeadlinePassed } from "@/lib/preorder-deadline";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+type CatalogProduct = {
+  deadline: string | null;
+  image_url: string | null;
+  product_series: { name: string } | { name: string }[] | null;
+};
+
+type Fulfillment = {
+  status: string;
+  catalog_snapshot: { seriesName?: string | null; imageUrl?: string | null } | null;
+};
+
 type ItemRow = {
   id: string;
-  product_id: string | null;
   product_name: string;
   quantity: number;
   unit_price: number;
-  created_at: string;
-  orders: { order_no: string; status: string } | { order_no: string; status: string }[] | null;
-  preorder_item_fulfillments: { status: string; paid_amount: number }[] | { status: string; paid_amount: number } | null;
+  orders: { status: string } | { status: string }[] | null;
+  preorder_item_fulfillments: Fulfillment | Fulfillment[] | null;
+  products: CatalogProduct | CatalogProduct[] | null;
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -67,42 +77,35 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ ok: true, items: [] });
     }
 
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("order_items")
       .select(
-        "id,product_id,product_name,quantity,unit_price,created_at,orders!inner(order_no,status,user_id,order_type),preorder_item_fulfillments(status,paid_amount)",
+        "id,product_name,quantity,unit_price,orders!inner(status,user_id,order_type),preorder_item_fulfillments(status,catalog_snapshot),products(deadline,image_url,product_series(name))",
       )
       .eq("orders.user_id", memberLink.user_id)
       .eq("orders.order_type", "preorder")
       .order("created_at", { ascending: false });
+    if (error) throw error;
 
     const rows = (data as unknown as ItemRow[] | null) || [];
-
-    // 商品是不是已經截止（決定能不能取消）要另外查一次 products.deadline
-    // ——order_items 本身沒有存這個，商品這時可能都還存在（只是截止了）。
-    const productIds = [...new Set(rows.map((row) => row.product_id).filter((id): id is string => Boolean(id)))];
-    const deadlineByProductId = new Map<string, string | null>();
-    if (productIds.length) {
-      const { data: productRows } = await supabase.from("products").select("id,deadline").in("id", productIds);
-      (productRows || []).forEach((row) => deadlineByProductId.set(row.id as string, row.deadline as string | null));
-    }
 
     const items = rows.map((row) => {
       const order = firstOf(row.orders);
       const fulfillment = firstOf(row.preorder_item_fulfillments);
+      const product = firstOf(row.products);
+      const snapshot = fulfillment?.catalog_snapshot;
       const status = order?.status === "cancelled" ? "cancelled" : fulfillment?.status || "pending";
-      const deadline = row.product_id ? deadlineByProductId.get(row.product_id) || null : null;
-      const cancellable = status === "pending" && !isPreorderDeadlinePassed(deadline);
+      const cancellable = status === "pending" && !isPreorderDeadlinePassed(product?.deadline);
       return {
         id: row.id,
-        orderNo: order?.order_no || "",
         status,
         statusLabel: STATUS_LABELS[status] || "預購中",
         statusTone: STATUS_TONES[status] || "pending",
         productName: row.product_name,
+        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
+        imageUrl: snapshot?.imageUrl || product?.image_url || "",
         quantity: row.quantity,
         unitPrice: Number(row.unit_price || 0),
-        createdAt: row.created_at,
         cancellable,
       };
     });

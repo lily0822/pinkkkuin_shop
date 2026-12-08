@@ -13,7 +13,7 @@ type SeriesItem = {
   closed: boolean;
 };
 
-type ProductVariant = { id: string; spec: string; price: number; stock: number };
+type ProductVariant = { id: string; spec: string; price: number; stock: number | null };
 
 type ProductItem = {
   id: string;
@@ -32,14 +32,14 @@ type ProductItem = {
 
 type MineItem = {
   id: string;
-  orderNo: string;
   status: string;
   statusLabel: string;
   statusTone: string;
   productName: string;
+  seriesName: string;
+  imageUrl: string;
   quantity: number;
   unitPrice: number;
-  createdAt: string;
   cancellable: boolean;
 };
 
@@ -86,12 +86,6 @@ function optimizeCloudinaryUrl(url: string, size: number): string {
 // 「目前沒有開放預購的系列」）。
 function pickDefaultSeriesId(seriesList: SeriesItem[]): string | null {
   return seriesList.find((s) => !s.closed)?.id || null;
-}
-
-function formatOrderTime(iso: string): string {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function ChipBadge({ label, tone }: { label: string; tone: string }) {
@@ -356,7 +350,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   function stockLeftFor(product: ProductItem, variantId: string | null): number | null {
     if (product.variants.length) {
       const variant = product.variants.find((v) => v.id === variantId);
-      return variant?.stock ?? 0;
+      return variant ? variant.stock : 0;
     }
     return product.quota;
   }
@@ -444,7 +438,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "取消失敗，請稍後再試。");
       setMineItems((prev) => prev.filter((item) => item.id !== target.id));
-      showToast(`已取消 ${target.orderNo}`);
+      showToast(`已取消「${target.productName}」`);
       loadBootstrap();
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "取消失敗，請稍後再試。");
@@ -670,6 +664,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                           <span className="text-xs font-black text-penguin-pink-dark">{priceText}</span>
                           {product.variants.length > 1 ? (
                             <select
+                              aria-label={`${product.name} 規格`}
                               value={selection.variantId || ""}
                               onChange={(event) => changeVariant(product, event.target.value)}
                               className="h-6 w-[64px] rounded-md border border-penguin-peach bg-white text-[10px] font-bold text-penguin-gray"
@@ -681,6 +676,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                 </option>
                               ))}
                             </select>
+                          ) : product.variants.length === 1 && product.variants[0].spec !== "預設款" ? (
+                            <span className="text-[10px] font-bold text-penguin-gray">{product.variants[0].spec}</span>
                           ) : null}
                         </div>
                         <div className="mt-1.5 flex items-center justify-center gap-1">
@@ -860,26 +857,38 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                 ) : (
                   <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
                     {mineFiltered.map((item) => (
-                      <div key={item.id} className="p-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-xs font-black text-penguin-gray">{item.orderNo}</span>
-                          <ChipBadge label={item.statusLabel} tone={item.statusTone} />
-                          <span className="ml-auto shrink-0 text-[10px] font-bold text-gray-400">{formatOrderTime(item.createdAt)}</span>
-                        </div>
-                        <p className="mt-1 text-xs font-bold text-penguin-gray">
-                          {item.productName} × {item.quantity}
-                        </p>
-                        <div className="mt-1 flex items-center gap-2">
-                          <span className="text-xs font-bold text-gray-500">{money(item.unitPrice * item.quantity)}</span>
-                          {item.cancellable ? (
-                            <button
-                              type="button"
-                              onClick={() => setCancelTarget(item)}
-                              className="ml-auto shrink-0 rounded-lg border border-[#f4c4c4] bg-[#fde8e8] px-2 py-1 text-[11px] font-bold text-[#b3302f]"
-                            >
-                              取消
-                            </button>
-                          ) : null}
+                      <div key={item.id} className="grid min-h-24 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 px-2 py-3 min-[361px]:gap-2.5 min-[361px]:px-3">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={item.imageUrl ? optimizeCloudinaryUrl(item.imageUrl, 160) : "/assets/product-default.png"}
+                          alt=""
+                          width={68}
+                          height={68}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-[68px] w-14 rounded-lg bg-penguin-pink-light object-cover min-[361px]:w-[68px]"
+                        />
+                        <div className="grid min-w-0 gap-1.5 text-xs text-penguin-gray">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="mr-auto min-w-0 truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
+                            <span className="shrink-0 whitespace-nowrap"><ChipBadge label={item.statusLabel} tone={item.statusTone} /></span>
+                            {item.cancellable ? (
+                              <button
+                                type="button"
+                                onClick={() => setCancelTarget(item)}
+                                className="shrink-0 rounded-lg border border-[#f4c4c4] bg-[#fde8e8] px-1.5 py-0.5 text-[10px] font-bold text-[#b3302f]"
+                              >
+                                取消
+                              </button>
+                            ) : null}
+                          </div>
+                          <div className="flex min-w-0 items-center gap-1">
+                            <span className="min-w-0 truncate font-black" title={item.productName}>{item.productName}</span>
+                            <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-gray-600">{money(item.unitPrice)} × {item.quantity}</span>
+                            <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] font-bold tabular-nums" aria-label={`總金額 ${money(item.unitPrice * item.quantity)}`}>
+                              {money(item.unitPrice * item.quantity)}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -1040,7 +1049,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       {cancelTarget ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={(event) => event.target === event.currentTarget && setCancelTarget(null)}>
           <div className="w-full max-w-xs rounded-2xl bg-white p-4">
-            <h2 className="text-sm font-black text-penguin-gray">確定要取消 {cancelTarget.orderNo} 嗎？</h2>
+            <h2 className="text-sm font-black text-penguin-gray">確定要取消「{cancelTarget.productName}」嗎？</h2>
             <p className="mt-2 text-xs font-bold text-gray-400">取消後這個商品會從訂單裡拿掉，無法復原。</p>
             <div className="mt-3 flex gap-2">
               <button type="button" onClick={() => setCancelTarget(null)} className="h-9 flex-1 rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray">

@@ -50,7 +50,7 @@ type BackendVariantInput = {
   // 可留空：沒填代表這個規格不顯示特價，跟商品層級原價一樣的語意。
   originalPrice?: number | null;
   original_price?: number | null;
-  quantity?: number;
+  quantity?: number | null;
   qty?: number;
   link?: string;
   product_url?: string;
@@ -143,7 +143,7 @@ type VariantRowForSupabase = {
   price: number;
   cost_price: number;
   original_price: number | null;
-  stock_quantity: number;
+  stock_quantity: number | null;
   product_url: string;
   status: "active" | "sold_out" | "draft";
   sort_order: number;
@@ -166,7 +166,8 @@ function getVariantsForSupabase(product: BackendProductPayload, productType: Bac
     }];
   }
   return raw.map((variant, index) => {
-    const stockQuantity = Number(variant.quantity ?? variant.qty ?? 0);
+    const unlimited = productType === "preorder" && product.unlimitedQuota === true && variant.quantity === null;
+    const stockQuantity = unlimited ? null : Number(variant.quantity ?? variant.qty ?? 0);
     const originalPriceRaw = variant.originalPrice ?? variant.original_price;
     return {
       legacy_id: String(variant.id || `${legacyId}-${index + 1}`),
@@ -178,7 +179,7 @@ function getVariantsForSupabase(product: BackendProductPayload, productType: Bac
       original_price: originalPriceRaw ? Number(originalPriceRaw) : null,
       stock_quantity: stockQuantity,
       product_url: String(variant.link || variant.product_url || ""),
-      status: supabaseStatus(product.active, stockQuantity),
+      status: supabaseStatus(product.active, stockQuantity ?? 1),
       sort_order: index,
     };
   });
@@ -192,9 +193,9 @@ function getVariantsForSupabase(product: BackendProductPayload, productType: Bac
 // 代表規格的挑法跟前台 pickDisplayVariant（src/lib/products.ts）一致：
 // 優先選「上架中且有庫存」裡最便宜的，其次「上架中」裡最便宜的，再不然
 // 就選全部規格裡最便宜的。
-function pickRepresentativeVariant<T extends { price: number; status: string; stock_quantity: number }>(variants: T[]): T {
+function pickRepresentativeVariant<T extends { price: number; status: string; stock_quantity: number | null }>(variants: T[]): T {
   const cheapest = (pool: T[]) => pool.reduce((min, variant) => (variant.price < min.price ? variant : min), pool[0]);
-  const inStock = variants.filter((variant) => variant.status === "active" && variant.stock_quantity > 0);
+  const inStock = variants.filter((variant) => variant.status === "active" && (variant.stock_quantity === null || variant.stock_quantity > 0));
   if (inStock.length) return cheapest(inStock);
   const active = variants.filter((variant) => variant.status === "active");
   if (active.length) return cheapest(active);
@@ -203,7 +204,7 @@ function pickRepresentativeVariant<T extends { price: number; status: string; st
 
 function summarizeVariantsForProduct(variants: VariantRowForSupabase[]) {
   const representative = pickRepresentativeVariant(variants);
-  const totalQuantity = variants.reduce((sum, variant) => sum + variant.stock_quantity, 0);
+  const totalQuantity = variants.reduce((sum, variant) => sum + (variant.stock_quantity ?? 0), 0);
   return {
     basePrice: representative.price,
     costPrice: representative.cost_price,
@@ -241,21 +242,36 @@ async function syncProductCategories(supabase: SupabaseServiceClient, productId:
   await supabase.from("product_categories").insert(categoryIds.map((categoryId) => ({ product_id: productId, category_id: categoryId })));
 }
 
-// 回傳「規格 legacy id → 這次新插入的 Supabase variant uuid」對照表
-// 給 syncProductImages 用——product_variants 每次存檔都是整組刪除、
-// 重新插入（不是 upsert），uuid 每次都會換新的，圖片的 variant_id
-// 外鍵一定要等這批新的規格真的寫進去、拿到新 uuid 之後才能解析，
-// 不能跟圖片平行處理。variantRows 由呼叫端先算好傳進來（saveBackendProduct
-// 本身也需要同一份資料去算商品層級的代表值），不在這裡重算一次。
+// Preserve existing variant IDs so saving catalog edits keeps order and image links.
 async function syncProductVariants(
   supabase: SupabaseServiceClient,
   productId: string,
   variantRows: VariantRowForSupabase[],
 ): Promise<Map<string, string>> {
-  await supabase.from("product_variants").delete().eq("product_id", productId);
-  const variants = variantRows.map((variant) => ({ ...variant, product_id: productId }));
+  const { data: existing, error: readError } = await supabase.from("product_variants").select("id,legacy_id").eq("product_id", productId);
+  if (readError) throw readError;
+  const existingIds = new Map((existing || []).map((row) => [String(row.legacy_id || row.id), String(row.id)]));
+  const variants = variantRows.map((variant) => ({
+    ...variant,
+    id: existingIds.get(variant.legacy_id) || crypto.randomUUID(),
+    product_id: productId,
+  }));
+  const sync = await upsertProductVariants(supabase, variants);
+  const savedIds = new Set(variants.map((variant) => variant.id));
+  const removedIds = (existing || []).map((row) => String(row.id)).filter((id) => !savedIds.has(id));
+  if (removedIds.length) {
+    const { error } = await supabase.from("product_variants").delete().eq("product_id", productId).in("id", removedIds);
+    if (error) throw error;
+  }
+  return sync;
+}
+
+async function upsertProductVariants(
+  supabase: SupabaseServiceClient,
+  variants: (VariantRowForSupabase & { id: string; product_id: string })[],
+): Promise<Map<string, string>> {
   if (!variants.length) return new Map();
-  let { data: inserted, error } = await supabase.from("product_variants").insert(variants).select("id,legacy_id");
+  let { data: inserted, error } = await supabase.from("product_variants").upsert(variants).select("id,legacy_id");
   if (error && isMissingColumnError(error)) {
     // product_variants.cost_price/original_price 這個欄位的 migration
     // （202610150001）還沒套用到這個環境——退回沒有這兩個欄位的 insert，
@@ -267,7 +283,7 @@ async function syncProductVariants(
       delete fallback.original_price;
       return fallback;
     });
-    const retry = await supabase.from("product_variants").insert(fallbackVariants).select("id,legacy_id");
+    const retry = await supabase.from("product_variants").upsert(fallbackVariants).select("id,legacy_id");
     inserted = retry.data;
     error = retry.error;
   }
@@ -324,6 +340,9 @@ export async function saveBackendProduct(
   const legacyId = String(product.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const variantRows = getVariantsForSupabase(product, productType, legacyId);
   if (!variantRows.length) throw new BackendProductSaveError("請至少填寫一個規格。");
+  if (productType === "preorder" && variantRows.some(({ stock_quantity }) =>
+    stock_quantity !== null && (!Number.isInteger(stock_quantity) || stock_quantity < 0 || stock_quantity > 2147483647),
+  )) throw new BackendProductSaveError("規格名額須為有效的非負整數。");
   // 成本價/定價/原價/庫存全部改成規格層級輸入，商品層級的這幾個欄位
   // 這次改成依規格算出來的代表值（見 summarizeVariantsForProduct），
   // 不再採信前端這次傳的 product.costPrice/listPrice/originalPrice/
@@ -425,9 +444,7 @@ export async function saveBackendProduct(
 
   // 商品基本資料（上面的 upsert）這時已經確定存成功了。分類可以跟規格/
   // 圖片完全平行，彼此不互相依賴；但規格跟圖片不能再平行——圖片的
-  // variant_id 外鍵要等規格這次重新插入、拿到新的 uuid 之後才能解析
-  // （product_variants 每次存檔都整組砍掉重建，uuid 不是穩定的），所以
-  // 圖片一定要排在規格完成之後。用 allSettled 而不是 all：其中一邊失敗
+  // 新規格完成儲存後才能解析圖片的 variant_id。用 allSettled 而不是 all：其中一邊失敗
   // 時另一邊該做的還是要做完，然後把「哪一邊失敗」講清楚丟回去，不要
   // 整個吞掉或讓使用者以為全部都存成功了。
   const tagIds = Array.isArray(product.tagIds) ? product.tagIds : parseJsonArray<string | number>(product.tagIds);
@@ -589,7 +606,7 @@ export type BackendProductListItem = {
   images: BackendProductImage[];
   active: boolean;
   variantsJson: string;
-  variants: { id: string; spec: string; price: number; costPrice: number; originalPrice?: number; quantity: number; link: string }[];
+  variants: { id: string; spec: string; price: number; costPrice: number; originalPrice?: number; quantity: number | null; link: string }[];
   createdAt: string;
   updatedAt: string;
 };
@@ -627,7 +644,7 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
     price: Number(variant.price || 0),
     costPrice: Number(variant.cost_price || 0),
     originalPrice: variant.original_price != null ? Number(variant.original_price) : undefined,
-    quantity: Number(variant.stock_quantity || 0),
+    quantity: productType === "preorder" && variant.stock_quantity === null ? null : Number(variant.stock_quantity || 0),
     link: variant.product_url || "",
   }));
   const tagIds = (row.product_categories || [])

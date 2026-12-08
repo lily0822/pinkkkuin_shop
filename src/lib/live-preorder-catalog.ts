@@ -180,7 +180,7 @@ export type PublicPreorderProductItem = {
   myRegisteredQuantity: number;
   deadline: string | null;
   closed: boolean;
-  variants: { id: string; spec: string; price: number; stock: number }[];
+  variants: { id: string; spec: string; price: number; stock: number | null }[];
 };
 
 export function mapProductForCustomer(
@@ -190,6 +190,9 @@ export function mapProductForCustomer(
 ): PublicPreorderProductItem {
   const variants = (product.product_variants || []).filter((v) => v.status === "active");
   const hasVariants = variants.length > 0;
+  const unavailableVariants = !hasVariants && (product.product_variants || []).some((variant) =>
+    variant.status !== "draft" && (variant.stock_quantity === null || (variant.spec && variant.spec !== "預設款")),
+  );
   return {
     id: product.id,
     seriesId: product.series_id as string,
@@ -206,7 +209,7 @@ export function mapProductForCustomer(
       : null,
     // preorder_quota 是 null 代表「不限名額」，不能用 Number(x || 0) 轉成
     // 0（見 GET /api/live/preorder 既有註解）。
-    quota: hasVariants ? null : product.preorder_quota == null ? null : Number(product.preorder_quota),
+    quota: unavailableVariants ? 0 : hasVariants ? null : product.preorder_quota,
     limitQuantity: product.preorder_limit_quantity != null ? Number(product.preorder_limit_quantity) : null,
     myRegisteredQuantity: registeredQty,
     deadline: seriesEffectiveDeadline || product.deadline,
@@ -215,7 +218,7 @@ export function mapProductForCustomer(
       id: v.id,
       spec: v.spec || "預設款",
       price: Number(v.price || 0),
-      stock: Number(v.stock_quantity || 0),
+      stock: v.stock_quantity === null ? null : Number(v.stock_quantity || 0),
     })),
   };
 }

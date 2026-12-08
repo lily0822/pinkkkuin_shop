@@ -15,8 +15,8 @@ type AddToCartButtonProps = {
   onVariantChange?: (variantId: string | undefined) => void;
 };
 
-function isVariantAvailable(variant: ProductVariant) {
-  return variant.status === "active" && Number(variant.stockQuantity ?? 0) > 0;
+function isVariantAvailable(variant: ProductVariant, isPreorder: boolean) {
+  return variant.status === "active" && ((isPreorder && variant.stockQuantity === null) || Number(variant.stockQuantity ?? 0) > 0);
 }
 
 function variantDisplayPrice(product: Product, variant: ProductVariant | null) {
@@ -43,7 +43,7 @@ export function AddToCartButton({ product, onVariantChange }: AddToCartButtonPro
   const { addToPreorderList, submitting } = useAddToPreorderList();
   const isPreorder = product.productType === "preorder";
   const variants = useMemo(() => (product.variants || []).slice().sort((a, b) => a.sortOrder - b.sortOrder), [product.variants]);
-  const purchasableVariants = variants.filter(isVariantAvailable);
+  const purchasableVariants = variants.filter((variant) => isVariantAvailable(variant, isPreorder));
   const hasMultipleVariants = variants.length > 1;
   const onlyVariant = variants.length === 1 ? variants[0] : null;
   const [selectedVariantId, setSelectedVariantId] = useState<string>(onlyVariant?.id || "");
@@ -51,7 +51,7 @@ export function AddToCartButton({ product, onVariantChange }: AddToCartButtonPro
   const [message, setMessage] = useState("");
   const selectedVariant = variants.find((variant) => variant.id === selectedVariantId) || onlyVariant;
   const disabledProduct = product.status === "sold_out" || product.status === "hidden";
-  const selectedUnavailable = selectedVariant ? !isVariantAvailable(selectedVariant) : false;
+  const selectedUnavailable = selectedVariant ? !isVariantAvailable(selectedVariant, isPreorder) : false;
   const needsVariant = hasMultipleVariants && !selectedVariant;
   const price = variantDisplayPrice(product, selectedVariant || null);
   // 特價現在看的是「使用者目前選中的規格」有沒有填原價，不是商品層級
@@ -138,7 +138,7 @@ export function AddToCartButton({ product, onVariantChange }: AddToCartButtonPro
           <div className="flex flex-wrap gap-2">
             {variants.map((variant) => {
               const selected = selectedVariantId === variant.id || (!selectedVariantId && onlyVariant?.id === variant.id);
-              const available = isVariantAvailable(variant);
+              const available = isVariantAvailable(variant, isPreorder);
               return (
                 <button
                   key={variant.id}
