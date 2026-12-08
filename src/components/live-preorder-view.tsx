@@ -881,10 +881,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                 ) : (
                   <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
                     {mineFiltered.map((item) => (
-                      <div key={item.id} className="grid min-h-24 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 px-2 py-3 min-[361px]:gap-2.5 min-[361px]:px-3">
+                      <div key={item.id} className="grid h-24 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 px-2 py-3 min-[361px]:gap-2.5 min-[361px]:px-3">
                         <PreorderPhoto url={item.imageUrl} name={item.productName} size={160} onPreview={setPhotoPreview}
                           className="aspect-square w-14 shrink-0 overflow-hidden rounded-lg bg-penguin-pink-light min-[361px]:w-[68px]" />
-                        <div className="grid min-w-0 gap-1.5 text-xs text-penguin-gray">
+                        <div className="grid min-w-0 gap-0.5 text-xs text-penguin-gray">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className="mr-auto min-w-0 truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
                             <span className="shrink-0 whitespace-nowrap"><ChipBadge label={item.statusLabel} tone={item.statusTone} /></span>
@@ -898,8 +898,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                               </button>
                             ) : null}
                           </div>
-                          <div className="flex min-w-0 items-center gap-1">
-                            <span className="min-w-0 truncate font-black" title={item.productName}>{item.productName}</span>
+                          <p className="line-clamp-2 font-black leading-[14px] [overflow-wrap:anywhere]" title={item.productName}>{item.productName}</p>
+                          <div className="flex min-w-0 items-center justify-between gap-1 leading-4">
                             <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-gray-600">{money(item.unitPrice)} × {item.quantity}</span>
                             <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] font-bold tabular-nums" aria-label={`總金額 ${money(item.unitPrice * item.quantity)}`}>
                               {money(item.unitPrice * item.quantity)}
