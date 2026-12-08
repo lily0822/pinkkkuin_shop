@@ -376,7 +376,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     const next = Math.max(0, selection.quantity + delta);
     if (stockLeft != null && next > stockLeft) return;
     if (limitReachedFor(product, next)) return;
-    updateSelection(product.id, { quantity: next });
+    updateSelection(product.id, { variantId: selection.variantId, quantity: next });
   }
 
   function changeVariant(product: ProductItem, variantId: string) {

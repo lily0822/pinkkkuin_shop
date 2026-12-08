@@ -330,6 +330,9 @@ export async function saveBackendProduct(
   // quantity/quota——那幾個欄位只在「完全沒送 variants」的舊呼叫端
   // 才會被 getVariantsForSupabase 的 fallback 用到。
   const summary = summarizeVariantsForProduct(variantRows);
+  // 明確送出空規格的不限名額商品，只用合成資料計算商品層級的價格。
+  const hasNoVariants = productType === "preorder" && product.unlimitedQuota === true &&
+    Array.isArray(product.variants) && product.variants.length === 0;
 
   const supabase = createSupabaseServiceClient();
 
@@ -431,7 +434,7 @@ export async function saveBackendProduct(
   const [categoriesOutcome, variantsAndImagesOutcome] = await Promise.allSettled([
     syncProductCategories(supabase, savedId, tagIds),
     (async () => {
-      const variantLegacyIdToUuid = await syncProductVariants(supabase, savedId, variantRows);
+      const variantLegacyIdToUuid = await syncProductVariants(supabase, savedId, hasNoVariants ? [] : variantRows);
       await syncProductImages(supabase, savedId, product, variantLegacyIdToUuid);
     })(),
   ]);
