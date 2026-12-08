@@ -133,6 +133,8 @@ Apps Script 端讀取方式見 `lily-backend-Code.gs:356`(`getSupabaseConfig`),
 
 ## 6. 後續待辦
 
+- [ ] **正式 LINE 預購視窗改用官網網域**（等使用者確認要改）。將正式 LIFF 的 Endpoint URL 從 Vercel 網域換成 `https://pinkkkuin.com/live`。沿用現有 LIFF 連結，並確認圖文選單「預購訂單」有沒有直接連到舊的 Vercel 網址。完成後驗證從 LINE 選單開啟預購及「我的訂單」的流程。
+
 風險項(嚴重度與處置細節見 [risk-review.md](risk-review.md)):
 
 - [ ] [R-05](risk-review.md#r-05) `S1` 建立 `release/workspace` 分支,並把 `static.yml` 的觸發分支由 `main` 改過去。
