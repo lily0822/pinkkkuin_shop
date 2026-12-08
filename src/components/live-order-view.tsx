@@ -13,12 +13,11 @@ type OrderRow = {
   key: string;
   stagedId: string | null;
   imageFile: File | null;
-  previewUrl: string;
-  uploading: boolean;
+  circledFile: File | null;
+  uploadedFile: File | null;
   quantity: number;
   unitPrice: string;
   gacha: boolean;
-  marked: boolean;
   strokes: Stroke[];
 };
 
@@ -54,24 +53,31 @@ const MAX_ROWS = 20;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const CANVAS_SIZE = 800;
-
-function newRowKey(): string {
-  return Math.random().toString(36).slice(2);
-}
+const PHOTO_UPLOAD_CONCURRENCY = 3;
 
 function emptyRow(): OrderRow {
   return {
-    key: newRowKey(),
+    key: crypto.randomUUID(),
     stagedId: null,
     imageFile: null,
-    previewUrl: "",
-    uploading: false,
+    circledFile: null,
+    uploadedFile: null,
     quantity: 1,
     unitPrice: "",
     gacha: false,
-    marked: false,
     strokes: [],
   };
+}
+
+function DraftOrderPhoto({ file }: { file: File }) {
+  const [preview, setPreview] = useState<string | null>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  // eslint-disable-next-line @next/next/no-img-element
+  return preview ? <img src={preview} alt="" className="h-full w-full object-cover" /> : null;
 }
 
 function money(n: number): string {
@@ -120,7 +126,7 @@ function PersonIcon({ className }: { className?: string }) {
 
 // 圈選想要的商品——canvas 畫面就是最終合成圖本身（照片先畫上去當底，
 // 紅圈直接畫在上面，不是分離的覆蓋層），「完成」時直接把這個 canvas
-// 轉成 Blob 上傳，不用另外做合成這一步。畫布內容來源用客人本機選的
+// 轉成 Blob 留在表單，送出訂單時才上傳。畫布內容來源用客人本機選的
 // 原始檔案（而不是伺服器簽章網址）——避免 canvas cross-origin tainted
 // 的風險（本機 blob URL 一定同源），也不用多一趟網路來回才能開始畫。
 function CircleEditorModal({
@@ -137,6 +143,11 @@ function CircleEditorModal({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
   const imageRef = useRef<HTMLImageElement | null>(null);
+  const changedRef = useRef(false);
+  const encodingRef = useRef(false);
+  const [isEncoding, setIsEncoding] = useState(false);
+  const [photoReady, setPhotoReady] = useState(false);
+  const [encodingError, setEncodingError] = useState("");
   // 進來時先把既有筆畫複製一份當工作副本——「清除重畫」清的是這份，不
   // 是傳進來的 initialStrokes 本身；沒按「完成」直接關閉視窗的話，這份
   // 工作副本整個丟棄，row.strokes 不會被動到。
@@ -174,7 +185,9 @@ function CircleEditorModal({
       // 底圖永遠是客人原始選的那張照片（file 這個 prop 本身就是原始
       // 照片，從來沒有被圈選後的合成圖覆蓋過，見 handleCircleDone 說明）。
       redrawAll();
+      setPhotoReady(true);
     };
+    img.onerror = () => setEncodingError("無法開啟這張照片，請重新選擇。");
     img.src = url;
     return () => URL.revokeObjectURL(url);
   }, [file, redrawAll]);
@@ -189,6 +202,7 @@ function CircleEditorModal({
     }
 
     function handlePointerDown(event: PointerEvent) {
+      if (!imageRef.current || encodingRef.current) return;
       const ctx = canvas!.getContext("2d");
       if (!ctx) return;
       drawingRef.current = true;
@@ -219,6 +233,7 @@ function CircleEditorModal({
       // 看不見的筆畫記錄。
       if (currentStrokeRef.current && currentStrokeRef.current.length > 1) {
         strokesRef.current = [...strokesRef.current, currentStrokeRef.current];
+        changedRef.current = true;
       }
       currentStrokeRef.current = null;
     }
@@ -236,34 +251,43 @@ function CircleEditorModal({
   }, []);
 
   function handleClear() {
+    changedRef.current = changedRef.current || strokesRef.current.length > 0;
     strokesRef.current = [];
     redrawAll();
   }
 
   function handleDone() {
-    // 本來就沒圈過（沒有既有筆畫）、這次也沒畫新的——沒有任何變化，
-    // 不用重新上傳，維持原樣關閉就好。
-    if (initialStrokes.length === 0 && strokesRef.current.length === 0) {
-      onDone(null, []);
+    if (encodingRef.current) return;
+    if (!changedRef.current) {
+      onClose();
       return;
     }
     const canvas = canvasRef.current;
-    if (!canvas) {
+    const strokes = strokesRef.current;
+    if (!strokes.length) {
       onDone(null, []);
       return;
     }
-    // 這裡不管筆畫是不是 0 筆都要重新上傳：筆畫 0 筆但 initialStrokes
-    // 本來有東西，代表客人剛剛按了「清除重畫」又直接完成，要用（已經
-    // 畫回原圖的）canvas 內容取代掉原本已上傳的圈選版本。
-    canvas.toBlob((blob) => onDone(blob, strokesRef.current.map((stroke) => stroke.map((p) => ({ ...p })))), "image/jpeg", 0.9);
+    if (!canvas || !imageRef.current) return;
+    encodingRef.current = true;
+    setIsEncoding(true);
+    setEncodingError("");
+    canvas.toBlob((blob) => {
+      encodingRef.current = false;
+      if (blob) onDone(blob, strokes);
+      else {
+        setIsEncoding(false);
+        setEncodingError("無法儲存圈選，請再按一次完成。");
+      }
+    }, "image/jpeg", 0.9);
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={(event) => !encodingRef.current && event.target === event.currentTarget && onClose()}>
       <div className="w-full max-w-xs rounded-2xl bg-white p-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-black text-penguin-gray">圈選想要的商品</h2>
-          <button type="button" onClick={onClose} aria-label="關閉" className="flex h-7 w-7 items-center justify-center rounded-full border border-penguin-peach text-xs text-penguin-gray">
+          <button type="button" disabled={isEncoding} onClick={onClose} aria-label="關閉" className="flex h-7 w-7 items-center justify-center rounded-full border border-penguin-peach text-xs text-penguin-gray">
             ✕
           </button>
         </div>
@@ -276,12 +300,13 @@ function CircleEditorModal({
           aria-label="照片，可用手指或滑鼠畫圈"
         />
         <p className="mt-2 text-xs font-bold text-gray-400">用手指把想要的商品圈起來，可以畫多個圈。</p>
+        {encodingError ? <p role="alert" className="mt-2 text-xs font-bold text-red-600">{encodingError}</p> : null}
         <div className="mt-3 flex gap-2">
-          <button type="button" onClick={handleClear} className="h-9 flex-1 rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray">
+          <button type="button" disabled={!photoReady || isEncoding} onClick={handleClear} className="h-9 flex-1 rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray disabled:opacity-50">
             清除重畫
           </button>
-          <button type="button" onClick={handleDone} className="h-9 flex-1 rounded-full bg-penguin-pink-dark text-xs font-black text-white">
-            完成
+          <button type="button" disabled={!photoReady || isEncoding} onClick={handleDone} className="h-9 flex-1 rounded-full bg-penguin-pink-dark text-xs font-black text-white disabled:opacity-50">
+            {isEncoding ? "儲存圈選中…" : "完成"}
           </button>
         </div>
       </div>
@@ -304,6 +329,8 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
   // ----- 下單分頁 -----
   const [rows, setRows] = useState<OrderRow[]>(() => [emptyRow()]);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [submitError, setSubmitError] = useState("");
   const [showPriceErrors, setShowPriceErrors] = useState(false);
   const [circleEditorKey, setCircleEditorKey] = useState<string | null>(null);
@@ -431,25 +458,19 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     setRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
   }
 
-  async function uploadRowPhoto(key: string, file: File, existingStagedId: string | null) {
-    updateRow(key, { uploading: true });
-    try {
-      const form = new FormData();
-      form.append("token", token);
-      form.append("file", file);
-      if (existingStagedId) form.append("rowId", existingStagedId);
-      const response = await fetch("/api/live/order/photo", { method: "POST", body: form });
-      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; id?: string; photoUrl?: string } | null;
-      if (!response.ok || !result?.ok) throw new Error(result?.error || "照片上傳失敗，請稍後再試。");
-      updateRow(key, {
-        uploading: false,
-        stagedId: result.id || existingStagedId,
-        previewUrl: result.photoUrl || URL.createObjectURL(file),
-      });
-    } catch (error) {
-      updateRow(key, { uploading: false });
-      setSubmitError(error instanceof Error ? error.message : "照片上傳失敗，請稍後再試。");
-    }
+  async function uploadRowPhoto(key: string, file: File) {
+    // Keep the client-generated staged ID even when the network response is lost.
+    updateRow(key, { stagedId: key });
+    const form = new FormData();
+    form.append("token", token);
+    form.append("file", file);
+    form.append("draftId", key);
+    form.append("preview", "none");
+    const response = await fetch("/api/live/order/photo", { method: "POST", body: form });
+    const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; id?: string } | null;
+    if (!response.ok || !result?.ok || result.id !== key) throw new Error(result?.error || "照片上傳失敗，請稍後再試。");
+    updateRow(key, { uploadedFile: file });
+    setUploadProgress((progress) => progress && { ...progress, done: progress.done + 1 });
   }
 
   function handlePickImageClick(key: string) {
@@ -463,7 +484,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     const key = pendingRowKeyRef.current;
     event.target.value = "";
     pendingRowKeyRef.current = null;
-    if (!files.length || !key) return;
+    if (!files.length || !key || submittingRef.current) return;
 
     // 逐張檢查格式/大小，壞的那幾張點名原因＋檔名，不是整批一次拒絕
     // ——否則使用者選了一堆照片、其中一張格式不對，會搞不清楚是哪張
@@ -498,64 +519,31 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     setRows((prev) => {
       const index = prev.findIndex((row) => row.key === key);
       if (index < 0) return prev;
-      // 額外新增的列要連 previewUrl 一起設成本機 blob 網址，跟第一張
-      // 用的是同一套做法——縮圖需要它才會顯示，下面的 useEffect 自動
-      // 上傳也是靠 previewUrl.startsWith("blob:") 判斷要不要觸發，漏設
-      // 這個欄位的話這些列會既不顯示縮圖、也不會自動上傳。
       const newRows = restFiles
         .slice(0, extraCount)
-        .map((file) => ({ ...emptyRow(), imageFile: file, previewUrl: URL.createObjectURL(file) }));
+        .map((file) => ({ ...emptyRow(), imageFile: file }));
       const next = [...prev];
-      next[index] = { ...next[index], imageFile: firstFile, previewUrl: URL.createObjectURL(firstFile) };
+      next[index] = { ...next[index], imageFile: firstFile, circledFile: null, strokes: [] };
       next.splice(index + 1, 0, ...newRows);
       return next;
     });
 
-    // 第一張（原本點開的那一列）在這裡直接觸發上傳；多選時額外新增的
-    // 列是在上面 setRows 裡用新的 key 建立的，那些列的上傳交給下面的
-    // useEffect 統一處理（setRows 的 updater 必須是純函式，不能在裡面
-    // 直接呼叫非同步的上傳）。
-    uploadRowPhoto(key, firstFile, null);
   }
 
-  // 多選照片新增的額外列，各自的 imageFile 是在 setRows 當下直接塞進去
-  // 的（不是透過 input change 事件），要靠這個 effect 統一找出「有圖
-  // 片檔案、但還沒有 stagedId、也還沒在上傳中」的列，自動觸發上傳——
-  // 避免在上面的 setRows updater 裡夾雜非同步呼叫（updater 必須是純
-  // 函式）。
-  useEffect(() => {
-    rows.forEach((row) => {
-      if (row.imageFile && !row.stagedId && !row.uploading && row.previewUrl.startsWith("blob:")) {
-        uploadRowPhoto(row.key, row.imageFile, null);
-      }
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只看 rows 本身的內容變化，uploadRowPhoto 是穩定的
-  }, [rows]);
-
-  async function handleRemoveRowPhoto(key: string) {
-    const row = rows.find((r) => r.key === key);
-    if (row?.stagedId) {
-      try {
-        await fetch(`/api/live/order/photo?token=${encodeURIComponent(token)}&id=${encodeURIComponent(row.stagedId)}`, { method: "DELETE" });
-      } catch {
-        // 清理失敗不擋住畫面上的動作，頂多留一筆孤兒 staged 列，不影響
-        // 客人送出訂單（送出時只處理畫面上還存在的列）。
-      }
-    }
-    updateRow(key, { stagedId: null, imageFile: null, previewUrl: "", marked: false, strokes: [] });
+  function removeStagedPhoto(key: string) {
+    const stagedId = rows.find((row) => row.key === key)?.stagedId;
+    if (stagedId) fetch(`/api/live/order/photo?token=${encodeURIComponent(token)}&id=${encodeURIComponent(stagedId)}`, { method: "DELETE" }).catch(() => {});
   }
 
   function handleEraseRow(key: string) {
-    handleRemoveRowPhoto(key);
-    updateRow(key, { quantity: 1, unitPrice: "", gacha: false });
+    removeStagedPhoto(key);
+    const cleared = emptyRow();
+    setRows((prev) => prev.map((row) => row.key === key ? cleared : row));
   }
 
   function handleRemoveRow(key: string) {
     if (rows.length <= 1) return;
-    const row = rows.find((r) => r.key === key);
-    if (row?.stagedId) {
-      fetch(`/api/live/order/photo?token=${encodeURIComponent(token)}&id=${encodeURIComponent(row.stagedId)}`, { method: "DELETE" }).catch(() => {});
-    }
+    removeStagedPhoto(key);
     setRows((prev) => prev.filter((r) => r.key !== key));
   }
 
@@ -567,18 +555,9 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
   function handleCircleDone(blob: Blob | null, strokes: Stroke[]) {
     const key = circleEditorKey;
     setCircleEditorKey(null);
-    if (!key || !blob) {
-      if (key) showToast("沒有圈選，照片維持原樣");
-      return;
-    }
-    const row = rows.find((r) => r.key === key);
-    if (!row?.stagedId) return;
-    const file = new File([blob], "circled.jpg", { type: "image/jpeg" });
-    // marked 跟著「完成」之後實際還剩幾筆筆畫走，不是只看有沒有點進
-    // 圈選視窗——清除重畫後直接完成會傳回 0 筆，這裡要正確改回「未
-    // 圈選」（鉛筆變綠），不是維持上次的 true。
-    updateRow(key, { marked: strokes.length > 0, strokes, previewUrl: URL.createObjectURL(blob) });
-    uploadRowPhoto(key, file, row.stagedId);
+    if (!key) return;
+    const circledFile = blob ? new File([blob], "circled.jpg", { type: "image/jpeg" }) : null;
+    updateRow(key, { circledFile, strokes });
   }
 
   const totalQuantity = rows.reduce((sum, row) => sum + row.quantity, 0);
@@ -586,6 +565,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
   const missingPriceCount = rows.filter((row) => !Number(row.unitPrice)).length;
 
   async function handleSubmitOrder() {
+    if (submittingRef.current) return;
     setShowPriceErrors(true);
     setSubmitError("");
     if (missingPriceCount > 0) return;
@@ -594,10 +574,28 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
+      const uploads = rows.flatMap((row, index) => {
+        const photo = row.circledFile || row.imageFile;
+        return photo && (photo !== row.uploadedFile || !row.stagedId) ? [{ key: row.key, photo, index }] : [];
+      });
+      if (uploads.length) setUploadProgress({ done: 0, total: uploads.length });
+      for (let index = 0; index < uploads.length; index += PHOTO_UPLOAD_CONCURRENCY) {
+        const group = uploads.slice(index, index + PHOTO_UPLOAD_CONCURRENCY);
+        const results = await Promise.allSettled(group.map(({ key, photo }) => uploadRowPhoto(key, photo)));
+        const failed = results.findIndex((result) => result.status === "rejected");
+        if (failed !== -1) {
+          const result = results[failed] as PromiseRejectedResult;
+          const message = result.reason instanceof Error ? result.reason.message : "上傳失敗，請重新送出。";
+          setSubmitError(`第 ${group[failed].index + 1} 張照片：${message}`);
+          return;
+        }
+      }
+      setUploadProgress(null);
       const items = rows.map((row) => ({
-        id: row.stagedId,
+        id: row.imageFile ? row.key : null,
         quantity: row.quantity,
         unitPrice: Number(row.unitPrice) || 0,
         category: row.gacha ? "gacha" : "general",
@@ -626,6 +624,8 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     } catch {
       setSubmitError("送出失敗，請稍後再試一次。");
     } finally {
+      submittingRef.current = false;
+      setUploadProgress(null);
       setSubmitting(false);
     }
   }
@@ -774,7 +774,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                 </div>
 
                 {tab === "order" ? (
-                  <section className="space-y-3">
+                  <fieldset disabled={submitting} aria-label="連線下單" className="min-w-0 space-y-3">
                     <div className="space-y-1 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold leading-relaxed text-amber-700">
                       <p>1. 可一次上傳多張照片</p>
                       <p>2. 點鉛筆可以編輯照片，圈選要的商品</p>
@@ -786,27 +786,25 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                     <div className="space-y-3">
                       {rows.map((row) => {
                         const priceMissing = showPriceErrors && !Number(row.unitPrice);
+                        const photo = row.circledFile || row.imageFile;
                         return (
                           <div key={row.key} className="grid grid-cols-[56px_1fr_26px] items-start gap-2 rounded-2xl border-2 border-penguin-peach bg-white p-2">
                             <div className="relative h-14 w-14">
                               <button
                                 type="button"
-                                onClick={() => (row.previewUrl ? setCircleEditorKey(row.key) : handlePickImageClick(row.key))}
-                                aria-label={row.previewUrl ? "圈選想要的商品" : "選擇照片，可一次選多張"}
+                                onClick={() => (photo ? setCircleEditorKey(row.key) : handlePickImageClick(row.key))}
+                                aria-label={photo ? "圈選想要的商品" : "選擇照片，可一次選多張"}
                                 className="h-full w-full overflow-hidden rounded-xl border-2 border-dashed border-penguin-pink-dark bg-penguin-pink-light"
                               >
-                                {row.previewUrl ? (
-                                  // eslint-disable-next-line @next/next/no-img-element
-                                  <img src={row.previewUrl} alt="" className="h-full w-full object-cover" />
-                                ) : row.uploading ? (
-                                  <span className="flex h-full w-full items-center justify-center text-[10px] font-bold text-penguin-pink-dark">上傳中</span>
+                                {photo ? (
+                                  <DraftOrderPhoto file={photo} />
                                 ) : (
                                   <span className="flex h-full w-full items-center justify-center text-2xl font-normal leading-none text-penguin-pink-dark">+</span>
                                 )}
                               </button>
-                              {row.previewUrl ? (
+                              {photo ? (
                                 <span
-                                  className={`pointer-events-none absolute right-0.5 bottom-0.5 flex h-4 w-4 items-center justify-center rounded-full text-[9px] text-white ${row.marked ? "bg-red-500" : "bg-green-500"}`}
+                                  className={`pointer-events-none absolute right-0.5 bottom-0.5 flex h-4 w-4 items-center justify-center rounded-full text-[9px] text-white ${row.circledFile ? "bg-red-500" : "bg-green-500"}`}
                                 >
                                   ✎
                                 </span>
@@ -899,17 +897,18 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                     {showPriceErrors && missingPriceCount > 0 ? (
                       <p className="text-xs font-bold text-red-500">還有 {missingPriceCount} 樣沒填單價</p>
                     ) : null}
-                    {submitError ? <p className="text-xs font-bold text-red-500">{submitError}</p> : null}
+                    {submitError ? <p role="alert" className="text-xs font-bold text-red-500">{submitError}</p> : null}
 
                     <button
                       type="button"
                       onClick={handleSubmitOrder}
                       disabled={submitting}
+                      aria-live="polite"
                       className="h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md disabled:cursor-wait disabled:opacity-60"
                     >
-                      {submitting ? "送出中..." : "送出訂單"}
+                      {uploadProgress ? `上傳照片 ${uploadProgress.done} / ${uploadProgress.total}` : submitting ? "送出中..." : "送出訂單"}
                     </button>
-                  </section>
+                  </fieldset>
                 ) : null}
 
                 {tab === "mine" ? (

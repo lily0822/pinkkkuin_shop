@@ -17,6 +17,7 @@ const SIGNED_URL_TTL_SECONDS = 60 * 60;
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_ROWS_PER_CUSTOMER = 20;
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 // 一列一張照片，一個客人在「下單」分頁最多 20 列——跟
 // handleImageMessage 的 insert 欄位對應，只是來源從 LINE webhook 換成
@@ -25,11 +26,8 @@ const MAX_ROWS_PER_CUSTOMER = 20;
 // product_name/unit_price 維持 null（送出時才由 submit_livestream_order
 // 填上，商品編號也是那時候才配，跟舊流程完全一致，不要提前配號）。
 //
-// rowId 有帶：客人在「圈選想要的商品」畫完紅圈按「完成」後，合成好的
-// 新圖要取代這一列原本的照片——直接覆蓋同一個 storage 路徑（
-// uploadPrivateFile 本身是 upsert），不用建立新的 staged 列、不用動
-// 資料庫任何欄位（path 沒變）。沒帶 rowId：這是一張全新的照片，先
-// insert 一筆新的 staged 列拿到它的 id，再用這個 id 當檔名上傳。
+// rowId replaces an existing staged photo. The current composer sends a stable
+// draftId so retrying an interrupted upload reuses its staged row and file path.
 export async function POST(request: NextRequest) {
   const formData = await request.formData().catch(() => null);
   const token = String(formData?.get("token") || "");
@@ -37,6 +35,7 @@ export async function POST(request: NextRequest) {
   if (!payload) {
     return NextResponse.json({ ok: false, error: "連結已過期，請回到 LINE 重新輸入「我要下單」。" }, { status: 401 });
   }
+  const { lineUserId } = payload;
 
   const rate = await checkRateLimit("live_order_photo_upload", clientIpKey(request), 60, 600);
   if (!rate.allowed) {
@@ -45,7 +44,7 @@ export async function POST(request: NextRequest) {
 
   // 伺服器端是權威判斷，不能只靠前端已經顯示過綁定提示——未綁定一律
   // 拒絕，跟許願功能同一條規則。
-  const myBinding = await getLineUserBindingLabel(payload.lineUserId);
+  const myBinding = await getLineUserBindingLabel(lineUserId);
   if (!myBinding) {
     return NextResponse.json({ ok: false, error: "請先綁定社群帳號才能下單。" }, { status: 403 });
   }
@@ -62,42 +61,50 @@ export async function POST(request: NextRequest) {
   }
 
   const rowId = String(formData?.get("rowId") || "").trim() || null;
+  const draftId = String(formData?.get("draftId") || "").trim() || null;
+  const requestedId = rowId || draftId;
+  if (requestedId && !UUID.test(requestedId)) {
+    return NextResponse.json({ ok: false, error: "照片項目編號無效。" }, { status: 400 });
+  }
 
   try {
     const supabase = createSupabaseServiceClient();
     const buffer = Buffer.from(await file.arrayBuffer());
 
-    let targetId = rowId;
-    if (rowId) {
-      // 圈選完成的合成圖重新上傳——先確認這一筆確實是這個客人自己的
-      // staged 列（還沒送出），不能讓客人覆蓋別人的、或已經送出訂單的
-      // 照片。
-      const { data: existing } = await supabase
+    async function findStagedRow(id: string) {
+      const { data, error } = await supabase
         .from("community_livestream_orders")
         .select("id")
-        .eq("id", rowId)
-        .eq("line_user_id", payload.lineUserId)
+        .eq("id", id)
+        .eq("line_user_id", lineUserId)
         .eq("order_status", "staged")
         .maybeSingle();
-      if (!existing) {
-        return NextResponse.json({ ok: false, error: "找不到這一列，請重新選取照片。" }, { status: 404 });
-      }
-    } else {
-      const { count } = await supabase
+      if (error) throw error;
+      return data;
+    }
+
+    let targetId = requestedId && await findStagedRow(requestedId) ? requestedId : null;
+    if (rowId && !targetId) {
+      return NextResponse.json({ ok: false, error: "找不到這一列，請重新選取照片。" }, { status: 404 });
+    }
+    if (!targetId) {
+      const { count, error: countError } = await supabase
         .from("community_livestream_orders")
         .select("id", { count: "exact", head: true })
-        .eq("line_user_id", payload.lineUserId)
+        .eq("line_user_id", lineUserId)
         .eq("order_status", "staged");
+      if (countError) throw countError;
       if ((count || 0) >= MAX_ROWS_PER_CUSTOMER) {
         return NextResponse.json({ ok: false, error: `一次最多只能下單 ${MAX_ROWS_PER_CUSTOMER} 樣商品。` }, { status: 400 });
       }
 
-      const profile = await getLineUserProfile(payload.lineUserId);
+      const profile = await getLineUserProfile(lineUserId);
       const displayName = profile?.displayName || "客人";
       const { data: inserted, error: insertError } = await supabase
         .from("community_livestream_orders")
         .insert({
-          line_user_id: payload.lineUserId,
+          ...(draftId ? { id: draftId } : {}),
+          line_user_id: lineUserId,
           line_display_name: displayName,
           nickname: displayName,
           quantity: 1,
@@ -106,11 +113,17 @@ export async function POST(request: NextRequest) {
         })
         .select("id")
         .single();
-      if (insertError || !inserted) throw insertError || new Error("insert failed");
-      targetId = (inserted as { id: string }).id;
+      if (draftId && insertError?.code === "23505") {
+        const staged = await findStagedRow(draftId);
+        if (!staged) return NextResponse.json({ ok: false, error: "找不到這一列，請重新選取照片。" }, { status: 404 });
+        targetId = staged.id;
+      } else {
+        if (insertError || !inserted) throw insertError || new Error("insert failed");
+        targetId = inserted.id;
+      }
     }
 
-    const storagePath = `${payload.lineUserId}/${targetId}.jpg`;
+    const storagePath = `${lineUserId}/${targetId}.jpg`;
     await uploadPrivateFile(PHOTO_BUCKET, storagePath, buffer, file.type);
 
     if (!rowId) {
@@ -121,7 +134,7 @@ export async function POST(request: NextRequest) {
       if (updateError) throw updateError;
     }
 
-    const photoUrl = await createSignedUrl(PHOTO_BUCKET, storagePath, SIGNED_URL_TTL_SECONDS);
+    const photoUrl = formData?.get("preview") === "none" ? null : await createSignedUrl(PHOTO_BUCKET, storagePath, SIGNED_URL_TTL_SECONDS);
     return NextResponse.json({ ok: true, id: targetId, photoUrl });
   } catch {
     return NextResponse.json({ ok: false, error: "照片上傳失敗，請稍後再試。" }, { status: 500 });

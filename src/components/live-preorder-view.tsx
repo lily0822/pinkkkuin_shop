@@ -81,6 +81,47 @@ function optimizeCloudinaryUrl(url: string, size: number): string {
   return `${url.slice(0, insertAt)}c_fill,w_${size},h_${size},f_auto,q_auto/${url.slice(insertAt)}`;
 }
 
+type PhotoPreview = { url: string; name: string };
+
+function PreorderPhoto({ url, name, className, size, onPreview }: PhotoPreview & {
+  className: string;
+  size: number;
+  onPreview: (photo: PhotoPreview) => void;
+}) {
+  const thumbnail = (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={url ? optimizeCloudinaryUrl(url, size) : "/assets/product-default.png"} alt="" loading="lazy" decoding="async"
+      width={size} height={size} className="block h-full w-full object-cover" />
+  );
+  if (!url) return <span className={`block ${className}`}>{thumbnail}</span>;
+  return (
+    <button type="button" aria-label={`放大查看「${name}」圖片`} onClick={() => onPreview({ url, name })}
+      className={`block cursor-zoom-in ${className}`}>
+      {thumbnail}
+    </button>
+  );
+}
+
+function PreorderPhotoDialog({ photo, onClose }: { photo: PhotoPreview; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+  return (
+    <dialog ref={dialogRef} aria-label={photo.name} onClose={onClose}
+      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none bg-transparent p-4 backdrop:bg-black/80"
+      onClick={(event) => { if (event.currentTarget === event.target) event.currentTarget.close(); }}>
+      <button type="button" aria-label="關閉圖片" onClick={() => dialogRef.current?.close()}
+        className="absolute right-4 top-4 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-white text-lg font-black text-penguin-gray">
+        ✕
+      </button>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={photo.url} alt={photo.name} className="absolute inset-0 m-auto max-h-[85dvh] max-w-[calc(100%_-_2rem)] rounded-xl object-contain" />
+    </dialog>
+  );
+}
+
 // 近期/長期只是後台自己的分類，客人端不分（A 項決策）——預設選中清單
 // 裡第一個未截止的系列，都截止了（或沒有系列）就是 null（畫面顯示
 // 「目前沒有開放預購的系列」）。
@@ -164,6 +205,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const [payDone, setPayDone] = useState(false);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const [photoPreview, setPhotoPreview] = useState<PhotoPreview | null>(null);
   const dragRef = useRef<{ startX: number; scrollLeft: number; moved: boolean } | null>(null);
 
   function showToast(text: string) {
@@ -641,19 +683,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                       <div key={product.id} className="rounded-xl border border-penguin-peach bg-white p-1.5">
                         <div className="relative aspect-square overflow-hidden rounded-lg bg-penguin-pink-light" style={selection.quantity > 0 ? { outline: "2px solid var(--pink-dark)" } : undefined}>
                           {product.imageUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={optimizeCloudinaryUrl(product.imageUrl, 320)}
-                              alt=""
-                              loading="lazy"
-                              decoding="async"
-                              width={320}
-                              height={320}
-                              className="h-full w-full object-cover"
-                            />
+                            <PreorderPhoto url={product.imageUrl} name={product.name} size={320} className="h-full w-full" onPreview={setPhotoPreview} />
                           ) : null}
                           {product.limitQuantity != null ? (
-                            <span className="absolute left-1 top-1 rounded-md bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-white">
+                            <span className="pointer-events-none absolute left-1 top-1 rounded-md bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-white">
                               限購 {product.limitQuantity}
                               {limitFull ? " 已滿" : ""}
                             </span>
@@ -782,19 +815,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                       <div key={product.id} className="rounded-xl border border-penguin-peach bg-white p-1.5 opacity-70">
                                         <div className="relative aspect-square overflow-hidden rounded-lg bg-penguin-pink-light">
                                           {product.imageUrl ? (
-                                            // eslint-disable-next-line @next/next/no-img-element
-                                            <img
-                                              src={optimizeCloudinaryUrl(product.imageUrl, 320)}
-                                              alt=""
-                                              loading="lazy"
-                                              decoding="async"
-                                              width={320}
-                                              height={320}
-                                              className="h-full w-full object-cover"
-                                            />
+                                            <PreorderPhoto url={product.imageUrl} name={product.name} size={320} className="h-full w-full" onPreview={setPhotoPreview} />
                                           ) : null}
                                           {product.limitQuantity != null ? (
-                                            <span className="absolute left-1 top-1 rounded-md bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-white">
+                                            <span className="pointer-events-none absolute left-1 top-1 rounded-md bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-white">
                                               限購 {product.limitQuantity}
                                             </span>
                                           ) : null}
@@ -858,16 +882,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                   <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
                     {mineFiltered.map((item) => (
                       <div key={item.id} className="grid min-h-24 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 px-2 py-3 min-[361px]:gap-2.5 min-[361px]:px-3">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={item.imageUrl ? optimizeCloudinaryUrl(item.imageUrl, 160) : "/assets/product-default.png"}
-                          alt=""
-                          width={68}
-                          height={68}
-                          loading="lazy"
-                          decoding="async"
-                          className="h-[68px] w-14 rounded-lg bg-penguin-pink-light object-cover min-[361px]:w-[68px]"
-                        />
+                        <PreorderPhoto url={item.imageUrl} name={item.productName} size={160} onPreview={setPhotoPreview}
+                          className="aspect-square w-14 shrink-0 overflow-hidden rounded-lg bg-penguin-pink-light min-[361px]:w-[68px]" />
                         <div className="grid min-w-0 gap-1.5 text-xs text-penguin-gray">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className="mr-auto min-w-0 truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
@@ -1045,6 +1061,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
           </div>
         </div>
       ) : null}
+
+      {photoPreview ? <PreorderPhotoDialog photo={photoPreview} onClose={() => setPhotoPreview(null)} /> : null}
 
       {cancelTarget ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={(event) => event.target === event.currentTarget && setCancelTarget(null)}>
