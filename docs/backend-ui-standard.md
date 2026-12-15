@@ -91,6 +91,14 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
     `border-radius: 0.625rem`）是兩個獨立元件，不要混用或互相改寫：
     `.tag-select-menu` 尺寸本來就跟 `.ctl` 不一致，是舊元件，保留給
     還沒遷移的頁面（現貨頁）；新頁面需要多選下拉一律用 `.msel`。
+  - **觸發鈕不一定要是 `.ctl` 方框**（Part E 新增用法）：像「選取後用
+    可移除標籤顯示在按鈕旁邊」這種情境，觸發鈕可以換成
+    `<button class="pill clickable gray msel-toggle">`（省略 `.ctl`、
+    不放 chevron），`.msel-panel`/`.msel-option` 的定位/樣式規則都還是
+    生效（只靠 `.msel` 父層 `position:relative` 定位，不依賴觸發鈕本身
+    是什麼元素）；選取結果改成渲染在按鈕旁邊的 `.tag`（可移除標籤，見
+    下面「其他」小節），不用面板裡 checkbox 的勾選摘要文字。範例：
+    預購商品編輯表單的「＋選擇IP/類別」（`preorderEditCategoryMselHtml`）。
 
 ### 按鈕
 
@@ -148,6 +156,12 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
   明確列一次（跟 `<th style="width:...">` 的值對齊），不要只靠
   `<th>` 自己的 inline width——`table-layout:fixed` 雖然兩種寫法都認，
   但 colgroup 比較不會被之後其他人改表頭時不小心漏改。
+- **表頭文字不可被截斷省略（硬性規則）**：`table.std th/td` 預設都有
+  `overflow:hidden; text-overflow:ellipsis`，但這只能套用在「資料內容」
+  （`<td>`）上——`<th>` 標題文字永遠要完整顯示，不能被裁成「…」。欄寬
+  不夠時，先檢查同一張表裡有沒有欄位本來內容就比較短/比較有餘裕（例如
+  `.pill`/狀態欄、數字欄），優先縮窄那一欄把空間讓出來，而不是放著標題
+  被裁切不管。
 
 ### 其他
 
