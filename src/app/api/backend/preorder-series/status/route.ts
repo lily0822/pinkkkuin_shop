@@ -38,7 +38,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let body: { id?: string; orderStatus?: string; shippingStatus?: string };
+  let body: { id?: string; orderStatus?: string; shippingStatus?: string; isActive?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -52,12 +52,13 @@ export async function POST(request: NextRequest) {
   const shippingStatus = SHIPPING_STATUSES.includes(body.shippingStatus as SeriesShippingStatus)
     ? (body.shippingStatus as SeriesShippingStatus)
     : undefined;
-  if (!orderStatus && !shippingStatus) {
+  const isActive = typeof body.isActive === "boolean" ? body.isActive : undefined;
+  if (!orderStatus && !shippingStatus && isActive === undefined) {
     return NextResponse.json({ ok: false, error: "狀態值不正確。" }, { status: 400 });
   }
 
   try {
-    await updateSeriesStatus(id, { orderStatus, shippingStatus });
+    await updateSeriesStatus(id, { orderStatus, shippingStatus, isActive });
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error("updateSeriesStatus failed:", error);

@@ -39,6 +39,11 @@ export type BackendSeriesPayload = {
   discountRate?: number | null;
   orderStatus?: SeriesOrderStatus;
   shippingStatus?: SeriesShippingStatus;
+  // 系列上架開關（202612150001）。只有 payload 明確帶這個欄位才會寫
+  // 進資料庫，跟 orderStatus/shippingStatus 同一套「沒帶就不覆寫」規則
+  // ——理由一樣：一般編輯視窗/批量新增系列的存檔 payload 不會帶這個
+  // 欄位，無條件塞預設值會把後台已經手動切換好的開關狀態洗回去。
+  isActive?: boolean;
 };
 
 export type BackendSeries = {
@@ -63,6 +68,10 @@ export type BackendSeries = {
   discountRate: number | null;
   orderStatus: SeriesOrderStatus;
   shippingStatus: SeriesShippingStatus;
+  // migration 還沒套用、或退回 legacy select 時沒有這個欄位——預設當
+  // 上架，跟前台 fetchAllPreorderSeriesRows/fetchSeriesRows 的 fallback
+  // 行為一致（is_active 查不到就當全部上架）。
+  isActive: boolean;
 };
 
 type RawSeriesRow = {
@@ -79,6 +88,7 @@ type RawSeriesRow = {
   discount_rate?: number | null;
   order_status?: SeriesOrderStatus | null;
   shipping_status?: SeriesShippingStatus | null;
+  is_active?: boolean | null;
   products?: Array<{ count: number }> | null;
   series_categories?: Array<{ categories?: { id?: string | null; legacy_id?: string | null } | null }> | null;
 };
@@ -105,11 +115,15 @@ function mapSeriesRow(row: RawSeriesRow): BackendSeries {
     discountRate: row.discount_rate != null ? Number(row.discount_rate) : null,
     orderStatus: row.order_status || "not_ordered",
     shippingStatus: row.shipping_status || "not_shipped",
+    isActive: row.is_active !== false,
   };
 }
 
 const SERIES_SELECT_WITH_NEW_FIELDS =
   "id,name,cover_image_url,sort_order,created_at,deadline,japan_ship_year,japan_ship_month,japan_ship_period,preorder_type,discount_rate,order_status,shipping_status,products(count),series_categories(categories(id,legacy_id))";
+// 202612150001（系列上架開關）比上面這批欄位晚，獨立一層——環境可能
+// 先套了 202612040002 卻還沒套這支。
+const SERIES_SELECT_WITH_ACTIVE = `${SERIES_SELECT_WITH_NEW_FIELDS},is_active`;
 // 202612040002（收單時間/日本出貨/預購類型/折扣）還沒套用到這個環境時
 // 退回這一層——沒有這幾個新欄位，其他（含 IP 關聯）照常。
 const SERIES_SELECT = "id,name,cover_image_url,sort_order,created_at,products(count),series_categories(categories(id,legacy_id))";
@@ -130,7 +144,7 @@ function isMissingColumnError(error: { code?: string } | null): boolean {
 export async function listBackendSeries(seriesIds?: string[]): Promise<BackendSeries[]> {
   if (seriesIds?.length === 0) return [];
   const supabase = createSupabaseServiceClient();
-  for (const select of [SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
+  for (const select of [SERIES_SELECT_WITH_ACTIVE, SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
     const query = supabase.from("product_series").select(select);
     if (seriesIds) query.in("id", seriesIds);
     const { data, error } = await query
@@ -225,30 +239,38 @@ export async function saveBackendSeries(payload: BackendSeriesPayload): Promise<
     sort_order: rowWithNewFields.sort_order,
   };
 
-  // 只有 payload 真的帶了 orderStatus/shippingStatus 才加進要存檔的
-  // row（insert 跟 update 共用同一條邏輯：沒帶就不送這個欄位，insert
-  // 時讓資料庫 column default 生效，update 時保留資料庫現有值）。
+  // 只有 payload 真的帶了 orderStatus/shippingStatus/isActive 才加進要
+  // 存檔的 row（insert 跟 update 共用同一條邏輯：沒帶就不送這個欄位，
+  // insert 時讓資料庫 column default 生效——新系列因此會落在
+  // 202612150001 設定的 is_active 預設 false；update 時保留資料庫現有
+  // 值，不會把後台已經手動切換好的開關狀態洗回去）。
   const rowWithStatus: Record<string, unknown> = { ...rowWithNewFields };
   if (payload.orderStatus) rowWithStatus.order_status = payload.orderStatus;
   if (payload.shippingStatus) rowWithStatus.shipping_status = payload.shippingStatus;
+  const rowWithActive: Record<string, unknown> = { ...rowWithStatus };
+  if (payload.isActive !== undefined) rowWithActive.is_active = payload.isActive;
+
+  // is_active 是比 order_status/shipping_status 更晚的欄位，獨立一層
+  // candidate——沒帶 isActive 時 rowWithActive 跟 rowWithStatus 結構
+  // 完全一樣，沒必要多打一次，只在真的帶了這個欄位時才多一層 fallback。
+  const candidateRows = payload.isActive !== undefined ? [rowWithActive, rowWithStatus, rowLegacy] : [rowWithStatus, rowLegacy];
 
   let savedId = "";
   let usedNewFields = false;
-  for (const row of [rowWithStatus, rowLegacy]) {
+  for (const row of candidateRows) {
     const query = payload.id ? supabase.from("product_series").update(row).eq("id", payload.id) : supabase.from("product_series").insert(row);
     const { data, error } = await query.select("id").limit(1);
     if (!error) {
       if (!data?.[0]) throw new Error("系列儲存未回傳資料。");
       savedId = data[0].id as string;
-      usedNewFields = row === rowWithStatus;
+      usedNewFields = row !== rowLegacy;
       break;
     }
     if (error.code === "23505") throw new Error("這個系列名稱已經存在，請換一個名稱。");
     if (!isMissingColumnError(error)) throw error;
-    // 新欄位 migration（202612040002）還沒套用到這個環境——退回只有
-    // 名稱/主圖/排序的版本，讓「系列基本資料存檔」這個既有功能不會被
-    // 這次新增的欄位拖垮，收單時間/日本出貨/類型/折扣這次會暫時存不
-    // 進去，其他照常。
+    // 新欄位 migration（202612040002/202612150001）還沒套用到這個
+    // 環境——退回少一層欄位的版本，讓「系列基本資料存檔」這個既有功能
+    // 不會被這次新增的欄位拖垮，缺的欄位這次會暫時存不進去，其他照常。
   }
   if (!savedId) throw new Error("系列儲存未回傳資料。");
 
@@ -264,7 +286,7 @@ export async function saveBackendSeries(payload: BackendSeriesPayload): Promise<
     await supabase.from("products").update({ deadline }).eq("series_id", savedId);
   }
 
-  for (const select of [SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
+  for (const select of [SERIES_SELECT_WITH_ACTIVE, SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
     const { data: refreshed, error: refreshError } = await supabase
       .from("product_series")
       .select(select)
@@ -285,12 +307,13 @@ export async function saveBackendSeries(payload: BackendSeriesPayload): Promise<
 // （這兩個欄位是這輪才新增，沒有舊環境需要相容）。
 export async function updateSeriesStatus(
   seriesId: string,
-  fields: { orderStatus?: SeriesOrderStatus; shippingStatus?: SeriesShippingStatus },
+  fields: { orderStatus?: SeriesOrderStatus; shippingStatus?: SeriesShippingStatus; isActive?: boolean },
 ): Promise<void> {
   const supabase = createSupabaseServiceClient();
-  const row: Record<string, string> = {};
+  const row: Record<string, unknown> = {};
   if (fields.orderStatus) row.order_status = fields.orderStatus;
   if (fields.shippingStatus) row.shipping_status = fields.shippingStatus;
+  if (fields.isActive !== undefined) row.is_active = fields.isActive;
   if (!Object.keys(row).length) return;
   const { error } = await supabase.from("product_series").update(row).eq("id", seriesId);
   if (error) throw error;

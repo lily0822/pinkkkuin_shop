@@ -17,6 +17,7 @@ export type PreorderSeriesRow = {
   japan_ship_year?: number | null;
   japan_ship_month?: number | null;
   japan_ship_period?: string | null;
+  is_active?: boolean | null;
 };
 
 // ⚠️ 絕對不要把 discount_rate、preorder_type 加進這個 select——前者是
@@ -24,9 +25,25 @@ export type PreorderSeriesRow = {
 // 客人端不分（A 項決策）。
 const SERIES_SELECT_WITH_NEW_FIELDS =
   "id,name,cover_image_url,sort_order,deadline,japan_ship_year,japan_ship_month,japan_ship_period";
+// 202612150001（系列上架開關）新增的欄位，獨立一層 select——這支
+// migration 比上面幾個欄位晚，環境有可能先套用到 deadline/japan_ship_*
+// 卻還沒套到 is_active，不能假設兩者一定同時存在。
+const SERIES_SELECT_WITH_ACTIVE = `${SERIES_SELECT_WITH_NEW_FIELDS},is_active`;
 const SERIES_SELECT_LEGACY = "id,name,cover_image_url,sort_order";
 
 export async function fetchAllPreorderSeriesRows(supabase: SupabaseClient): Promise<PreorderSeriesRow[]> {
+  const withActive = await supabase
+    .from("product_series")
+    .select(SERIES_SELECT_WITH_ACTIVE)
+    .order("sort_order", { ascending: true }).order("name").order("id");
+  if (!withActive.error) {
+    // is_active 欄位還沒套用 migration 的環境，這層 select 會直接
+    // error 走下面的 fallback；查得到的話，只有明確 false 才濾掉，其餘
+    // （true／legacy fallback 查不到這個欄位的 undefined）一律當作
+    // 上架，等同 migration 套用前「全部系列都顯示」的行為。
+    return ((withActive.data || []) as PreorderSeriesRow[]).filter((row) => row.is_active !== false);
+  }
+
   const withNewFields = await supabase
     .from("product_series")
     .select(SERIES_SELECT_WITH_NEW_FIELDS)

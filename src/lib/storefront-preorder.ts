@@ -88,6 +88,7 @@ type SupabaseSeriesRow = {
   cover_image_url: string | null;
   sort_order: number | null;
   deadline?: string | null;
+  is_active?: boolean | null;
 };
 
 type SupabaseSeriesCategoryRow = {
@@ -261,7 +262,15 @@ async function fetchPreorderProductRows(): Promise<SupabaseProductRow[]> {
 // 單一來源，取代原本純靠底下商品推算的做法），migration 還沒套用時
 // PostgREST 會回 400（未知欄位，不是空陣列）——退回沒有這個欄位的
 // 版本，不要讓「預購系列列表」這個既有功能被拖垮。
+// is_active（202612150001，系列上架開關）獨立一層，比 deadline 晚，
+// 環境可能只套了 deadline 還沒套這支——沒有這個欄位時 PostgREST 一樣
+// 回 400，退回沒有它的版本，等同「全部系列都當作上架」（migration 套用
+// 前的既有行為）。
 async function fetchSeriesRows(): Promise<SupabaseSeriesRow[]> {
+  const withActive = await supabaseFetch<SupabaseSeriesRow[]>(
+    "product_series?select=id,name,cover_image_url,sort_order,deadline,is_active&order=sort_order.asc,name.asc,id.asc",
+  );
+  if (withActive) return withActive.filter((row) => row.is_active !== false);
   const withDeadline = await supabaseFetch<SupabaseSeriesRow[]>(
     "product_series?select=id,name,cover_image_url,sort_order,deadline&order=sort_order.asc,name.asc,id.asc",
   );
@@ -313,7 +322,16 @@ export async function getPreorderCatalogData(): Promise<PreorderCatalogData> {
     fetchSeriesRows(),
     fetchSeriesCategoryRows(),
   ]);
-  const products = productRows.map(mapProductRow);
+  // fetchSeriesRows() 已經濾掉 is_active=false 的系列，但 products 是
+  // 另一條獨立查詢（fetchPreorderProductRows 只看 product_type/status，
+  // 不知道系列開不開）——這個頁面「全部」檢視（PreorderCatalog 預設
+  // 不選系列/IP 時）直接用 products 整包，不會再另外用 series 篩一次，
+  // 所以系列下架時底下商品要在這裡就濾掉，不能只靠系列列表不顯示。
+  // 沒有系列（seriesId 是 null）的商品不受這個規則影響，維持顯示。
+  const activeSeriesIds = new Set(seriesRows.map((row) => row.id));
+  const products = productRows
+    .filter((row) => !row.series_id || activeSeriesIds.has(row.series_id))
+    .map(mapProductRow);
   const ipNamesBySeriesId = seriesIpNamesMap(seriesCategoryRows);
 
   const series: PreorderSeries[] = seriesRows.map((row) => {
