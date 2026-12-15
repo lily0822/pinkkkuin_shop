@@ -23,6 +23,7 @@ type SupabaseVariantRow = {
   product_url: string | null;
   status: "active" | "sold_out" | "draft" | null;
   sort_order: number | null;
+  is_visible?: boolean | null;
 };
 
 type SupabaseProductRow = {
@@ -147,7 +148,8 @@ function normalizeVariants(rows: SupabaseVariantRow[] = [], galleryImages: Produ
     status === "sold_out" || status === "draft" ? status : "active"
   );
   return rows
-    .filter((row) => row.spec)
+    // Part F2：關掉顯示的規格，詳情頁的規格選單也要隱藏，不能選到、不能下單。
+    .filter((row) => row.spec && row.is_visible !== false)
     .map((row, index) => ({
       id: row.id,
       legacyId: row.legacy_id || undefined,
@@ -165,13 +167,19 @@ function normalizeVariants(rows: SupabaseVariantRow[] = [], galleryImages: Produ
 
 function mapSupabaseProduct(row: SupabaseProductRow, galleryImages: ProductGalleryImage[], variants: ProductVariant[]): Product {
   const isPreorder = row.product_type === "preorder";
-  const status = row.status === "sold_out"
+  // Part F2：曾經有具名規格、但全部被關掉顯示（normalizeVariants 已經把
+  // 它們濾掉），等同商品本身缺貨/不可購買，不是「沒有規格可選」。
+  const namedVariantCount = (row.product_variants || []).filter((variant) => variant.spec).length;
+  const allVariantsHidden = namedVariantCount > 0 && variants.length === 0;
+  const status = allVariantsHidden
     ? "sold_out"
-    : row.status === "draft"
-      ? "hidden"
-      : isPreorder
-        ? "preorder"
-        : "in_stock";
+    : row.status === "sold_out"
+      ? "sold_out"
+      : row.status === "draft"
+        ? "hidden"
+        : isPreorder
+          ? "preorder"
+          : "in_stock";
 
   // 跟 storefront-products.ts 的 mapStorefrontProduct 同一個理由：詳情頁
   // 標題旁邊還沒選規格時顯示的那個價格，要用即時的 variants 現算，不要用
@@ -216,6 +224,8 @@ function isUuid(value: string) {
 // 三層 select，從新到舊：新欄位的 migration 還沒套用到環境時，整包查詢
 // 會直接失敗（Postgres 42703），退到少一點新欄位的版本重試，確保「商品
 // 詳情頁讀得到商品」這個既有功能不會被這輪、或上一輪新增的欄位拖垮。
+const PRODUCT_DETAIL_SELECT_WITH_VARIANT_VISIBLE =
+  "id,legacy_id,product_type,name,description,image_url,cost_price,base_price,original_price,stock_quantity,preorder_quota,deadline,status,created_at,updated_at,product_variants(id,legacy_id,spec,price,original_price,stock_quantity,product_url,status,sort_order,is_visible)";
 const PRODUCT_DETAIL_SELECT_WITH_VARIANT_ORIGINAL_PRICE =
   "id,legacy_id,product_type,name,description,image_url,cost_price,base_price,original_price,stock_quantity,preorder_quota,deadline,status,created_at,updated_at,product_variants(id,legacy_id,spec,price,original_price,stock_quantity,product_url,status,sort_order)";
 const PRODUCT_DETAIL_SELECT_WITHOUT_VARIANT_ORIGINAL_PRICE =
@@ -225,6 +235,7 @@ const PRODUCT_DETAIL_SELECT_LEGACY =
 
 async function getSupabaseProductById(id: string) {
   for (const select of [
+    PRODUCT_DETAIL_SELECT_WITH_VARIANT_VISIBLE,
     PRODUCT_DETAIL_SELECT_WITH_VARIANT_ORIGINAL_PRICE,
     PRODUCT_DETAIL_SELECT_WITHOUT_VARIANT_ORIGINAL_PRICE,
     PRODUCT_DETAIL_SELECT_LEGACY,

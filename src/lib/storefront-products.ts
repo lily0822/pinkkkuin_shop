@@ -43,6 +43,7 @@ type SupabaseProductRow = {
     product_url?: string | null;
     status?: "active" | "sold_out" | "draft" | null;
     sort_order?: number | null;
+    is_visible?: boolean | null;
   }> | null;
 };
 
@@ -131,7 +132,8 @@ function variantsFromRow(row: SupabaseProductRow): ProductVariant[] {
     status === "sold_out" || status === "draft" ? status : "active"
   );
   return (row.product_variants || [])
-    .filter((variant) => variant.spec)
+    // Part F2：關掉顯示的規格，前台列表／卡片的規格選單也要隱藏。
+    .filter((variant) => variant.spec && variant.is_visible !== false)
     .map((variant, index) => ({
       id: variant.id,
       legacyId: variant.legacy_id || undefined,
@@ -145,6 +147,15 @@ function variantsFromRow(row: SupabaseProductRow): ProductVariant[] {
       sortOrder: Number(variant.sort_order ?? index),
     }))
     .sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
+// Part F2：規格全部被關掉顯示的商品，等同商品本身也被關掉，整包從列表
+// 濾掉，不是變成「沒有可選規格」。沒有任何具名規格的商品（舊式單規格）
+// 不受這個開關影響。
+function hasAnyVisibleVariant(row: SupabaseProductRow): boolean {
+  const namedVariants = (row.product_variants || []).filter((variant) => variant.spec);
+  if (!namedVariants.length) return true;
+  return namedVariants.some((variant) => variant.is_visible !== false);
 }
 
 export function mapStorefrontProduct(row: SupabaseProductRow): Product {
@@ -201,6 +212,25 @@ const PRODUCT_CATEGORIES_SELECT = "product_categories(categories(id,legacy_id,na
 // original_price（202610150001）是兩個不同時間點的 migration，理論上
 // 環境可能只套用了其中一個，所以這次補的 variant_id 另外多開一層，不是
 // 直接塞進原本那兩層。
+const SELECT_WITH_VARIANT_VISIBLE = [
+  "id",
+  "legacy_id",
+  "product_type",
+  "name",
+  "description",
+  "image_url",
+  "base_price",
+  "original_price",
+  "stock_quantity",
+  "preorder_quota",
+  "deadline",
+  "status",
+  "created_at",
+  "updated_at",
+  PRODUCT_CATEGORIES_SELECT,
+  "product_variants(id,legacy_id,spec,price,original_price,stock_quantity,product_url,status,sort_order,is_visible)",
+  "product_images(secure_url,sort_order,is_primary,variant_id)",
+].join(",");
 const SELECT_WITH_VARIANT_ORIGINAL_PRICE_AND_IMAGE_VARIANT = [
   "id",
   "legacy_id",
@@ -278,6 +308,7 @@ const LEGACY_SELECT = [
 export async function getStorefrontProducts() {
   let rows: SupabaseProductRow[] | null = null;
   for (const select of [
+    SELECT_WITH_VARIANT_VISIBLE,
     SELECT_WITH_VARIANT_ORIGINAL_PRICE_AND_IMAGE_VARIANT,
     SELECT_WITH_VARIANT_ORIGINAL_PRICE,
     SELECT_WITHOUT_VARIANT_ORIGINAL_PRICE,
@@ -290,7 +321,10 @@ export async function getStorefrontProducts() {
   }
 
   if (!rows) return fallbackProducts;
-  return rows.map(mapStorefrontProduct).filter((product) => product.status !== "hidden");
+  return rows
+    .filter((row) => hasAnyVisibleVariant(row))
+    .map(mapStorefrontProduct)
+    .filter((product) => product.status !== "hidden");
 }
 
 export async function getStorefrontCategories() {

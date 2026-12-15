@@ -54,6 +54,10 @@ type BackendVariantInput = {
   qty?: number;
   link?: string;
   product_url?: string;
+  // Part F：規格顯示開關，預設顯示中（未送這個欄位／undefined 都當
+  // true），只有明確送 false 才關閉。
+  visible?: boolean;
+  is_visible?: boolean;
 };
 
 // 商品編輯表單重排版後，成本價/定價/原價/庫存都改成規格層級輸入——
@@ -147,6 +151,7 @@ type VariantRowForSupabase = {
   product_url: string;
   status: "active" | "sold_out" | "draft";
   sort_order: number;
+  is_visible: boolean;
 };
 
 function getVariantsForSupabase(product: BackendProductPayload, productType: BackendProductType, legacyId: string): VariantRowForSupabase[] {
@@ -181,6 +186,9 @@ function getVariantsForSupabase(product: BackendProductPayload, productType: Bac
       product_url: String(variant.link || variant.product_url || ""),
       status: supabaseStatus(product.active, stockQuantity ?? 1),
       sort_order: index,
+      // Part F：沒送這個欄位的既有呼叫端（例如批量新增商品）一律當
+      // 顯示中，不會因為補這欄位就把舊規格全部變不顯示。
+      is_visible: variant.visible ?? variant.is_visible ?? true,
     };
   });
 }
@@ -273,14 +281,30 @@ async function upsertProductVariants(
   if (!variants.length) return new Map();
   let { data: inserted, error } = await supabase.from("product_variants").upsert(variants).select("id,legacy_id");
   if (error && isMissingColumnError(error)) {
+    // Part F 的 is_visible 這個欄位還沒套用到這個環境——先只去掉這一欄
+    // 重試，cost_price/original_price 照常送，盡量不要連帶把那兩欄也
+    // 丟掉（這個環境可能只是晚套用 is_visible 這份 migration，不代表
+    // 連更早的 cost_price/original_price 都沒有）。
+    const retryWithoutVisible = variants.map((variant) => {
+      const fallback: Partial<(typeof variants)[number]> = { ...variant };
+      delete fallback.is_visible;
+      return fallback;
+    });
+    const firstRetry = await supabase.from("product_variants").upsert(retryWithoutVisible).select("id,legacy_id");
+    inserted = firstRetry.data;
+    error = firstRetry.error;
+  }
+  if (error && isMissingColumnError(error)) {
     // product_variants.cost_price/original_price 這個欄位的 migration
-    // （202610150001）還沒套用到這個環境——退回沒有這兩個欄位的 insert，
-    // 不要讓「規格存檔」這個既有功能被這次新增的欄位拖垮。使用者這次填
-    // 的成本價/原價會暫時存不進去，規格名稱/價格/庫存照常正常儲存。
+    // （202610150001）還沒套用到這個環境——退回沒有這兩個欄位（也沒有
+    // is_visible）的 insert，不要讓「規格存檔」這個既有功能被這次新增
+    // 的欄位拖垮。使用者這次填的成本價/原價/顯示開關會暫時存不進去，
+    // 規格名稱/價格/庫存照常正常儲存。
     const fallbackVariants = variants.map((variant) => {
       const fallback: Partial<(typeof variants)[number]> = { ...variant };
       delete fallback.cost_price;
       delete fallback.original_price;
+      delete fallback.is_visible;
       return fallback;
     });
     const retry = await supabase.from("product_variants").upsert(fallbackVariants).select("id,legacy_id");
@@ -330,6 +354,7 @@ async function syncProductImages(
 export async function saveBackendProduct(
   productType: BackendProductType,
   product: BackendProductPayload,
+  importDraft?: { existingId: string | null },
 ): Promise<BackendProductSaveResult> {
   if (!product || !product.name) throw new BackendProductSaveError("商品名稱不可為空。");
   // 系列是預購商品的必填欄位——資料庫層級故意沒有 not null constraint
@@ -383,8 +408,9 @@ export async function saveBackendProduct(
     deadline: seriesDeadline,
     preorder_limit_quantity:
       productType === "preorder" && product.preorderLimitQuantity ? Number(product.preorderLimitQuantity) : null,
-    original_price_jpy:
-      productType === "preorder" && product.originalPriceJpy ? Number(product.originalPriceJpy) : null,
+    ...(productType === "preorder" || product.originalPriceJpy !== undefined ? {
+      original_price_jpy: product.originalPriceJpy ? Number(product.originalPriceJpy) : null,
+    } : {}),
     exchange_rate_at_save:
       productType === "preorder" && product.exchangeRateAtSave ? Number(product.exchangeRateAtSave) : null,
     series_id: productType === "preorder" ? seriesId : null,
@@ -397,11 +423,16 @@ export async function saveBackendProduct(
     source: "backend_admin",
   };
 
-  let { data: rows, error } = await supabase
-    .from("products")
-    .upsert(productPayload, { onConflict: "legacy_id" })
-    .select("id")
-    .limit(1);
+  function writeProduct(payload: Partial<typeof productPayload>) {
+    const table = supabase.from("products");
+    if (!importDraft) return table.upsert(payload, { onConflict: "legacy_id" }).select("id").limit(1);
+    if (importDraft.existingId) {
+      return table.update(payload).eq("id", importDraft.existingId).eq("status", "draft").eq("product_type", productType).select("id").limit(1);
+    }
+    return table.insert(payload).select("id").limit(1);
+  }
+
+  let { data: rows, error } = await writeProduct(productPayload);
   if (error && isMissingColumnError(error)) {
     // products.series_id/estimated_arrival_date（202610180001）／
     // preorder_limit_quantity（202612040001）還沒套用到這個環境——退回
@@ -413,7 +444,7 @@ export async function saveBackendProduct(
     delete fallbackPayload.preorder_limit_quantity;
     delete fallbackPayload.original_price_jpy;
     delete fallbackPayload.exchange_rate_at_save;
-    const retry = await supabase.from("products").upsert(fallbackPayload, { onConflict: "legacy_id" }).select("id").limit(1);
+    const retry = await writeProduct(fallbackPayload);
     rows = retry.data;
     error = retry.error;
   }
@@ -429,13 +460,14 @@ export async function saveBackendProduct(
     delete fallbackPayload.preorder_limit_quantity;
     delete fallbackPayload.original_price_jpy;
     delete fallbackPayload.exchange_rate_at_save;
-    const retry = await supabase.from("products").upsert(fallbackPayload, { onConflict: "legacy_id" }).select("id").limit(1);
+    const retry = await writeProduct(fallbackPayload);
     rows = retry.data;
     error = retry.error;
   }
   if (error) throw error;
 
   let savedId = rows?.[0]?.id as string | undefined;
+  if (!savedId && importDraft) throw new BackendProductSaveError("草稿狀態已變更，請重新整理後確認。");
   if (!savedId) {
     const { data: existing } = await supabase.from("products").select("id").eq("legacy_id", legacyId).maybeSingle();
     savedId = existing?.id;
@@ -606,7 +638,10 @@ export type BackendProductListItem = {
   images: BackendProductImage[];
   active: boolean;
   variantsJson: string;
-  variants: { id: string; spec: string; price: number; costPrice: number; originalPrice?: number; quantity: number | null; link: string }[];
+  // Part F：規格顯示開關（is_visible）。欄位還沒套用 migration 的環境
+  // 讀不到這個欄位，一律當作顯示中（見下面 PRODUCT_LIST_SELECT_WITH_
+  // VARIANT_VISIBLE 這層退回邏輯），不影響既有既有商品/規格的顯示。
+  variants: { id: string; spec: string; price: number; costPrice: number; originalPrice?: number; quantity: number | null; link: string; visible: boolean }[];
   createdAt: string;
   updatedAt: string;
 };
@@ -632,7 +667,7 @@ type RawProductRow = {
   status: string | null;
   created_at: string | null;
   updated_at: string | null;
-  product_variants: { id: string; legacy_id: string | null; spec: string | null; price: number | null; cost_price?: number | null; original_price?: number | null; stock_quantity: number | null; product_url: string | null }[] | null;
+  product_variants: { id: string; legacy_id: string | null; spec: string | null; price: number | null; cost_price?: number | null; original_price?: number | null; stock_quantity: number | null; product_url: string | null; is_visible?: boolean | null }[] | null;
   product_images: { id: string; public_id: string | null; secure_url: string | null; sort_order: number | null; is_primary: boolean | null; variant_id: string | null }[] | null;
   product_categories: { categories: { id: string; legacy_id: string | null } | null }[] | null;
 };
@@ -646,6 +681,7 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
     originalPrice: variant.original_price != null ? Number(variant.original_price) : undefined,
     quantity: productType === "preorder" && variant.stock_quantity === null ? null : Number(variant.stock_quantity || 0),
     link: variant.product_url || "",
+    visible: variant.is_visible !== false,
   }));
   const tagIds = (row.product_categories || [])
     .map((link) => link.categories)
@@ -707,6 +743,35 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
 function isMissingColumnError(error: { code?: string } | null): boolean {
   return error?.code === "42703" || error?.code === "PGRST204";
 }
+
+// product_variants.is_visible（Part F，規格顯示開關）是目前最新加的
+// 欄位，排最外層——拿不到就退回下一層（沒有顯示開關，其他都在，包含
+// 初始價格/匯率/限購）。只有預購會用到這個欄位，呼叫端只在
+// productType === 'preorder' 時才會嘗試這一層。
+const PRODUCT_LIST_SELECT_WITH_VARIANT_VISIBLE = [
+  "id",
+  "legacy_id",
+  "name",
+  "description",
+  "image_url",
+  "cost_price",
+  "base_price",
+  "original_price",
+  "stock_quantity",
+  "preorder_quota",
+  "deadline",
+  "series_id",
+  "estimated_arrival_date",
+  "preorder_limit_quantity",
+  "original_price_jpy",
+  "exchange_rate_at_save",
+  "status",
+  "created_at",
+  "updated_at",
+  "product_variants(id,legacy_id,spec,price,cost_price,original_price,stock_quantity,product_url,is_visible)",
+  "product_images(id,public_id,secure_url,sort_order,is_primary,variant_id)",
+  "product_categories(categories(id,legacy_id))",
+].join(",");
 
 // original_price_jpy/exchange_rate_at_save（202612050001，後台統一元件
 // 改版，初始價格/匯率）是目前最新加的欄位，排最外層——拿不到就退回下一層
@@ -853,10 +918,12 @@ const PRODUCT_LIST_SELECT_LEGACY = [
   "product_categories(categories(id,legacy_id))",
 ].join(",");
 
-export async function listBackendProducts(productType: BackendProductType): Promise<BackendProductListItem[]> {
+export async function listBackendProducts(productType: BackendProductType, legacyIds?: string[]): Promise<BackendProductListItem[]> {
+  if (legacyIds && !legacyIds.length) return [];
   const supabase = createSupabaseServiceClient();
 
   for (const select of [
+    ...(productType === "preorder" ? [PRODUCT_LIST_SELECT_WITH_VARIANT_VISIBLE + ",preorder_sort_order"] : []),
     ...(productType === "preorder" ? [PRODUCT_LIST_SELECT_WITH_JPY_PRICE + ",preorder_sort_order"] : []),
     PRODUCT_LIST_SELECT_WITH_JPY_PRICE,
     PRODUCT_LIST_SELECT_WITH_LIMIT,
@@ -865,10 +932,12 @@ export async function listBackendProducts(productType: BackendProductType): Prom
     PRODUCT_LIST_SELECT_WITHOUT_VARIANT_COST_AND_ORIGINAL,
     PRODUCT_LIST_SELECT_LEGACY,
   ]) {
-    const { data, error } = await supabase
+    let query = supabase
       .from("products")
       .select(select)
-      .eq("product_type", productType)
+      .eq("product_type", productType);
+    if (legacyIds) query = query.in("legacy_id", legacyIds);
+    const { data, error } = await query
       .order("created_at", { ascending: false })
       .returns<RawProductRow[]>();
     if (!error) return (data || []).map((row) => mapProductRow(row, productType));

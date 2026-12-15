@@ -79,6 +79,7 @@ type SupabaseProductRow = {
     original_price?: number | null;
     stock_quantity: number | null;
     status: "active" | "sold_out" | "draft" | null;
+    is_visible?: boolean | null;
   }> | null;
 };
 
@@ -114,6 +115,22 @@ async function supabaseFetch<T>(path: string): Promise<T | null> {
   }
   return (await response.json()) as T;
 }
+
+// product_variants.is_visible（Part F，規格顯示開關）是目前最新加的
+// 欄位，排最外層——拿不到就退回下一層（沒有顯示開關，等同這個環境還沒
+// 套用 migration 前的既有行為：全部規格都當作顯示中）。
+const PRODUCT_SELECT_WITH_VARIANT_VISIBLE = [
+  "id",
+  "legacy_id",
+  "name",
+  "image_url",
+  "deadline",
+  "estimated_arrival_date",
+  "series_id",
+  "created_at",
+  "product_images(secure_url,sort_order,is_primary,variant_id)",
+  "product_variants(id,price,original_price,stock_quantity,status,is_visible)",
+].join(",");
 
 // product_images.variant_id（202610140001）是比 series_id/
 // estimated_arrival_date（202610180001）更早的 migration，理論上環境
@@ -165,9 +182,17 @@ function imageFromRow(row: SupabaseProductRow): string {
   return sorted.find((image) => image.is_primary)?.secure_url || sorted[0].secure_url;
 }
 
+// Part F2：規格顯示開關關掉的規格，前台一律當它不存在——跟既有的
+// 「draft 規格也不算」是同一層過濾，三個用到 product_variants 的函式
+// 共用同一個 helper，不要各自分別加一次 is_visible 判斷。is_visible
+// 還沒套用 migration 的環境查不到這個欄位，一律當 undefined，跟既有
+// 行為一致（全部規格都當作顯示中）。
+function visibleVariantsFromRow(row: SupabaseProductRow) {
+  return (row.product_variants || []).filter((variant) => variant.status !== "draft" && variant.is_visible !== false);
+}
+
 function priceRangeFromRow(row: SupabaseProductRow): { min: number; max: number } {
-  const prices = (row.product_variants || [])
-    .filter((variant) => variant.status !== "draft")
+  const prices = visibleVariantsFromRow(row)
     .map((variant) => Number(variant.price ?? 0))
     .filter((price) => Number.isFinite(price) && price > 0);
   if (!prices.length) return { min: 0, max: 0 };
@@ -191,8 +216,7 @@ function variantImageFromRow(row: SupabaseProductRow, variantId: string): string
 // （storefront-products.ts/product-detail.ts）保持同一個 ProductVariant
 // 型別欄位一致，即使 pickDisplayVariant 本身不會用到這個欄位。
 function displayPriceFromRow(row: SupabaseProductRow): { price: number; originalPrice?: number } {
-  const variants = (row.product_variants || [])
-    .filter((variant) => variant.status !== "draft")
+  const variants = visibleVariantsFromRow(row)
     .map((variant) => ({
       id: variant.id,
       spec: "",
@@ -214,9 +238,15 @@ function displayPriceFromRow(row: SupabaseProductRow): { price: number; original
 // 回傳 null，交給商品詳情頁處理——跟 pickDisplayVariant 的「現在有庫存
 // 的最便宜那個」邏輯不是同一回事，這裡只在乎「唯一的那一個是誰」。
 function singleVariantIdFromRow(row: SupabaseProductRow): { hasMultiple: boolean; singleId: string | null } {
-  const variants = (row.product_variants || []).filter((variant) => variant.status !== "draft");
+  const variants = visibleVariantsFromRow(row);
   if (variants.length !== 1) return { hasMultiple: variants.length > 1, singleId: null };
   return { hasMultiple: false, singleId: variants[0].id };
+}
+
+// Part F2：一個商品底下的規格全部被關掉顯示時，整個商品要等同商品
+// 本身也被關掉——即使 products.status 還是 active。
+function hasAnyVisibleVariant(row: SupabaseProductRow): boolean {
+  return visibleVariantsFromRow(row).length > 0;
 }
 
 function mapProductRow(row: SupabaseProductRow): PreorderProduct {
@@ -243,11 +273,13 @@ function mapProductRow(row: SupabaseProductRow): PreorderProduct {
 }
 
 async function fetchPreorderProductRows(): Promise<SupabaseProductRow[]> {
-  const ordered = await supabaseFetch<SupabaseProductRow[]>(
-    `products?select=${encodeURIComponent(PRODUCT_SELECT_WITH_SERIES_AND_IMAGE_VARIANT)}&product_type=eq.preorder&status=eq.active&order=preorder_sort_order.asc.nullslast,created_at.desc,id.asc`,
-  );
-  if (ordered) return ordered;
-  for (const select of [PRODUCT_SELECT_WITH_SERIES_AND_IMAGE_VARIANT, PRODUCT_SELECT_WITH_SERIES, PRODUCT_SELECT_LEGACY]) {
+  for (const select of [PRODUCT_SELECT_WITH_VARIANT_VISIBLE, PRODUCT_SELECT_WITH_SERIES_AND_IMAGE_VARIANT]) {
+    const ordered = await supabaseFetch<SupabaseProductRow[]>(
+      `products?select=${encodeURIComponent(select)}&product_type=eq.preorder&status=eq.active&order=preorder_sort_order.asc.nullslast,created_at.desc,id.asc`,
+    );
+    if (ordered) return ordered;
+  }
+  for (const select of [PRODUCT_SELECT_WITH_VARIANT_VISIBLE, PRODUCT_SELECT_WITH_SERIES_AND_IMAGE_VARIANT, PRODUCT_SELECT_WITH_SERIES, PRODUCT_SELECT_LEGACY]) {
     const rows = await supabaseFetch<SupabaseProductRow[]>(
       `products?select=${encodeURIComponent(select)}&product_type=eq.preorder&status=eq.active&order=created_at.desc`,
     );
@@ -330,7 +362,9 @@ export async function getPreorderCatalogData(): Promise<PreorderCatalogData> {
   // 沒有系列（seriesId 是 null）的商品不受這個規則影響，維持顯示。
   const activeSeriesIds = new Set(seriesRows.map((row) => row.id));
   const products = productRows
-    .filter((row) => !row.series_id || activeSeriesIds.has(row.series_id))
+    // Part F2：規格全部被關掉顯示的商品，等同商品本身也被關掉，整包
+    // 直接濾掉，不只是變成「沒有可選規格」。
+    .filter((row) => (!row.series_id || activeSeriesIds.has(row.series_id)) && hasAnyVisibleVariant(row))
     .map(mapProductRow);
   const ipNamesBySeriesId = seriesIpNamesMap(seriesCategoryRows);
 

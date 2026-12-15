@@ -63,9 +63,14 @@ export type PreorderProductRow = {
   preorder_limit_quantity: number | null;
   deadline: string | null;
   series_id: string | null;
-  product_variants: { id: string; spec: string | null; price: number | null; stock_quantity: number | null; status: string | null }[] | null;
+  product_variants: { id: string; spec: string | null; price: number | null; stock_quantity: number | null; status: string | null; is_visible?: boolean | null }[] | null;
 };
 
+// is_visible（規格顯示開關，202612160001）獨立一層 select——理由跟系列
+// is_active 一樣：這支 migration 可能還沒套用到環境，查詢會直接 error，
+// 要整層 select 退回沒有這個欄位的版本重試，不能讓「商品撈取」整個失敗。
+const PRODUCT_SELECT_WITH_VARIANT_VISIBLE =
+  "id,legacy_id,name,image_url,base_price,preorder_quota,preorder_limit_quantity,deadline,series_id,product_variants(id,spec,price,stock_quantity,status,is_visible)";
 const PRODUCT_SELECT =
   "id,legacy_id,name,image_url,base_price,preorder_quota,preorder_limit_quantity,deadline,series_id,product_variants(id,spec,price,stock_quantity,status)";
 
@@ -77,19 +82,23 @@ export async function fetchActivePreorderProductsBySeriesIds(
   seriesIds: string[],
 ): Promise<PreorderProductRow[]> {
   if (!seriesIds.length) return [];
-  const query = () => supabase
+  const query = (select: typeof PRODUCT_SELECT_WITH_VARIANT_VISIBLE | typeof PRODUCT_SELECT) => supabase
     .from("products")
-    .select(PRODUCT_SELECT)
+    .select(select)
     .eq("product_type", "preorder")
     .eq("status", "active")
     .in("series_id", seriesIds)
     .order("sort_order", { referencedTable: "product_variants" })
     .order("id", { referencedTable: "product_variants" });
-  const ordered = await query().order("preorder_sort_order", { ascending: true, nullsFirst: false })
-    .order("created_at", { ascending: false }).order("id");
-  if (!ordered.error) return (ordered.data || []) as PreorderProductRow[];
-  const { data } = await query().order("created_at", { ascending: false }).order("id");
-  return (data || []) as PreorderProductRow[];
+
+  for (const select of [PRODUCT_SELECT_WITH_VARIANT_VISIBLE, PRODUCT_SELECT] as const) {
+    const ordered = await query(select).order("preorder_sort_order", { ascending: true, nullsFirst: false })
+      .order("created_at", { ascending: false }).order("id");
+    if (!ordered.error) return (ordered.data || []) as PreorderProductRow[];
+    const { data, error } = await query(select).order("created_at", { ascending: false }).order("id");
+    if (!error) return (data || []) as PreorderProductRow[];
+  }
+  return [];
 }
 
 // 每個系列的「有效截止時間」：系列自己的 deadline 優先，沒有才用底下
@@ -207,7 +216,9 @@ export function mapProductForCustomer(
   seriesEffectiveDeadline: string | null,
   registeredQty: number,
 ): PublicPreorderProductItem {
-  const variants = (product.product_variants || []).filter((v) => v.status === "active");
+  // Part F2：規格顯示開關關掉的規格，LINE 預購視窗一律當作不存在——不能
+  // 選、也不能下單，跟商店前台（storefront-preorder.ts）同一套規則。
+  const variants = (product.product_variants || []).filter((v) => v.status === "active" && v.is_visible !== false);
   const hasVariants = variants.length > 0;
   const unavailableVariants = !hasVariants && (product.product_variants || []).some((variant) =>
     variant.status !== "draft" && (variant.stock_quantity === null || (variant.spec && variant.spec !== "預設款")),
