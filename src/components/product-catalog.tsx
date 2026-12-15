@@ -766,7 +766,8 @@ function QuickViewModal({
   const displayVariant = hasMultipleVariants ? pickDisplayVariant(product.variants) : product.variants?.[0] || null;
   const displayPrice = displayVariant?.price ?? product.price;
   const displayOriginalPrice = displayVariant ? displayVariant.originalPrice : product.original_price;
-  const hasSalePrice = typeof displayOriginalPrice === "number" && displayOriginalPrice > displayPrice;
+  // 預購商品一律不顯示劃線原價（Part E3），只有現貨商品會顯示。
+  const hasSalePrice = !isPreorder && typeof displayOriginalPrice === "number" && displayOriginalPrice > displayPrice;
   const cartLabel = hasMultipleVariants ? "選擇規格" : isPreorder ? "加入預購清單" : "加入購物車";
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>

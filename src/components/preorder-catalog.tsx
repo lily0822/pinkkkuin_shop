@@ -65,7 +65,9 @@ function CountdownBadge({ deadline }: { deadline: string | null }) {
 // 比照現貨商品卡（product-card.tsx）的 priceLabel 邏輯：單一代表價格 +
 // 「起」字（多規格時），有特價才顯示劃線原價——不是 min~max 範圍格式。
 function PriceLabel({ product }: { product: PreorderProduct }) {
-  const hasSalePrice = typeof product.displayOriginalPrice === "number" && product.displayOriginalPrice > product.displayPrice;
+  // Part E3：預購商品一律不顯示劃線原價，這個元件只給預購目錄用，
+  // 不用再看 displayOriginalPrice 有沒有值。
+  const hasSalePrice = false;
   const suffix = product.hasMultipleVariants ? " 起" : "";
   if (hasSalePrice) {
     return (

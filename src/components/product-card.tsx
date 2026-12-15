@@ -36,7 +36,8 @@ export function ProductCard({ product }: ProductCardProps) {
   const displayVariant = hasMultipleVariants ? pickDisplayVariant(product.variants) : singleVariant;
   const displayPrice = displayVariant?.price ?? product.price;
   const displayOriginalPrice = displayVariant ? displayVariant.originalPrice : product.original_price;
-  const hasSalePrice = typeof displayOriginalPrice === "number" && displayOriginalPrice > displayPrice;
+  // 預購商品一律不顯示劃線原價（Part E3），只有現貨商品會顯示。
+  const hasSalePrice = !isPreorder && typeof displayOriginalPrice === "number" && displayOriginalPrice > displayPrice;
 
   async function handleCartClick() {
     if (!canOrder || submitting) return;

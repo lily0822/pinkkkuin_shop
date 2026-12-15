@@ -57,7 +57,9 @@ export function AddToCartButton({ product, onVariantChange }: AddToCartButtonPro
   // 特價現在看的是「使用者目前選中的規格」有沒有填原價，不是商品層級
   // 的 product.original_price——同一個商品不同規格的特價可能不一樣。
   const displayOriginalPrice = selectedVariant ? selectedVariant.originalPrice : product.original_price;
-  const hasSalePrice = typeof displayOriginalPrice === "number" && displayOriginalPrice > price;
+  // 預購商品一律不顯示劃線原價（Part E3）：就算舊資料還留著
+  // original_price，也不當作特價呈現，只有現貨商品會顯示。
+  const hasSalePrice = !isPreorder && typeof displayOriginalPrice === "number" && displayOriginalPrice > price;
   // 還沒選規格、且各規格價格不一樣時顯示「NT$最低 ~ 最高」；剛好同價
   // 就不顯示範圍（退回上面單一價格的顯示），劃線原價在顯示範圍時刻意
   // 不顯示——不同規格的原價/特價可能不一樣，選定規格後才正常顯示。
