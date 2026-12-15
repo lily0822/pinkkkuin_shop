@@ -93,9 +93,9 @@ export async function fetchActivePreorderProductsBySeriesIds(
 
   for (const select of [PRODUCT_SELECT_WITH_VARIANT_VISIBLE, PRODUCT_SELECT] as const) {
     const ordered = await query(select).order("preorder_sort_order", { ascending: true, nullsFirst: false })
-      .order("created_at", { ascending: false }).order("id");
+      .order("created_at", { ascending: true }).order("id");
     if (!ordered.error) return (ordered.data || []) as PreorderProductRow[];
-    const { data, error } = await query(select).order("created_at", { ascending: false }).order("id");
+    const { data, error } = await query(select).order("created_at", { ascending: true }).order("id");
     if (!error) return (data || []) as PreorderProductRow[];
   }
   return [];

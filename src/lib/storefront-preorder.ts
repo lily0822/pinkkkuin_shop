@@ -275,13 +275,13 @@ function mapProductRow(row: SupabaseProductRow): PreorderProduct {
 async function fetchPreorderProductRows(): Promise<SupabaseProductRow[]> {
   for (const select of [PRODUCT_SELECT_WITH_VARIANT_VISIBLE, PRODUCT_SELECT_WITH_SERIES_AND_IMAGE_VARIANT]) {
     const ordered = await supabaseFetch<SupabaseProductRow[]>(
-      `products?select=${encodeURIComponent(select)}&product_type=eq.preorder&status=eq.active&order=preorder_sort_order.asc.nullslast,created_at.desc,id.asc`,
+      `products?select=${encodeURIComponent(select)}&product_type=eq.preorder&status=eq.active&order=preorder_sort_order.asc.nullslast,created_at.asc,id.asc`,
     );
     if (ordered) return ordered;
   }
   for (const select of [PRODUCT_SELECT_WITH_VARIANT_VISIBLE, PRODUCT_SELECT_WITH_SERIES_AND_IMAGE_VARIANT, PRODUCT_SELECT_WITH_SERIES, PRODUCT_SELECT_LEGACY]) {
     const rows = await supabaseFetch<SupabaseProductRow[]>(
-      `products?select=${encodeURIComponent(select)}&product_type=eq.preorder&status=eq.active&order=created_at.desc`,
+      `products?select=${encodeURIComponent(select)}&product_type=eq.preorder&status=eq.active&order=created_at.asc`,
     );
     if (rows) return rows;
   }

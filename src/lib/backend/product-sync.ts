@@ -355,6 +355,16 @@ export async function saveBackendProduct(
   productType: BackendProductType,
   product: BackendProductPayload,
   importDraft?: { existingId: string | null },
+  // 只有 saveBackendProductsBatch 的預購批次新增流程會帶這個值：同一批
+  // 商品如果共用同一個系列，直接平行 upsert 會讓每一筆各自讀到的
+  // 「目前最大值」互相競爭（見下面 BATCH_CONCURRENCY 旁的說明），所以
+  // 批次呼叫端會在送出平行請求之前，就先依照片／列的順序把每一筆的
+  // preorder_sort_order 算好、明確帶進來——這裡只要有收到明確值就直接
+  // 採用，不再讓 append_preorder_product_sort trigger 自己算 max+1
+  // （trigger 本來就只在 new.preorder_sort_order 是 null 時才會接手，
+  // 這裡沒有改 trigger 的行為）。單筆新增（沒有走批次）不會帶這個參數，
+  // 還是維持原本「交給 trigger 算 max+1」的行為。
+  explicitPreorderSortOrder?: number,
 ): Promise<BackendProductSaveResult> {
   if (!product || !product.name) throw new BackendProductSaveError("商品名稱不可為空。");
   // 系列是預購商品的必填欄位——資料庫層級故意沒有 not null constraint
@@ -414,6 +424,9 @@ export async function saveBackendProduct(
     exchange_rate_at_save:
       productType === "preorder" && product.exchangeRateAtSave ? Number(product.exchangeRateAtSave) : null,
     series_id: productType === "preorder" ? seriesId : null,
+    ...(productType === "preorder" && explicitPreorderSortOrder !== undefined ? {
+      preorder_sort_order: explicitPreorderSortOrder,
+    } : {}),
     estimated_arrival_date: productType === "preorder" && product.estimatedArrivalDate ? product.estimatedArrivalDate : null,
     // 不限名額的商品沒有「規格庫存」可以算（summary.totalQuantity 預設是
     // 0），不能直接拿 0 去判斷上下架，否則會被 supabaseStatus() 誤判成
@@ -532,10 +545,50 @@ export async function saveBackendProductsBatch(
   productType: BackendProductType,
   products: BackendProductPayload[],
 ): Promise<BackendProductBatchItemResult[]> {
+  // 預購批次新增的排序保證：下面 mapWithConcurrency 會讓同一批裡最多
+  // BATCH_CONCURRENCY 筆商品同時送出 upsert。如果同一批有好幾筆共用
+  // 同一個系列，光靠 append_preorder_product_sort trigger 自己讀
+  // 「目前最大值 +1」會競爭——好幾筆平行寫入時，可能同時讀到同一個
+  // 還沒更新的最大值，實際存進去的號碼就不保證對應畫面上的照片/列
+  // 順序。這裡在平行送出「之前」，依每個系列各自查一次目前最大值，
+  // 再照 products 陣列原本的順序（也就是使用者畫面上由上到下、由左
+  // 到右排列的照片順序）明確算好每一筆要用的 preorder_sort_order，
+  // 整批送出前就已經是固定、不重複的數字——之後不管哪一筆先真的寫進
+  // 資料庫，最終順序都已經在這裡決定好，不會被平行寫入的時間先後影響。
+  const explicitSortOrders = new Map<BackendProductPayload, number>();
+  if (productType === "preorder") {
+    const seriesGroups = new Map<string, BackendProductPayload[]>();
+    for (const product of products) {
+      const seriesId = String(product?.seriesId || "").trim();
+      if (!seriesId) continue;
+      const group = seriesGroups.get(seriesId);
+      if (group) group.push(product);
+      else seriesGroups.set(seriesId, [product]);
+    }
+    if (seriesGroups.size) {
+      const supabase = createSupabaseServiceClient();
+      for (const [seriesId, group] of seriesGroups) {
+        const { data } = await supabase
+          .from("products")
+          .select("preorder_sort_order")
+          .eq("series_id", seriesId)
+          .eq("product_type", "preorder")
+          .order("preorder_sort_order", { ascending: false, nullsFirst: false })
+          .limit(1)
+          .maybeSingle();
+        let next = Number(data?.preorder_sort_order || 0) + 1;
+        for (const product of group) {
+          explicitSortOrders.set(product, next);
+          next += 1;
+        }
+      }
+    }
+  }
+
   return mapWithConcurrency(products, BATCH_CONCURRENCY, async (product) => {
     const fallbackLegacyId = String(product?.id ?? "");
     try {
-      const saved = await saveBackendProduct(productType, product);
+      const saved = await saveBackendProduct(productType, product, undefined, explicitSortOrders.get(product));
       return { legacyId: saved.legacyId, ok: true };
     } catch (error) {
       return { legacyId: fallbackLegacyId, ok: false, error: error instanceof Error ? error.message : "商品儲存失敗。" };
