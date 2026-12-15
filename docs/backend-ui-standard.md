@@ -65,6 +65,32 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
   URI 背景圖），不用另外加圖示。
 - 寬度四檔（只能用這四個，不要自己寫 `width:`）：`.w-s`（90px）、
   `.w-m`（150px）、`.w-l`（220px）、`.w-grow`（`flex:1`）。
+- `.msel`：多選下拉（勾選式），視覺跟 `.ctl` 對齊（`34px` 高觸發鈕、
+  `10px` 圓角、focus/開啟時粉色光暈），用在「一次可選多個標籤/分類」
+  的篩選情境。結構：
+  ```html
+  <div class="msel w-m" id="...">
+      <button type="button" class="ctl msel-toggle" onclick="..." aria-haspopup="listbox" aria-expanded="false">
+          <span id="...">全部 IP／類別</span>
+          <svg class="isvg"><use href="#i-chev"></use></svg>
+      </button>
+      <div class="msel-panel" role="listbox" aria-label="...">
+          <!-- 由 JS 動態塞入 .msel-clear + .msel-group-title + .msel-option -->
+      </div>
+  </div>
+  ```
+  - 觸發鈕文字規則：未選任何項目顯示「全部 OOO」；剛好選一個顯示該項目
+    名稱；選多個顯示「已選 N 個」。
+  - 面板最上方固定放一顆 `.msel-clear`（清除按鈕），其下依群組
+    （`.msel-group-title`）列出 `.msel-option`（checkbox + label）。
+  - 點擊面板外部要自動收合：比照既有 `.menu2`（如 `closeStatusMenu2`/
+    `closeStatusMenu2Outside`）的作法，開啟時掛
+    `document.addEventListener('mousedown', closeXxxOutside, true)`，
+    用 `!root.contains(event.target)` 判斷點擊位置，收合時移除監聽。
+  - 跟現貨頁既有的 `.tag-select-menu`/`.tag-select-button`（40px 高、
+    `border-radius: 0.625rem`）是兩個獨立元件，不要混用或互相改寫：
+    `.tag-select-menu` 尺寸本來就跟 `.ctl` 不一致，是舊元件，保留給
+    還沒遷移的頁面（現貨頁）；新頁面需要多選下拉一律用 `.msel`。
 
 ### 按鈕
 
