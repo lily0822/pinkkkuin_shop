@@ -846,3 +846,6 @@
   .office-vcell--img button { width: 52px; height: 52px; }
   .office-vtable-foot .office-text-button { min-height: 44px; }
 }
+
+/* 連 Staging 時的環境標示（比照主站 STAGING 徽章；正式站不顯示） */
+.office-staging-badge { position: fixed; left: 12px; top: 12px; z-index: 90; padding: 4px 12px; border: 1px solid #fcd34d; border-radius: 999px; background: rgb(254 243 199 / 95%); color: #92400e; font-size: 12px; font-weight: 900; letter-spacing: .08em; box-shadow: 0 1px 3px rgb(0 0 0 / 12%); pointer-events: none; }

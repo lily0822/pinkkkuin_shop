@@ -599,6 +599,8 @@ async function publishItem(batch: OfficeBatch, productId: string) {
       // 預購規格不限名額＝null（unlimitedQuota），跟後台「不限名額」一樣
       quantity: publish.productType === "preorder" ? null : variant.quantity ?? 0,
       link: variant.link, visible: true,
+      // 每個規格自己的日圓（202612170005；資料庫還沒有這個欄位時 product-sync 會自動略過）
+      originalPriceJpy: variant.jpy,
     }));
     const payload: BackendProductPayload = publish.productType === "preorder" ? {
       // 照後台「批量新增預購商品」(savePreorderBatchRows) 的寫法
@@ -648,17 +650,17 @@ async function finishPublish(batch: OfficeBatch) {
 // ---------- 路由 ----------
 
 export async function GET(request: NextRequest) {
-  const blocked = await officeGuard(request, { mutation: false, stagingOnly: true });
+  const blocked = await officeGuard(request, { mutation: false });
   if (blocked) return blocked;
   try {
     return NextResponse.json({ ok: true, batches: await listBatches() });
   } catch {
-    return fail("批次單暫時讀不到。請確認 Staging 已套用 office_import_batches migration。", 502);
+    return fail("批次單暫時讀不到。請確認這個環境的資料庫已套用 office_import_batches migration。", 502);
   }
 }
 
 export async function POST(request: NextRequest) {
-  const blocked = await officeGuard(request, { stagingOnly: true });
+  const blocked = await officeGuard(request);
   if (blocked) return blocked;
   if (Number(request.headers.get("content-length") || 0) > 4_000_000) return fail("上傳的網頁檔太大（上限 3 MB）。", 413);
   const body = await request.json().catch(() => null) as Record<string, unknown> | null;

@@ -58,6 +58,9 @@ type BackendVariantInput = {
   // true），只有明確送 false 才關閉。
   visible?: boolean;
   is_visible?: boolean;
+  // 規格自己的初始價格（日圓，202612170005）。可留空。
+  originalPriceJpy?: number | null;
+  original_price_jpy?: number | null;
 };
 
 // 商品編輯表單重排版後，成本價/定價/原價/庫存都改成規格層級輸入——
@@ -152,7 +155,13 @@ type VariantRowForSupabase = {
   status: "active" | "sold_out" | "draft";
   sort_order: number;
   is_visible: boolean;
+  original_price_jpy: number | null;
 };
+
+function positiveOrNull(value: unknown): number | null {
+  const amount = Number(value);
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(amount) && amount > 0 ? amount : null;
+}
 
 function getVariantsForSupabase(product: BackendProductPayload, productType: BackendProductType, legacyId: string): VariantRowForSupabase[] {
   const qty = getQuantity(product, productType);
@@ -189,6 +198,7 @@ function getVariantsForSupabase(product: BackendProductPayload, productType: Bac
       // Part F：沒送這個欄位的既有呼叫端（例如批量新增商品）一律當
       // 顯示中，不會因為補這欄位就把舊規格全部變不顯示。
       is_visible: variant.visible ?? variant.is_visible ?? true,
+      original_price_jpy: positiveOrNull(variant.originalPriceJpy ?? variant.original_price_jpy),
     };
   });
 }
@@ -281,6 +291,18 @@ async function upsertProductVariants(
   if (!variants.length) return new Map();
   let { data: inserted, error } = await supabase.from("product_variants").upsert(variants).select("id,legacy_id");
   if (error && isMissingColumnError(error)) {
+    // 規格日圓 original_price_jpy（202612170005）是最新加的欄位：這個環境
+    // 還沒套用就先只拿掉這一欄重試，其他照常存（日圓暫時存不進去）。
+    const withoutJpy = variants.map((variant) => {
+      const fallback: Partial<(typeof variants)[number]> = { ...variant };
+      delete fallback.original_price_jpy;
+      return fallback;
+    });
+    const jpyRetry = await supabase.from("product_variants").upsert(withoutJpy).select("id,legacy_id");
+    inserted = jpyRetry.data;
+    error = jpyRetry.error;
+  }
+  if (error && isMissingColumnError(error)) {
     // Part F 的 is_visible 這個欄位還沒套用到這個環境——先只去掉這一欄
     // 重試，cost_price/original_price 照常送，盡量不要連帶把那兩欄也
     // 丟掉（這個環境可能只是晚套用 is_visible 這份 migration，不代表
@@ -288,6 +310,7 @@ async function upsertProductVariants(
     const retryWithoutVisible = variants.map((variant) => {
       const fallback: Partial<(typeof variants)[number]> = { ...variant };
       delete fallback.is_visible;
+      delete fallback.original_price_jpy;
       return fallback;
     });
     const firstRetry = await supabase.from("product_variants").upsert(retryWithoutVisible).select("id,legacy_id");
@@ -305,6 +328,7 @@ async function upsertProductVariants(
       delete fallback.cost_price;
       delete fallback.original_price;
       delete fallback.is_visible;
+      delete fallback.original_price_jpy;
       return fallback;
     });
     const retry = await supabase.from("product_variants").upsert(fallbackVariants).select("id,legacy_id");
@@ -694,7 +718,7 @@ export type BackendProductListItem = {
   // Part F：規格顯示開關（is_visible）。欄位還沒套用 migration 的環境
   // 讀不到這個欄位，一律當作顯示中（見下面 PRODUCT_LIST_SELECT_WITH_
   // VARIANT_VISIBLE 這層退回邏輯），不影響既有既有商品/規格的顯示。
-  variants: { id: string; spec: string; price: number; costPrice: number; originalPrice?: number; quantity: number | null; link: string; visible: boolean }[];
+  variants: { id: string; spec: string; price: number; costPrice: number; originalPrice?: number; quantity: number | null; link: string; visible: boolean; originalPriceJpy?: number }[];
   createdAt: string;
   updatedAt: string;
 };
@@ -720,7 +744,7 @@ type RawProductRow = {
   status: string | null;
   created_at: string | null;
   updated_at: string | null;
-  product_variants: { id: string; legacy_id: string | null; spec: string | null; price: number | null; cost_price?: number | null; original_price?: number | null; stock_quantity: number | null; product_url: string | null; is_visible?: boolean | null }[] | null;
+  product_variants: { id: string; legacy_id: string | null; spec: string | null; price: number | null; cost_price?: number | null; original_price?: number | null; stock_quantity: number | null; product_url: string | null; is_visible?: boolean | null; original_price_jpy?: number | null }[] | null;
   product_images: { id: string; public_id: string | null; secure_url: string | null; sort_order: number | null; is_primary: boolean | null; variant_id: string | null }[] | null;
   product_categories: { categories: { id: string; legacy_id: string | null } | null }[] | null;
 };
@@ -735,6 +759,7 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
     quantity: productType === "preorder" && variant.stock_quantity === null ? null : Number(variant.stock_quantity || 0),
     link: variant.product_url || "",
     visible: variant.is_visible !== false,
+    originalPriceJpy: variant.original_price_jpy != null ? Number(variant.original_price_jpy) : undefined,
   }));
   const tagIds = (row.product_categories || [])
     .map((link) => link.categories)
@@ -971,11 +996,17 @@ const PRODUCT_LIST_SELECT_LEGACY = [
   "product_categories(categories(id,legacy_id))",
 ].join(",");
 
+// 規格日圓 original_price_jpy（202612170005）是最新加的欄位，排最外層：
+// 拿不到（還沒套 migration）就退回下面原本的各層，其他照常讀。
+const withVariantJpy = (select: string) => select.replace("stock_quantity,product_url", "stock_quantity,product_url,original_price_jpy");
+
 export async function listBackendProducts(productType: BackendProductType, legacyIds?: string[]): Promise<BackendProductListItem[]> {
   if (legacyIds && !legacyIds.length) return [];
   const supabase = createSupabaseServiceClient();
 
   for (const select of [
+    ...(productType === "preorder" ? [withVariantJpy(PRODUCT_LIST_SELECT_WITH_VARIANT_VISIBLE) + ",preorder_sort_order"] : []),
+    ...(productType === "stock" ? [withVariantJpy(PRODUCT_LIST_SELECT_WITH_JPY_PRICE)] : []),
     ...(productType === "preorder" ? [PRODUCT_LIST_SELECT_WITH_VARIANT_VISIBLE + ",preorder_sort_order"] : []),
     ...(productType === "preorder" ? [PRODUCT_LIST_SELECT_WITH_JPY_PRICE + ",preorder_sort_order"] : []),
     PRODUCT_LIST_SELECT_WITH_JPY_PRICE,

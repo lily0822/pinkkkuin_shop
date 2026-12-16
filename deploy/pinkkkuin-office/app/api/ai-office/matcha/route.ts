@@ -66,18 +66,18 @@ function timingsOf(timings: Timings) {
 }
 
 export async function GET(request: NextRequest) {
-  const blocked = await officeGuard(request, { mutation: false, stagingOnly: true });
+  const blocked = await officeGuard(request, { mutation: false });
   if (blocked) return blocked;
   try {
     return NextResponse.json({ ok: true, ...view(await refreshStatus(await readSession())) });
   } catch (error) {
     console.error("matcha status failed", error instanceof Error ? error.message : "unknown");
-    return fail("箱箱的登入紀錄暫時讀不到。請確認 Staging 已套用 office_warehouse_sessions migration。", 500);
+    return fail("箱箱的登入紀錄暫時讀不到。請確認這個環境的資料庫已套用 office_warehouse_sessions migration。", 500);
   }
 }
 
 export async function POST(request: NextRequest) {
-  const blocked = await officeGuard(request, { stagingOnly: true });
+  const blocked = await officeGuard(request);
   if (blocked) return blocked;
   const body = await request.json().catch(() => null) as { action?: unknown; code?: unknown } | null;
   const action = typeof body?.action === "string" ? body.action : "";

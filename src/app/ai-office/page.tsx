@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { BACKEND_SESSION_COOKIE, verifyBackendSessionToken } from "@/lib/backend-auth";
+import { officeEnvironment } from "@/lib/office/environment";
 import Office from "./office";
 import "./office.css";
 
@@ -10,7 +11,19 @@ export const metadata: Metadata = {
 };
 
 export default async function AiOfficePage() {
-  if (process.env.NODE_ENV !== "development") {
+  const environment = officeEnvironment();
+  if (!environment.ok) {
+    return (
+      <main className="ai-office-page">
+        <section className="office-access">
+          <h1>Pinkkkuin AI 辦公室</h1>
+          <p role="alert">{environment.error}</p>
+        </section>
+      </main>
+    );
+  }
+  // 本機開發連 Staging 可以不登入；正式站一定要登入
+  if (process.env.NODE_ENV !== "development" || environment.environment !== "staging") {
     const token = (await cookies()).get(BACKEND_SESSION_COOKIE)?.value;
     if (!(await verifyBackendSessionToken(token))) {
       return (
@@ -25,5 +38,5 @@ export default async function AiOfficePage() {
     }
   }
 
-  return <Office />;
+  return <Office environment={environment.environment} />;
 }

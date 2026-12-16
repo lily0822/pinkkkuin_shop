@@ -8,6 +8,7 @@ import {
   type OfficeBatch, type OfficeProduct, type OfficeProductType, type OfficeSeriesCover, type OfficeSeriesPlan,
 } from "./office-batch-types";
 import { postToChat } from "./office-chat-bus";
+import { OFFICE_BACKEND_URL, officeBackendName, useOfficeEnvironment } from "./office-environment";
 import OfficeBatchList, { deleteOfficeBatch } from "./office-batch-list";
 import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
 import { runPublish, usePublishRuns } from "./office-publish-runner";
@@ -17,7 +18,7 @@ import { runPublish, usePublishRuns } from "./office-publish-runner";
 // 2. 點開後，糯糯在聊天紀錄最下面放一張「上架設定卡」：類型、系列、新開系列的欄位
 //    一次填完（固定流程，不用 AI）。內容一改就存回批次單，重新整理或換電腦都能接著改。
 // 3. 設定好打開商品確認表（預購：一列一個商品的表格；現貨：維持卡片），
-//    按「確認上架」後才上傳圖片並寫入測試站後台。上架迴圈在
+//    按「確認上架」後才上傳圖片並寫入商品後台（連 Staging 或正式站看環境變數）。上架迴圈在
 //    office-publish-runner.ts，商品表縮小或關掉都會繼續跑。
 
 type Series = { id: string; name: string; sortOrder: number; deadline: string; discountRate: number | null; japanShipDisplay: string; preorderType: string; ipTagIds: string[] };
@@ -35,7 +36,6 @@ type ItemForm = {
 type VariantForm = { key: string; name: string; jpy: string; cost: string; costTouched: boolean; twd: string; quantity: string; image: string };
 type FormState = { rate: string; items: Record<string, ItemForm> };
 
-const STAGING_BACKEND = "https://pinkkkuin-staging.vercel.app/backend";
 const formKey = (id: string) => `pinkkkuin_office_publish_form_v2_${id}`;
 const ACK_KEY = "pinkkkuin_office_publish_seen_v1";
 const digits = (value: string) => value.replace(/[^\d]/g, "");
@@ -757,6 +757,7 @@ function priceRange(values: string[]) {
 }
 
 function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => void }) {
+  const environment = useOfficeEnvironment();
   const dialog = useRef<HTMLDialogElement>(null);
   const { meta, error: metaError } = useMeta(batch.id, batch.products.map((product) => product.id).join(","));
   const [draft, setDraft] = useState<FormState | null>(null);
@@ -1142,7 +1143,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
           {busy && <p role="status" className="office-publish-message">{busy}</p>}
           <div className="office-publish-actions">
             {batch.status !== "publishing" && batch.status !== "done" && <button type="button" className="office-text-button" disabled={Boolean(busy)} onClick={() => void discard()}>刪除批次單</button>}
-            <a className="office-text-button" href={STAGING_BACKEND} target="_blank" rel="noreferrer">到測試站後台確認</a>
+            <a className="office-text-button" href={OFFICE_BACKEND_URL[environment]} target="_blank" rel="noreferrer">到{officeBackendName(environment)}確認</a>
             {batch.status === "publishing" && !busy
               ? <button type="button" className="office-primary" onClick={() => void runPublish(batch)}>繼續上架</button>
               : batch.status !== "done" && <button type="button" className="office-primary" disabled={!ready} onClick={() => void confirm()}>
@@ -1286,6 +1287,7 @@ function ApplyTags({ label, tags, onApply }: { label: string; tags: Tag[]; onApp
 const resultKey = (batch: OfficeBatch) => `${batch.id}@${batch.completedAt}`;
 
 export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?: OfficeTask) => void; taskRequest?: OfficeTaskRequest }) {
+  const environment = useOfficeEnvironment();
   const { batches, loaded, error } = useOfficeBatches();
   const { tableId, seen } = useUi();
   const runs = usePublishRuns();
@@ -1323,7 +1325,7 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
     : waiting.length ? `r:${waiting.map((batch) => batch.id).join(",")}` : "";
   useEffect(() => {
     if (publishing && progress) {
-      onTask({ id: publishing.id, state: "working", kind: "import", title: `${batchLabel(publishing)} 上架中`, detail: "正在寫入測試站後台",
+      onTask({ id: publishing.id, state: "working", kind: "import", title: `${batchLabel(publishing)} 上架中`, detail: `正在寫入${officeBackendName(environment)}`,
         sources: publishing.sourceUrls, done: progress.done, total: progress.total });
     } else if (stopped) {
       const { done, total } = progressOf(stopped);

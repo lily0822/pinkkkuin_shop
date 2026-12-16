@@ -213,7 +213,10 @@ export function validateBackendPasswordPolicy(password: string): PasswordPolicyR
   return { ok: true };
 }
 
-export async function verifyBackendPassword(password: string) {
+// options.allowEnvBootstrap=false：資料庫還沒有後台密碼時，不用環境變數
+// BACKEND_ADMIN_PASSWORD 建立一組新的（AI 辦公室連正式站時用，確保只認
+// 後台 backend_admin_credentials 那一組密碼）。主站後台登入維持原本的行為。
+export async function verifyBackendPassword(password: string, options: { allowEnvBootstrap?: boolean } = {}) {
   if (!password) return null;
 
   const credential = await fetchBackendCredential();
@@ -222,6 +225,7 @@ export async function verifyBackendPassword(password: string) {
     return ok ? credential : null;
   }
 
+  if (options.allowEnvBootstrap === false) return null;
   if (!verifyEnvPassword(password)) return null;
   return createBackendCredential(password);
 }

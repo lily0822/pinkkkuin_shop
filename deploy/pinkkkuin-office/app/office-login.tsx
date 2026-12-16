@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { officeBackendName, type OfficeEnvironment } from "./office-environment";
 
-export default function OfficeLogin() {
+export default function OfficeLogin({ environment }: { environment: OfficeEnvironment }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -29,9 +30,10 @@ export default function OfficeLogin() {
 
   return (
     <main className="ai-office-page">
+      {environment === "staging" && <div className="office-staging-badge" role="note" aria-label="目前連線測試站（Staging）">STAGING</div>}
       <section className="office-access">
         <h1>Pinkkkuin AI 辦公室</h1>
-        <p>請先登入測試站後台帳號。</p>
+        <p>請先登入{officeBackendName(environment)}帳號（跟後台同一組密碼）。</p>
         <form className="office-login" onSubmit={submit}>
           <label>後台密碼
             <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />

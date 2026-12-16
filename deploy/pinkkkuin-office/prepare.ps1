@@ -9,7 +9,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'next.config.ts') -Destination $
 # Office region: Tokyo (hnd1). Office bundle only; the main site keeps its own settings.
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vercel.json') -Destination $bundle
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app') -Destination $bundle -Recurse
-foreach ($file in 'office.tsx', 'office.css', 'office-tasks.ts', 'todo-board.tsx', 'work-profile.ts', 'work-tools.tsx', 'skill-chat.tsx', 'chat-input.ts', 'skill-learning.ts', 'office-batch-types.ts', 'office-batches-client.ts', 'strawberry-collect.tsx', 'glasses-publish.tsx', 'office-publish-runner.ts', 'office-chat-bus.ts', 'office-batch-list.tsx', 'matcha-login.tsx') {
+foreach ($file in 'office.tsx', 'office.css', 'office-tasks.ts', 'todo-board.tsx', 'work-profile.ts', 'work-tools.tsx', 'skill-chat.tsx', 'chat-input.ts', 'skill-learning.ts', 'office-batch-types.ts', 'office-batches-client.ts', 'strawberry-collect.tsx', 'glasses-publish.tsx', 'office-publish-runner.ts', 'office-chat-bus.ts', 'office-batch-list.tsx', 'matcha-login.tsx', 'office-environment.ts') {
     Copy-Item -LiteralPath (Join-Path $repo "src/app/ai-office/$file") -Destination (Join-Path $bundle 'app')
 }
 foreach ($file in @(
@@ -17,6 +17,7 @@ foreach ($file in @(
     'app/ai-office/chat-input.ts',
     'app/ai-office/chiikawa-preorder.ts',
     'app/ai-office/office-batch-types.ts',
+    'app/ai-office/office-environment.ts',
     'app/api/ai-office/chat/route.ts',
     'app/api/ai-office/batches/route.ts',
     'app/api/backend/products/url-import/route.ts',
@@ -24,7 +25,7 @@ foreach ($file in @(
     'lib/backend/cloudinary-upload.ts', 'lib/backend/import-public-file.ts', 'lib/backend/product-series-sync.ts',
     'lib/backend/product-sync.ts', 'lib/backend/product-url-extract.ts', 'lib/backend/office-source-extract.ts',
     'lib/backend/category-sync.ts',
-    'lib/office/guard.ts', 'lib/office/ai.ts', 'lib/office/to-traditional.ts', 'lib/office/batches.ts', 'lib/office/notify.ts',
+    'lib/office/guard.ts', 'lib/office/environment.ts', 'lib/office/ai.ts', 'lib/office/to-traditional.ts', 'lib/office/batches.ts', 'lib/office/notify.ts',
     'lib/push/config.ts', 'lib/push/send.ts', 'lib/push/subscriptions.ts'
 )) {
     $destination = Join-Path $bundle $file

@@ -7,6 +7,7 @@ import SkillChat from "./skill-chat";
 import { isOfficeSkill } from "./skill-learning";
 import { emptyProfile, type WorkProfile } from "./work-profile";
 import { taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-tasks";
+import { OfficeEnvironmentContext, type OfficeEnvironment } from "./office-environment";
 
 const profileKey = "pinkkkuin_ai_office_work_profiles_v1";
 
@@ -154,7 +155,7 @@ function ConversationPanel({
   );
 }
 
-export default function Office() {
+export default function Office({ environment }: { environment: OfficeEnvironment }) {
   const [selectedId, setSelectedId] = useState<string>();
   const [chatOpen, setChatOpen] = useState(false);
   const [profiles, setProfiles] = useState<Record<string, WorkProfile>>({});
@@ -246,7 +247,10 @@ export default function Office() {
   }
 
   return (
+    <OfficeEnvironmentContext.Provider value={environment}>
     <main className="ai-office-page">
+      {/* 連 Staging 一定要看得到 STAGING（比照主站）；連正式站不顯示 */}
+      {environment === "staging" && <div className="office-staging-badge" role="note" aria-label="目前連線測試站（Staging）">STAGING</div>}
       <header><h1>Pinkkkuin AI 辦公室</h1></header>
       <div className={`ai-office-shell${chatOpen ? " mobile-chat-open" : ""}`}>
         <div className="ai-office-scene" ref={sceneRef}>
@@ -279,5 +283,6 @@ export default function Office() {
           onSaveProfile={saveProfile} onClose={closeChat} onTaskChange={updateIndicator} taskRequest={taskRequest} />
       </div>
     </main>
+    </OfficeEnvironmentContext.Provider>
   );
 }
