@@ -624,7 +624,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                           >
                             <div
                               className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-penguin-pink-light"
-                              style={{ boxShadow: borderShadow }}
                             >
                               {item.coverImageUrl ? (
                                 // eslint-disable-next-line @next/next/no-img-element
@@ -645,8 +644,11 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                   />
                                 </svg>
                               )}
+                              {/* inset box-shadow 畫在獨立的蓋頂層：直接畫在容器 div 上
+                                  會被 <img> 蓋住看不見，見這次的手機版修正。 */}
+                              <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-xl" style={{ boxShadow: borderShadow }} />
                               {item.closed ? (
-                                <span className="absolute left-1 top-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
+                                <span className="absolute left-1 top-1 z-10 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
                               ) : null}
                             </div>
                             <p className="mt-1 line-clamp-2 text-xs font-bold text-penguin-gray">{item.name}</p>
@@ -743,7 +745,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                   >
                                     <div
                                       className="preorder-closed-dim relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-penguin-pink-light"
-                                      style={{ boxShadow: selected ? "inset 0 0 0 3px var(--pink-dark)" : "inset 0 0 0 1.5px #9ca3af" }}
                                     >
                                       {item.coverImageUrl ? (
                                         // eslint-disable-next-line @next/next/no-img-element
@@ -757,7 +758,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                           className="h-full w-full object-cover"
                                         />
                                       ) : null}
-                                      <span className="absolute left-1 top-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
+                                      {/* inset box-shadow 畫在獨立的蓋頂層：直接畫在容器 div 上
+                                          會被 <img> 蓋住看不見，見這次的手機版修正。 */}
+                                      <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-xl" style={{ boxShadow: selected ? "inset 0 0 0 3px var(--pink-dark)" : "inset 0 0 0 1.5px #9ca3af" }} />
+                                      <span className="absolute left-1 top-1 z-10 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">已截止</span>
                                     </div>
                                     <p className="mt-1 line-clamp-2 text-xs font-bold text-penguin-gray">{item.name}</p>
                                     <p className="text-[10px] font-bold text-gray-400">結單時間：{item.deadlineDisplay || "未定"}</p>
@@ -929,44 +933,46 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                       <p className="text-lg font-black text-penguin-pink-dark">{money(checkedTotal)}</p>
                     </div>
 
-                    <div>
-                      <p className="mb-1.5 text-xs font-bold text-penguin-gray">匯到哪一家銀行？</p>
-                      <div className="grid grid-cols-3 gap-2">
-                        {banks.map((bank) => (
-                          <button
-                            key={bank.key}
-                            type="button"
-                            onClick={() => setSelectedBankKey(bank.key)}
-                            className={`min-w-0 truncate rounded-xl border-2 py-2 text-sm font-bold ${selectedBankKey === bank.key ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark" : "border-penguin-peach text-penguin-gray"}`}
-                          >
-                            {bank.label}
-                          </button>
-                        ))}
-                      </div>
-                      {selectedBankKey ? (
-                        <div className="mt-2 flex items-center gap-2 rounded-xl border border-dashed border-penguin-peach px-3 py-2 text-sm font-bold text-penguin-gray">
-                          <span className="min-w-0 flex-1 break-all">
-                            ({banks.find((b) => b.key === selectedBankKey)?.code})　{banks.find((b) => b.key === selectedBankKey)?.account}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const bank = banks.find((b) => b.key === selectedBankKey);
-                              if (!bank) return;
-                              try {
-                                await navigator.clipboard.writeText(bank.account);
-                                showToast("已複製帳號");
-                              } catch {
-                                showToast("複製失敗，請手動選取帳號文字");
-                              }
-                            }}
-                            className="ml-auto shrink-0 rounded-lg border border-penguin-peach px-2 py-1 text-xs font-bold text-penguin-pink-dark"
-                          >
-                            複製
-                          </button>
+                    {banks.length ? (
+                      <div>
+                        <p className="mb-1.5 text-xs font-bold text-penguin-gray">匯到哪一家銀行？</p>
+                        <div className="grid grid-cols-3 gap-2">
+                          {banks.map((bank) => (
+                            <button
+                              key={bank.key}
+                              type="button"
+                              onClick={() => setSelectedBankKey(bank.key)}
+                              className={`min-w-0 truncate rounded-xl border-2 py-2 text-sm font-bold ${selectedBankKey === bank.key ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark" : "border-penguin-peach text-penguin-gray"}`}
+                            >
+                              {bank.label}
+                            </button>
+                          ))}
                         </div>
-                      ) : null}
-                    </div>
+                        {selectedBankKey ? (
+                          <div className="mt-2 flex items-center gap-2 rounded-xl border border-dashed border-penguin-peach px-3 py-2 text-sm font-bold text-penguin-gray">
+                            <span className="min-w-0 flex-1 break-all">
+                              ({banks.find((b) => b.key === selectedBankKey)?.code})　{banks.find((b) => b.key === selectedBankKey)?.account}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const bank = banks.find((b) => b.key === selectedBankKey);
+                                if (!bank) return;
+                                try {
+                                  await navigator.clipboard.writeText(bank.account);
+                                  showToast("已複製帳號");
+                                } catch {
+                                  showToast("複製失敗，請手動選取帳號文字");
+                                }
+                              }}
+                              className="ml-auto shrink-0 rounded-lg border border-penguin-peach px-2 py-1 text-xs font-bold text-penguin-pink-dark"
+                            >
+                              複製
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     <div className="min-w-0">
                       <label className="mb-1 block text-xs font-bold text-penguin-gray">你匯的金額</label>
