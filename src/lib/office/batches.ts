@@ -68,6 +68,21 @@ export async function createBatch(urls: string[]) {
   return mapRow(data);
 }
 
+// 上一批預購上架用的匯率（有成功上架至少一筆的才算），讓下一批預設帶這個值。
+export async function lastPreorderRate() {
+  const { data, error } = await createSupabaseServiceClient().from("office_import_batches")
+    .select("publish").eq("product_type", "preorder").in("status", ["done", "failed"])
+    .not("completed_at", "is", null).order("completed_at", { ascending: false }).limit(10)
+    .returns<Array<{ publish: unknown }>>();
+  if (error) throw error;
+  for (const row of data ?? []) {
+    const publish = row.publish && typeof row.publish === "object" ? row.publish as OfficePublishState : null;
+    const rate = Number(publish?.exchangeRate);
+    if (publish && rate > 0 && rate <= 10 && Object.values(publish.results ?? {}).some((result) => result.ok)) return rate;
+  }
+  return null;
+}
+
 type BatchPatch = Partial<{
   status: OfficeBatchStatus;
   productType: OfficeProductType | null;

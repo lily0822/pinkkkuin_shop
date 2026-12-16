@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { backendRateLimit } from "@/lib/backend-security";
 import { officeGuard } from "@/lib/office/guard";
 import { gatewayToken, translateProductNames } from "@/lib/office/ai";
-import { BatchStateError, createBatch, deleteBatch, getBatch, listBatches, updateBatch } from "@/lib/office/batches";
+import { BatchStateError, createBatch, deleteBatch, getBatch, lastPreorderRate, listBatches, updateBatch } from "@/lib/office/batches";
 import { notifyOffice } from "@/lib/office/notify";
 import { extractOfficeSource, isSupportedOfficeHost, SourceBlockedError } from "@/lib/backend/office-source-extract";
 import { publicImportUrl, readPublicImportFile } from "@/lib/backend/import-public-file";
@@ -221,6 +221,7 @@ function parseSeries(value: unknown, existingIds: Set<string>): OfficeSeriesDraf
   return {
     mode: "new", name, deadline, preorderType: input.preorderType, ipTagIds: tagIds(input.ipTagIds),
     japanShipYear: year, japanShipMonth: month, discountRate: discount, sortOrder,
+    isActive: input.isActive === true,
   };
 }
 
@@ -280,7 +281,7 @@ async function startPublish(batch: OfficeBatch, body: Record<string, unknown>) {
   let exchangeRate: number | null = null;
   if (productType === "preorder") {
     const rate = Number(body.exchangeRate);
-    if (!Number.isFinite(rate) || rate <= 0 || rate > 10) throw new BatchStateError("請填正確的匯率（例如 0.3）。");
+    if (!Number.isFinite(rate) || rate <= 0 || rate > 10) throw new BatchStateError("請填正確的匯率（例如 0.215）。");
     exchangeRate = rate;
     const list = await listBackendSeries();
     const parsed = parseSeries(body.series, new Set(list.map((item) => item.id)));
@@ -295,6 +296,8 @@ async function startPublish(batch: OfficeBatch, body: Record<string, unknown>) {
         name: newSeries.name, ipTagIds: newSeries.ipTagIds, deadline: newSeries.deadline,
         japanShipYear: newSeries.japanShipYear, japanShipMonth: newSeries.japanShipMonth,
         preorderType: newSeries.preorderType, discountRate: newSeries.discountRate,
+        // 沒打開「啟用」就不送，讓資料庫預設的不啟用生效
+        ...(newSeries.isActive ? { isActive: true } : {}),
         ...(newSeries.sortOrder !== null ? { sortOrder: newSeries.sortOrder } : {}),
       });
       seriesId = saved.id;
@@ -440,13 +443,14 @@ export async function POST(request: NextRequest) {
       }
       case "meta": {
         const batch = id ? await getBatch(id) : null;
-        const [series, categories, duplicates] = await Promise.all([
+        const [series, categories, duplicates, lastRate] = await Promise.all([
           listBackendSeries(),
           listBackendCategories(),
           batch ? findDuplicates(batch.products) : Promise.resolve([] as string[]),
+          lastPreorderRate().catch(() => null),
         ]);
         return NextResponse.json({
-          ok: true, duplicates,
+          ok: true, duplicates, lastRate,
           series: series.map(({ id: seriesId, name, sortOrder, deadline, discountRate, japanShipDisplay, preorderType, ipTagIds }) =>
             ({ id: seriesId, name, sortOrder, deadline, discountRate, japanShipDisplay, preorderType, ipTagIds })),
           categories: categories.filter((tag) => tag.enabled).map(({ id: tagId, name, type }) => ({ id: tagId, name, type })),

@@ -59,6 +59,7 @@ export type OfficeSeriesDraft =
     japanShipMonth: number | null;
     preorderType: "short_term" | "long_term";
     discountRate: number | null;
+    isActive: boolean;
   };
 
 export type OfficePublishItem = {
@@ -106,7 +107,8 @@ export type OfficeBatch = {
 // 一批最多幾個網址（含清單頁展開出來的）、最多幾筆商品
 export const OFFICE_BATCH_URL_LIMIT = 24;
 export const OFFICE_BATCH_PRODUCT_LIMIT = 80;
-export const OFFICE_DEFAULT_RATE = 0.3;
+// 預購匯率（只用來算成本價：日幣 × 系列折數 × 匯率）。沒有上一批可沿用時的預設值。
+export const OFFICE_DEFAULT_RATE = 0.215;
 
 // 台幣定價：日幣 × 0.3，四捨五入到十位。用整數運算避免 1650 × 0.3 =
 // 494.99999… 這種浮點誤差（¥1,650 → 495 → 500）。

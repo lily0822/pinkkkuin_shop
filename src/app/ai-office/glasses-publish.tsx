@@ -13,7 +13,7 @@ import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
 
 type Series = { id: string; name: string; sortOrder: number; deadline: string; discountRate: number | null; japanShipDisplay: string; preorderType: string; ipTagIds: string[] };
 type Tag = { id: string; name: string; type: "ip" | "category" };
-type Meta = { series: Series[]; categories: Tag[]; duplicates: string[] };
+type Meta = { series: Series[]; categories: Tag[]; duplicates: string[]; lastRate: number | null };
 
 type ItemForm = {
   include: boolean; allowDuplicate: boolean; name: string; jpy: string; cost: string; costTouched: boolean;
@@ -21,12 +21,12 @@ type ItemForm = {
 };
 type SeriesForm = {
   mode: "" | "existing" | "new"; existingId: string; name: string; ipTagIds: string[]; sortOrder: string; deadline: string;
-  shipYear: string; shipMonth: string; preorderType: "" | "short_term" | "long_term"; discountRate: string;
+  shipYear: string; shipMonth: string; preorderType: "" | "short_term" | "long_term"; discountRate: string; isActive: boolean;
 };
 type FormState = { productType: "" | OfficeProductType; rate: string; series: SeriesForm; items: Record<string, ItemForm> };
 
 const STAGING_BACKEND = "https://pinkkkuin-staging.vercel.app/backend";
-const emptySeries: SeriesForm = { mode: "", existingId: "", name: "", ipTagIds: [], sortOrder: "", deadline: "", shipYear: "", shipMonth: "", preorderType: "", discountRate: "" };
+const emptySeries: SeriesForm = { mode: "", existingId: "", name: "", ipTagIds: [], sortOrder: "", deadline: "", shipYear: "", shipMonth: "", preorderType: "", discountRate: "", isActive: false };
 const formKey = (id: string) => `pinkkkuin_office_publish_form_v1_${id}`;
 const digits = (value: string) => value.replace(/[^\d]/g, "");
 const isInt = (value: string, min = 0) => /^\d+$/.test(value.trim()) && Number(value) >= min;
@@ -40,7 +40,7 @@ function defaultItem(product: OfficeProduct, duplicate: boolean): ItemForm {
   };
 }
 
-function initialForm(batch: OfficeBatch, duplicates: Set<string>): FormState {
+function initialForm(batch: OfficeBatch, duplicates: Set<string>, lastRate: number | null): FormState {
   const publish = batch.publish;
   const items: Record<string, ItemForm> = {};
   for (const product of batch.products) {
@@ -58,8 +58,9 @@ function initialForm(batch: OfficeBatch, duplicates: Set<string>): FormState {
       sortOrder: publish.series.sortOrder != null ? String(publish.series.sortOrder) : "", deadline: publish.series.deadline,
       shipYear: publish.series.japanShipYear ? String(publish.series.japanShipYear) : "", shipMonth: publish.series.japanShipMonth ? String(publish.series.japanShipMonth) : "",
       preorderType: publish.series.preorderType, discountRate: publish.series.discountRate ? String(publish.series.discountRate) : "",
+      isActive: publish.series.isActive === true,
     } : emptySeries;
-  return { productType: publish?.productType ?? batch.productType ?? "", rate: String(publish?.exchangeRate ?? OFFICE_DEFAULT_RATE), series, items };
+  return { productType: publish?.productType ?? batch.productType ?? "", rate: String(publish?.exchangeRate ?? lastRate ?? OFFICE_DEFAULT_RATE), series, items };
 }
 
 function Thumb({ url, alt }: { url: string; alt: string }) {
@@ -133,7 +134,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
     batchAction<Meta & { ok: true }>({ action: "meta", id: batch.id }).then((result) => {
       if (cancelled) return;
       setMeta(result);
-      const base = initialForm(batch, new Set(result.duplicates));
+      const base = initialForm(batch, new Set(result.duplicates), result.lastRate ?? null);
       try {
         const saved = JSON.parse(localStorage.getItem(formKey(batch.id)) || "null") as FormState | null;
         if (saved && !batch.publish && saved.items) {
@@ -204,7 +205,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
       const series = form.series.mode === "existing" ? { mode: "existing", id: form.series.existingId } : form.series.mode === "new" ? {
         mode: "new", name: form.series.name.trim(), ipTagIds: form.series.ipTagIds, sortOrder: form.series.sortOrder || null,
         deadline: form.series.deadline, japanShipYear: form.series.shipYear || null, japanShipMonth: form.series.shipMonth || null,
-        preorderType: form.series.preorderType, discountRate: form.series.discountRate || null,
+        preorderType: form.series.preorderType, discountRate: form.series.discountRate || null, isActive: form.series.isActive,
       } : null;
       const { batch: started } = await batchAction({
         action: "publish-start", id: batch.id, productType: type, exchangeRate: Number(form.rate), series,
@@ -310,10 +311,15 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
                   <label className="office-field">日本出貨（月）<input inputMode="numeric" placeholder="可留空" value={form.series.shipMonth} onChange={(event) => patchSeries({ shipMonth: digits(event.target.value).slice(0, 2) })} /></label>
                   <label className="office-field">排序<input inputMode="numeric" value={form.series.sortOrder} onChange={(event) => patchSeries({ sortOrder: digits(event.target.value) })} /></label>
                   <label className="office-field">折數<input inputMode="numeric" placeholder="例 85，可留空" value={form.series.discountRate} onChange={(event) => patchSeries({ discountRate: digits(event.target.value).slice(0, 3) })} /></label>
+                  <label className={`office-switch office-span-all${form.series.isActive ? " is-on" : ""}`}>
+                    <input type="checkbox" role="switch" checked={form.series.isActive} onChange={(event) => patchSeries({ isActive: event.target.checked })} />
+                    <span className="office-switch-track" aria-hidden="true" />
+                    <span>啟用<small>{form.series.isActive ? "建立後前台馬上看得到" : "建立後先不啟用，之後到後台打開"}</small></span>
+                  </label>
                 </div>
               )}
             </fieldset>
-            <label className="office-field office-rate">匯率<input inputMode="decimal" value={form.rate} disabled={locked} onChange={(event) => patch({ rate: event.target.value.replace(/[^\d.]/g, "") })} /></label>
+            <label className="office-field office-rate">匯率<input inputMode="decimal" value={form.rate} disabled={locked} onChange={(event) => patch({ rate: event.target.value.replace(/[^\d.]/g, "") })} /><small>只算成本價（日幣 × 折數 × 匯率）；定價固定日幣 × 0.3</small></label>
           </details>
         )}
 
@@ -429,9 +435,9 @@ function ApplyText({ label, onApply }: { label: string; onApply: (value: string)
 function ApplyTags({ label, tags, onApply }: { label: string; tags: Tag[]; onApply: (ids: string[]) => void }) {
   const [value, setValue] = useState<string[]>([]);
   return (
-    <div className="office-field office-apply">
+    <div className="office-field office-apply-tags">
       <TagPicker label={label} tags={tags} value={value} onChange={setValue} />
-      <button type="button" className="office-small-button" onClick={() => onApply(value)}>套用{label}</button>
+      <button type="button" onClick={() => onApply(value)}>套用{label}</button>
     </div>
   );
 }

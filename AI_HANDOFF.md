@@ -551,12 +551,14 @@
 
 ---
 
-## 七之五、AI 辦公室：莓莓（採集）＋糯糯（上架）（2026-12-16，只在本機 commit 在 official-next，**沒有部署、SQL 沒有套用任何環境**）
+## 七之五、AI 辦公室：莓莓（採集）＋糯糯（上架）（2026-12-16，commit 在 official-next，**沒有部署**；batches 表已套用 Staging）
 
 - 辦公室程式在 `src/app/ai-office/`，獨立 Vercel 專案 `pinkkkuin-office` 用 `deploy/pinkkkuin-office/prepare.ps1` 打包（新增檔案要同步加進複製清單）。只接 Staging。
 - 🍓 莓莓（`strawberry-collect.tsx`）：聊天貼網址 → `POST /api/ai-office/batches` `create` → 一個網址一次 `extract` → `finish`（品名一次整批 AI 翻譯、推播）→ 批次單變「待上架」。採集程式 `src/lib/backend/office-source-extract.ts`（6 個網站各一套讀法；款式拆成各自一筆；台幣＝日幣×0.3 四捨五入到十位）。抓不到時卡片上有「上傳另存的網頁」。
 - 👓 糯糯（`glasses-publish.tsx`）：批次單清單 → 上架確認表（預購照後台 preorderBatchModal：系列既有／新開＋初始價格、成本價自動算、定價、限購；現貨照 productBatchModal：成本價、定價、庫存、IP、類別）→ 確認後才 `publish-start`／逐筆 `publish-item`（圖片才上傳 Cloudinary `products/office-xxx/`，用 `saveBackendProduct()` 寫入）→ `publish-finish`（推播）。浮水印：後台手動上架不加工圖片，這裡也不加。
-- 批次單存 `office_import_batches`（migration `supabase/migrations/202612170002_office_import_batches.sql`，RLS 開、只給 service_role、沒有新函式）。**待使用者套用到 Staging**，沒套用前辦公室會顯示「批次單暫時讀不到」。
+- 預購匯率只用來算成本價（日幣×系列折數×匯率），預設 0.215；下一批預設帶「上一批有成功上架的預購批次」用的匯率（從 `office_import_batches.publish.exchangeRate` 讀，`lastPreorderRate()`）。定價另外固定日幣×0.3。
+- 新開預購系列有「啟用」開關，預設關（不送 isActive，資料庫預設不啟用）；打開才送 `isActive: true`。
+- 批次單存 `office_import_batches`（migration `supabase/migrations/202612170002_office_import_batches.sql`，RLS 開、只給 service_role、沒有新函式）。已套用到 Staging（2026-12-16）。
 - 登入：`src/lib/office/guard.ts` 統一檢查，辦公室一定要後台登入（拿掉了只靠 Vercel 保護就略過的那段）；獨立站首頁沒登入顯示登入畫面（`deploy/pinkkkuin-office/app/office-login.tsx`）。
 - 辦公室 Vercel 專案需要新增的環境變數（只列名稱）：`VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT`（用 Staging 那組，推播才會送到已訂閱 Staging 後台的手機）。
 - 已知：Shopify 三站（吉伊卡哇市場、Nagano Market、もぐもぐ本舗）從 Node 伺服器讀取時回 429（curl 可以，判斷是對方的機器人偵測），目前會走「另存網頁上傳」；Disney 商品頁一律 403，只能上傳另存網頁，Disney 的另存網頁解析還沒用真實檔案測過。三麗鷗新聞頁／列表頁、ちいかわぽけっと可以直接讀。
