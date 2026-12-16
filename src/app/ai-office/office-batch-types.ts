@@ -80,10 +80,16 @@ export type OfficePublishItem = {
 
 export type OfficePublishResult = { ok: boolean; error?: string; savedId?: string; images?: number };
 
-// 糯糯在聊天框一題一題問的系列設定（預購）。每答一題就存回批次單，
-// 重新整理或換電腦都能從還沒回答的那一題接著問。
-export const SERIES_PLAN_STEPS = ["type", "series", "name", "ip", "deadline", "ship", "term", "discount", "active", "summary", "done"] as const;
+// 糯糯在聊天框問的系列設定（預購）：先用按鈕問「預購／現貨」「既有／新開」，
+// 新開系列再給一張「系列設定卡」一次填完。卡片內容一改就存回批次單，
+// 重新整理或換電腦都能接著改。折數一律沒有、啟用一律先不啟用（卡片不問）。
+export const SERIES_PLAN_STEPS = ["type", "series", "card", "done"] as const;
 export type SeriesPlanStep = (typeof SERIES_PLAN_STEPS)[number];
+
+// 系列主圖：auto＝第一個勾選商品的主圖（上架時才決定）、scraped＝莓莓抓到的
+// 某一張（上架時才上傳）、upload＝使用者自己上傳（按卡片「確定」時已上傳，
+// publicId 用來在換圖或移除批次單時清掉）。
+export type OfficeSeriesCover = { source: "auto" | "scraped" | "upload"; url: string; publicId?: string };
 
 export type OfficeSeriesPlan = {
   step: SeriesPlanStep;
@@ -92,23 +98,22 @@ export type OfficeSeriesPlan = {
   existingId: string;
   name: string;
   ipTagIds: string[];
+  // 解讀後的收單時間（台北，YYYY-MM-DDTHH:mm）和使用者手打的原文
   deadline: string;
-  // next 下個月／next2 下下個月／custom 自己填／unknown 還不知道
-  shipChoice: "" | "next" | "next2" | "custom" | "unknown";
+  deadlineInput: string;
   shipYear: number | null;
   shipMonth: number | null;
-  preorderType: "" | "short_term" | "long_term";
-  discountChoice: "" | "none" | "custom";
-  discountRate: number | null;
-  isActive: boolean | null;
+  shipUnknown: boolean;
+  preorderType: "short_term" | "long_term";
+  cover: OfficeSeriesCover;
 };
 
 export const emptySeriesPlan: OfficeSeriesPlan = {
-  step: "type", productType: "", mode: "", existingId: "", name: "", ipTagIds: [], deadline: "",
-  shipChoice: "", shipYear: null, shipMonth: null, preorderType: "", discountChoice: "", discountRate: null, isActive: null,
+  step: "type", productType: "", mode: "", existingId: "", name: "", ipTagIds: [], deadline: "", deadlineInput: "",
+  shipYear: null, shipMonth: null, shipUnknown: false, preorderType: "short_term", cover: { source: "auto", url: "" },
 };
 
-/** 這一題對目前的答案適不適用（選既有系列、現貨時，新系列的題目都跳過）。 */
+/** 這一步對目前的答案適不適用（選既有系列、現貨時，系列設定卡跳過）。 */
 export function planStepApplies(plan: OfficeSeriesPlan, step: SeriesPlanStep) {
   if (step === "type" || step === "done") return true;
   if (plan.productType !== "preorder") return false;
@@ -130,6 +135,75 @@ export function previousPlanStep(plan: OfficeSeriesPlan, from: SeriesPlanStep): 
     if (planStepApplies(plan, step)) return step;
   }
   return "type";
+}
+
+// ---------- 收單時間：手打解讀（台北時間） ----------
+
+type TaipeiNow = { year: number; month: number; day: number; hour: number; minute: number };
+
+export function taipeiNow(date = new Date()): TaipeiNow {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Taipei", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  return { year: get("year"), month: get("month"), day: get("day"), hour: get("hour"), minute: get("minute") };
+}
+
+const pad = (value: number) => String(value).padStart(2, "0");
+const stamp = (y: number, m: number, d: number, h: number, min: number) => `${y}-${pad(m)}-${pad(d)}T${pad(h)}:${pad(min)}`;
+const validDate = (y: number, m: number, d: number) => m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
+const nowStamp = (now: TaipeiNow) => stamp(now.year, now.month, now.day, now.hour, now.minute);
+
+/**
+ * 認得：12/31 2359、12/31 23:59、2026/12/31 23:59、2026-12-31 23:59、1231 2359、12月31日 23:59。
+ * 沒寫年份＝最近一個還沒過的日期；沒寫時間＝23:59。認不得回傳 null。
+ */
+export function parseDeadlineInput(raw: string, now: TaipeiNow = taipeiNow()): string | null {
+  const text = raw.normalize("NFKC").trim().replace(/\s+/g, " ").replace(/日/g, "").replace(/[年月.]/g, "/").replace(/-/g, "/");
+  if (!text) return null;
+  const match = text.match(/^(?:(\d{4})\/)?(\d{1,2})\/(\d{1,2})(?:\s*(\d{1,2}):?(\d{2}))?$/)
+    ?? text.match(/^()(\d{2})(\d{2})(?:\s+(\d{1,2}):?(\d{2}))?$/)
+    ?? text.match(/^(\d{4})(\d{2})(\d{2})(?:\s+(\d{1,2}):?(\d{2}))?$/);
+  if (!match) return null;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] !== undefined ? Number(match[4]) : 23;
+  const minute = match[5] !== undefined ? Number(match[5]) : 59;
+  if (hour > 23 || minute > 59) return null;
+  if (match[1]) {
+    const year = Number(match[1]);
+    return validDate(year, month, day) ? stamp(year, month, day, hour, minute) : null;
+  }
+  for (const year of [now.year, now.year + 1]) {
+    if (!validDate(year, month, day)) continue;
+    const value = stamp(year, month, day, hour, minute);
+    if (value >= nowStamp(now)) return value;
+  }
+  return null;
+}
+
+const WEEKDAYS = "日一二三四五六";
+
+/** 「2026/12/31（四）23:59」 */
+export function formatDeadline(value: string) {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
+  if (!match) return "";
+  const weekday = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay();
+  return `${match[1]}/${match[2]}/${match[3]}（${WEEKDAYS[weekday]}）${match[4]}:${match[5]}`;
+}
+
+export function deadlinePassed(value: string, now: TaipeiNow = taipeiNow()) {
+  return Boolean(value) && value < nowStamp(now);
+}
+
+/** 快捷按鈕：今天／明天／週日／月底，都是 23:59。 */
+export function deadlineShortcut(kind: "today" | "tomorrow" | "sunday" | "monthEnd", now: TaipeiNow = taipeiNow()) {
+  const base = Date.UTC(now.year, now.month - 1, now.day);
+  const weekday = new Date(base).getUTCDay();
+  const offset = kind === "today" ? 0 : kind === "tomorrow" ? 1 : kind === "sunday" ? (7 - weekday) % 7
+    : new Date(Date.UTC(now.year, now.month, 0)).getUTCDate() - now.day;
+  const date = new Date(base + offset * 86_400_000);
+  return stamp(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), 23, 59);
 }
 
 export type OfficePublishState = {

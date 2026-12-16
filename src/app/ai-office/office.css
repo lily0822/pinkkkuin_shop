@@ -725,3 +725,40 @@
   .office-image-picker ul { grid-template-columns: repeat(3, 1fr); }
   .office-image-primary { min-height: 40px; }
 }
+
+/* 👓 糯糯第二輪：系列設定卡、收單時間、系列主圖、縮小、中斷提醒 */
+.office-series-card { gap: 10px; }
+.office-card-field { display: grid; gap: 4px; min-width: 0; font-size: 13px; font-weight: 700; color: #6d4a57; }
+.office-card-field > input, .office-card-field > select, .office-deadline-row input, .office-ship-row input {
+  min-width: 0; min-height: 40px; padding: 4px 10px; border: 1px solid #d6a6ad; border-radius: 10px; background: #fff; color: #5b3041; font-size: 15px; font-weight: 500; }
+.office-card-field.is-missing > input, .office-card-field.is-missing .office-deadline-row input, .office-card-field.is-missing .office-ship-row input { border-color: #d9534f; background: #fff1f0; }
+.office-card-field.is-missing > span, .office-card-field.is-missing > label { color: #a4262c; }
+.office-deadline-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.office-deadline-row input { flex: 1 1 160px; }
+.office-deadline-row button, .office-cover-row button { flex: none; min-height: 40px; padding: 0 12px; border: 1px solid #d89aab; border-radius: 10px; background: #fff; color: #712b47; font-weight: 800; cursor: pointer; }
+.office-deadline-ok { color: #2f6b2a; font-weight: 800; }
+.office-ship-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
+.office-ship-row input { width: 76px; }
+.office-ship-row input:disabled { opacity: .5; }
+.office-inline-check { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 8px; font-weight: 700; cursor: pointer; }
+.office-inline-check input { width: 18px; height: 18px; accent-color: #943454; }
+.office-cover-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.office-cover-row small { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.office-cover-thumb { display: grid; place-items: center; flex: none; width: 64px; height: 64px; border: 1px solid #ead7dc; border-radius: 10px; overflow: hidden; background: #f7ece8; font-size: 11px; }
+.office-cover-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.office-plan-cover { display: inline-flex; align-items: center; gap: 6px; }
+.office-plan-cover img { width: 40px; height: 40px; object-fit: contain; border-radius: 6px; background: #f7ece8; }
+.office-cover-upload { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.office-cover-upload label { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+.office-cover-upload input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.office-minimize { min-height: 40px; margin-left: auto; margin-right: 8px; padding: 0 14px; border: 1px solid #be5673; border-radius: 10px; background: #fff; color: #7d2343; font-weight: 800; cursor: pointer; }
+.office-resume { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 6px; }
+.office-resume p { flex: 1 1 200px; margin: 0; font-weight: 700; }
+@media (max-width: 720px) {
+  .office-card-field > input, .office-card-field > select, .office-deadline-row input, .office-ship-row input { min-height: 44px; font-size: 16px; }
+  .office-deadline-row input { flex: 1 1 100%; }
+  .office-deadline-row button { flex: 1 1 calc(25% - 6px); min-height: 44px; }
+  .office-cover-row button, .office-inline-check { min-height: 44px; }
+  .office-minimize { min-height: 44px; min-width: 64px; }
+  .office-resume .office-primary { min-height: 44px; flex: 1 1 100%; }
+}

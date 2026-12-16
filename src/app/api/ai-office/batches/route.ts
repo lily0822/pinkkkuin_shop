@@ -15,7 +15,7 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { containsCardNumber } from "@/app/ai-office/chat-input";
 import {
   emptySeriesPlan, OFFICE_BATCH_PRODUCT_LIMIT, OFFICE_BATCH_URL_LIMIT, SERIES_PLAN_STEPS, twdFromYen,
-  type OfficeBatch, type OfficeSeriesPlan, type OfficeProduct, type OfficePublishItem, type OfficePublishState, type OfficeSeriesDraft, type OfficeSource,
+  type OfficeBatch, type OfficeSeriesCover, type OfficeSeriesPlan, type OfficeProduct, type OfficePublishItem, type OfficePublishState, type OfficeSeriesDraft, type OfficeSource,
 } from "@/app/ai-office/office-batch-types";
 
 export const runtime = "nodejs";
@@ -202,7 +202,13 @@ function publishStarted(batch: OfficeBatch) {
   return Boolean(batch.publish?.items.length);
 }
 
-function parsePlan(value: unknown): OfficeSeriesPlan {
+const SERIES_COVER_FOLDER = "products/series-new";
+
+function allBatchImages(batch: OfficeBatch) {
+  return new Set(batch.products.flatMap((product) => product.images));
+}
+
+function parsePlan(value: unknown, batch: OfficeBatch): OfficeSeriesPlan {
   const input = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const pick = <T extends string>(raw: unknown, allowed: readonly T[], fallback: T) => allowed.includes(raw as T) ? raw as T : fallback;
   const number = (raw: unknown, min: number, max: number) => {
@@ -210,30 +216,88 @@ function parsePlan(value: unknown): OfficeSeriesPlan {
     return amount === null || Number.isNaN(amount) ? null : amount;
   };
   const deadline = clean(input.deadline, 24);
+  // 主圖：自己上傳的只能沿用伺服器記錄的那張；抓到的圖要真的在這張批次單裡
+  const previous = batch.publish?.plan?.cover;
+  const rawCover = (input.cover && typeof input.cover === "object" ? input.cover : {}) as Record<string, unknown>;
+  const coverUrl = clean(rawCover.url, 2048);
+  let cover: OfficeSeriesCover = { source: "auto", url: "" };
+  if (rawCover.source === "upload" && previous?.source === "upload" && previous.url === coverUrl) cover = previous;
+  else if (rawCover.source === "scraped" && allBatchImages(batch).has(coverUrl)) cover = { source: "scraped", url: coverUrl };
   return {
-    step: pick(input.step, SERIES_PLAN_STEPS, "type"),
+    // 舊版一題一題問的步驟（name、ip…summary）一律回到系列設定卡
+    step: pick(input.step, SERIES_PLAN_STEPS, typeof input.step === "string" && input.step ? "card" : "type"),
     productType: pick(input.productType, ["", "preorder", "stock"] as const, ""),
     mode: pick(input.mode, ["", "existing", "new"] as const, ""),
     existingId: clean(input.existingId, 100),
     name: clean(input.name, 100),
     ipTagIds: tagIds(input.ipTagIds),
     deadline: /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(deadline) ? deadline : "",
-    shipChoice: pick(input.shipChoice, ["", "next", "next2", "custom", "unknown"] as const, ""),
+    deadlineInput: clean(input.deadlineInput, 40),
     shipYear: number(input.shipYear, 2020, 2100),
     shipMonth: number(input.shipMonth, 1, 12),
-    preorderType: pick(input.preorderType, ["", "short_term", "long_term"] as const, ""),
-    discountChoice: pick(input.discountChoice, ["", "none", "custom"] as const, ""),
-    discountRate: number(input.discountRate, 1, 100),
-    isActive: typeof input.isActive === "boolean" ? input.isActive : null,
+    shipUnknown: input.shipUnknown === true,
+    preorderType: input.preorderType === "long_term" ? "long_term" : "short_term",
+    cover,
   };
+}
+
+/** 使用者自己上傳、但最後沒用在系列上的主圖，要清掉。 */
+async function dropUnusedCover(batch: OfficeBatch, keepPublicId?: string) {
+  const cover = batch.publish?.plan?.cover;
+  if (cover?.source === "upload" && cover.publicId && cover.publicId !== keepPublicId && !batch.publish?.seriesId) {
+    await destroyImages([cover.publicId]);
+  }
 }
 
 async function savePlan(batch: OfficeBatch, value: unknown) {
   if (batch.status !== "ready" && batch.status !== "failed") throw new BatchStateError("這張批次單目前不能修改系列設定。");
   if (publishStarted(batch) && batch.publish?.seriesId) throw new BatchStateError("這批的系列已經建立了，不能再改系列設定。");
-  const plan = parsePlan(value);
+  const plan = parsePlan(value, batch);
   const publish = batch.publish ?? planHolder({});
-  return updateBatch(batch.id, { publish: { ...publish, plan } }, ["ready", "failed"]);
+  const saved = await updateBatch(batch.id, { publish: { ...publish, plan } }, ["ready", "failed"]);
+  await dropUnusedCover(batch, plan.cover.publicId);
+  return saved;
+}
+
+/** 使用者在系列設定卡上傳自己的系列主圖：照後台「新增系列」的做法存到 products/series-new/。 */
+async function uploadSeriesCover(batch: OfficeBatch, body: Record<string, unknown>) {
+  if (batch.status !== "ready" && batch.status !== "failed") throw new BatchStateError("這張批次單目前不能修改系列設定。");
+  if (batch.publish?.seriesId) throw new BatchStateError("這批的系列已經建立了，不能再換主圖。");
+  const data = typeof body.data === "string" ? body.data : "";
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > 2_800_000) throw new BatchStateError("系列主圖請小於 2.8 MB。");
+  if (!raster(bytes)) throw new BatchStateError("系列主圖請用 JPG、PNG 或 WebP。");
+  configureCloudinary();
+  const upload = await uploadBuffer(bytes, SERIES_COVER_FOLDER);
+  try {
+    const fresh = await getBatch(batch.id);
+    const publish = fresh.publish ?? planHolder({});
+    const plan = { ...emptySeriesPlan, ...(publish.plan ?? {}), cover: { source: "upload" as const, url: upload.secure_url, publicId: upload.public_id } };
+    const saved = await updateBatch(batch.id, { publish: { ...publish, plan } }, ["ready", "failed"]);
+    await dropUnusedCover(fresh, upload.public_id);
+    return saved;
+  } catch (error) {
+    await destroyImages([upload.public_id]);
+    throw error;
+  }
+}
+
+/** 建立新系列時要用的主圖：自己上傳的直接用；抓到的圖（或預設第一個商品主圖）這時才上傳。 */
+async function prepareSeriesCover(batch: OfficeBatch, items: OfficePublishItem[]) {
+  const cover = batch.publish?.plan?.cover;
+  if (cover?.source === "upload" && cover.url) return { url: cover.url, uploadedId: "" };
+  const source = cover?.source === "scraped" && cover.url ? cover.url : items[0]?.images[0];
+  if (!source) return { url: "", uploadedId: "" };
+  let bytes: Buffer;
+  try {
+    bytes = (await readPublicImportFile(source, IMAGE_LIMIT, IMAGE_MIME)).bytes;
+  } catch (error) {
+    throw new BatchStateError(`系列主圖讀不到（${error instanceof Error ? error.message : "連線失敗"}），請在系列設定換一張。`);
+  }
+  if (!raster(bytes)) throw new BatchStateError("系列主圖不是 JPG、PNG 或 WebP，請在系列設定換一張。");
+  configureCloudinary();
+  const upload = await uploadBuffer(bytes, SERIES_COVER_FOLDER);
+  return { url: upload.secure_url, uploadedId: upload.public_id };
 }
 
 type ItemInput = {
@@ -339,16 +403,23 @@ async function startPublish(batch: OfficeBatch, body: Record<string, unknown>) {
     } else if (!seriesId) {
       const newSeries = parsed;
       if (list.some((item) => item.name === newSeries.name)) throw new BatchStateError("這個系列名稱已經存在，請改選「既有系列」。");
-      const saved = await saveBackendSeries({
-        name: newSeries.name, ipTagIds: newSeries.ipTagIds, deadline: newSeries.deadline,
-        japanShipYear: newSeries.japanShipYear, japanShipMonth: newSeries.japanShipMonth,
-        preorderType: newSeries.preorderType, discountRate: newSeries.discountRate,
-        // 沒打開「啟用」就不送，讓資料庫預設的不啟用生效
-        ...(newSeries.isActive ? { isActive: true } : {}),
-        ...(newSeries.sortOrder !== null ? { sortOrder: newSeries.sortOrder } : {}),
-      });
-      seriesId = saved.id;
-      seriesName = saved.name;
+      const cover = await prepareSeriesCover(batch, items);
+      try {
+        const saved = await saveBackendSeries({
+          name: newSeries.name, ipTagIds: newSeries.ipTagIds, deadline: newSeries.deadline, coverImageUrl: cover.url,
+          japanShipYear: newSeries.japanShipYear, japanShipMonth: newSeries.japanShipMonth,
+          preorderType: newSeries.preorderType, discountRate: newSeries.discountRate,
+          // 沒打開「啟用」就不送，讓資料庫預設的不啟用生效
+          ...(newSeries.isActive ? { isActive: true } : {}),
+          ...(newSeries.sortOrder !== null ? { sortOrder: newSeries.sortOrder } : {}),
+        });
+        seriesId = saved.id;
+        seriesName = saved.name;
+      } catch (error) {
+        // 系列沒建立成功：這次才上傳的主圖清掉（使用者自己上傳的留著，重試還要用）
+        if (cover.uploadedId) await destroyImages([cover.uploadedId]);
+        throw error;
+      }
     }
   }
   // 重試時保留已經成功的結果，只重跑失敗或還沒跑的
@@ -508,15 +579,20 @@ export async function POST(request: NextRequest) {
       }
       case "plan":
         return ok(await savePlan(await getBatch(id), body.plan));
+      case "series-cover":
+        return ok(await uploadSeriesCover(await getBatch(id), body));
       case "publish-start":
         return ok(await startPublish(await getBatch(id), body));
       case "publish-item":
         return ok(await publishItem(await getBatch(id), clean(body.productId, 40)));
       case "publish-finish":
         return ok(await finishPublish(await getBatch(id)));
-      case "discard":
+      case "discard": {
+        const batch = await getBatch(id);
         await deleteBatch(id);
+        await dropUnusedCover(batch).catch(() => undefined);
         return NextResponse.json({ ok: true });
+      }
       default:
         return fail("不支援的操作。");
     }
