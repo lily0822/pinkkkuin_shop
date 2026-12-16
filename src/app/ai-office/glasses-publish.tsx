@@ -3,18 +3,18 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { batchAction, proxiedImage, removeBatch, useOfficeBatches } from "./office-batches-client";
 import {
-  batchLabel, batchStatusLabels, costFromYen, deadlinePassed, deadlineShortcut, emptySeriesPlan, formatDeadline, nextPlanStep,
-  OFFICE_DEFAULT_RATE, parseDeadlineInput, previousPlanStep, SERIES_PLAN_STEPS, taipeiNow, twdFromYen,
-  type OfficeBatch, type OfficeProduct, type OfficeProductType, type OfficeSeriesCover, type OfficeSeriesPlan, type SeriesPlanStep,
+  batchLabel, batchStatusLabels, costFromYen, deadlinePassed, deadlineShortcut, emptySeriesPlan, formatDeadline,
+  nameWithoutNotes, OFFICE_DEFAULT_RATE, parseDeadlineInput, priceWarning, taipeiNow, twdFromYen,
+  type OfficeBatch, type OfficeProduct, type OfficeProductType, type OfficeSeriesCover, type OfficeSeriesPlan,
 } from "./office-batch-types";
+import { postToChat } from "./office-chat-bus";
 import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
 import { runPublish, usePublishRuns } from "./office-publish-runner";
 
 // 👓 糯糯：上架員。
 // 1. 列出莓莓交來的批次單（聊天框上方）。
-// 2. 點開後，糯糯在聊天框用按鈕問「預購還是現貨」「既有還是新開系列」；新開系列
-//    再給一張「系列設定卡」一次填完（固定流程，不用 AI）。內容一改就存回批次單，
-//    重新整理或換電腦都能接著改。
+// 2. 點開後，糯糯在聊天紀錄最下面放一張「上架設定卡」：類型、系列、新開系列的欄位
+//    一次填完（固定流程，不用 AI）。內容一改就存回批次單，重新整理或換電腦都能接著改。
 // 3. 設定好打開商品確認表（預購：一列一個商品的表格；現貨：維持卡片），
 //    按「確認上架」後才上傳圖片並寫入測試站後台。上架迴圈在
 //    office-publish-runner.ts，商品表縮小或關掉都會繼續跑。
@@ -39,13 +39,13 @@ const isInt = (value: string, min = 0) => /^\d+$/.test(value.trim()) && Number(v
 // 上架中的批次單超過這麼久沒有進度、這個分頁也沒在跑，就當作上次中斷了
 const STALE_MS = 45_000;
 
-// ---------- 畫面狀態：聊天框正在處理哪張、商品表開著哪張、看過哪些結果 ----------
+// ---------- 畫面狀態：商品表開著哪張、看過哪些結果 ----------
 
-type Ui = { wizardId: string; tableId: string; seen: string[] };
+type Ui = { tableId: string; seen: string[] };
 function readSeen() {
   try { return (JSON.parse(localStorage.getItem(ACK_KEY) || "[]") as string[]).slice(-50); } catch { return []; }
 }
-let ui: Ui = { wizardId: "", tableId: "", seen: [] };
+let ui: Ui = { tableId: "", seen: [] };
 let seenLoaded = false;
 const uiListeners = new Set<() => void>();
 function setUi(changes: Partial<Ui>) {
@@ -61,12 +61,27 @@ function useUi() {
   }, () => ui, () => ui);
 }
 
+// 商品表的編輯內容存在這台電腦（localStorage）；一改就通知系列主圖預覽重畫，
+// 預設主圖才會跟著「第一個勾選商品的主圖」變。
+let formVersion = 0;
+const formListeners = new Set<() => void>();
+function formChanged() {
+  formVersion += 1;
+  formListeners.forEach((listener) => listener());
+}
+function useFormVersion() {
+  return useSyncExternalStore((listener) => {
+    formListeners.add(listener);
+    return () => formListeners.delete(listener);
+  }, () => formVersion, () => 0);
+}
+
 function planOf(batch: OfficeBatch): OfficeSeriesPlan {
   const plan = batch.publish?.plan;
   if (plan) {
     const merged = { ...emptySeriesPlan, ...plan } as OfficeSeriesPlan;
-    // 改版前一題一題問的批次單：停在中間題目的，一律回到系列設定卡
-    if (!SERIES_PLAN_STEPS.includes(merged.step)) merged.step = "card";
+    // 舊版一題一題問的批次單：還沒設定完的，一律回到上架設定卡
+    if (merged.step !== "done") merged.step = "card";
     if (merged.preorderType !== "long_term") merged.preorderType = "short_term";
     if (!merged.cover?.source) merged.cover = { source: "auto", url: "" };
     return merged;
@@ -84,11 +99,16 @@ function markSeen(id: string) {
   if (!ui.seen.includes(id)) setUi({ seen: [...ui.seen, id].slice(-50) });
 }
 
-/** 點批次單：設定完了就打開商品表，還沒就在聊天框接著問。 */
+/** 在糯糯的聊天紀錄最下面放這張批次單的上架設定卡（已經在最下面就不重複放）。 */
+function showSetup(batch: OfficeBatch) {
+  postToChat("glasses", { kind: "wizard", batchId: batch.id, text: `打開 ${batchLabel(batch)}：${batch.products.length} 件商品。` });
+}
+
+/** 點批次單：設定完了就打開商品表，還沒就在聊天框給設定卡。 */
 function openBatch(batch: OfficeBatch) {
   markSeen(batch.id);
-  if (planOf(batch).step === "done" || publishStarted(batch)) setUi({ wizardId: batch.id, tableId: batch.id });
-  else setUi({ wizardId: batch.id, tableId: "" });
+  showSetup(batch);
+  setUi({ tableId: planOf(batch).step === "done" || publishStarted(batch) ? batch.id : "" });
 }
 
 function useMeta(batchId: string) {
@@ -141,17 +161,35 @@ function shipText(plan: OfficeSeriesPlan) {
   return plan.shipMonth ? `${plan.shipYear} 年 ${plan.shipMonth} 月` : `${plan.shipYear} 年`;
 }
 
-/** 系列主圖預覽：自己選的那張，或預設第一個商品的主圖。 */
+function defaultCover(product: OfficeProduct) {
+  return (product.coverImage && product.images.includes(product.coverImage) ? product.coverImage : product.images[0]) ?? "";
+}
+
+/** 預設的系列主圖：商品表裡第一個勾選商品目前的主圖（跟上架時伺服器用的同一張）。 */
+function autoCover(batch: OfficeBatch) {
+  if (publishStarted(batch)) return batch.publish?.items[0]?.images[0] ?? "";
+  let saved: FormState | null = null;
+  try { saved = JSON.parse(localStorage.getItem(formKey(batch.id)) || "null") as FormState | null; } catch { /* 讀不到就用預設 */ }
+  for (const product of batch.products) {
+    const item = saved?.items?.[product.id];
+    if (item && !item.include) continue;
+    const image = item ? item.images?.[0] : defaultCover(product);
+    if (image) return image;
+  }
+  return "";
+}
+
+/** 系列主圖預覽：自己選的那張，或預設第一個勾選商品的主圖。 */
 function coverPreview(batch: OfficeBatch, cover: OfficeSeriesCover) {
   if (cover.source !== "auto" && cover.url) return cover.url;
-  const first = batch.products[0];
-  return (first?.coverImage && first.images.includes(first.coverImage) ? first.coverImage : first?.images[0]) ?? "";
+  return autoCover(batch);
 }
 
 function SeriesSummary({ batch, plan, meta }: { batch: OfficeBatch; plan: OfficeSeriesPlan; meta: Meta | null }) {
+  useFormVersion();
   if (plan.mode === "existing") {
     const series = meta?.series.find((item) => item.id === plan.existingId);
-    return <dl className="office-plan-summary"><dt>系列</dt><dd>{series?.name ?? "（既有系列）"}</dd>
+    return <dl className="office-plan-summary"><dt>類型</dt><dd>預購</dd><dt>系列</dt><dd>{series?.name ?? "（既有系列）"}</dd>
       {series && <><dt>收單</dt><dd>{formatDeadline(series.deadline.slice(0, 16)) || "未設定"}</dd><dt>日本出貨</dt><dd>{series.japanShipDisplay || "未定"}</dd></>}
     </dl>;
   }
@@ -159,6 +197,7 @@ function SeriesSummary({ batch, plan, meta }: { batch: OfficeBatch; plan: Office
   const preview = coverPreview(batch, plan.cover);
   return (
     <dl className="office-plan-summary">
+      <dt>類型</dt><dd>預購</dd>
       <dt>系列名稱</dt><dd>{plan.name}（新開・先不啟用・無折扣）</dd>
       <dt>IP</dt><dd>{ip || "不設定"}</dd>
       <dt>收單</dt><dd>{formatDeadline(plan.deadline)}</dd>
@@ -169,13 +208,13 @@ function SeriesSummary({ batch, plan, meta }: { batch: OfficeBatch; plan: Office
   );
 }
 
-// ---------- 聊天框裡的問答 ----------
+// ---------- 聊天框裡的上架設定卡 ----------
 
-export function GlassesWizard() {
-  const { wizardId } = useUi();
+/** 聊天紀錄裡最新的那張設定卡。批次單已經移除時，只留當時的文字。 */
+export function GlassesWizard({ batchId, fallback }: { batchId: string; fallback: string }) {
   const { batches } = useOfficeBatches();
-  const batch = batches.find((item) => item.id === wizardId);
-  if (!batch) return null;
+  const batch = batches.find((item) => item.id === batchId);
+  if (!batch) return <article className="office-chat-message assistant"><p className="office-preserve-lines">{fallback}</p></article>;
   return <Wizard key={batch.id} batch={batch} />;
 }
 
@@ -184,12 +223,7 @@ function Wizard({ batch }: { batch: OfficeBatch }) {
   const plan = planOf(batch);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const current = useRef<HTMLDivElement>(null);
   const locked = Boolean(batch.publish?.seriesId);
-
-  useEffect(() => {
-    current.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [plan.step, meta]);
 
   async function save(next: OfficeSeriesPlan, quiet = false) {
     if (!quiet) { setSaving(true); setError(""); }
@@ -205,83 +239,32 @@ function Wizard({ batch }: { batch: OfficeBatch }) {
     }
   }
 
-  function answer(changes: Partial<OfficeSeriesPlan>) {
-    const next = { ...plan, ...changes };
-    void save({ ...next, step: nextPlanStep(next, plan.step) });
-  }
-
-  const typeText = plan.productType === "preorder" ? "預購" : plan.productType === "stock" ? "現貨" : "";
-  const seriesText = plan.mode === "new" ? "新開系列" : `既有系列：${meta?.series.find((item) => item.id === plan.existingId)?.name ?? "（已選）"}`;
-  const index = SERIES_PLAN_STEPS.indexOf(plan.step);
-
   return (
-    <section className="office-wizard" aria-label={`${batchLabel(batch)} 的系列設定`}>
+    <section className="office-wizard" aria-label={`${batchLabel(batch)} 的上架設定`}>
       <article className="office-chat-message assistant">
-        <p>打開 {batchLabel(batch)}：{batch.products.length} 件商品。點按鈕回答就好。</p>
+        <p>打開 {batchLabel(batch)}：{batch.products.length} 件商品。{plan.step === "done" || locked ? "" : "填好這張卡就打開商品表。"}</p>
       </article>
-      {index > 0 && <div className="office-wizard-pair">
-        <article className="office-chat-message assistant"><p>這批商品要上架成預購還是現貨？</p></article>
-        <article className="office-chat-message user"><p>{typeText}</p></article>
-      </div>}
-      {index > 1 && plan.productType === "preorder" && <div className="office-wizard-pair">
-        <article className="office-chat-message assistant"><p>這批要放哪個系列？</p></article>
-        <article className="office-chat-message user"><p>{seriesText}</p></article>
-      </div>}
-
-      <div ref={current} className="office-wizard-current">
-        {metaError && <p className="office-import-warning" role="alert">{metaError}</p>}
-        {!meta && !metaError && <p role="status">讀取後台的系列和標籤…</p>}
-        {meta && (locked ? (
-          <article className="office-chat-message assistant office-wizard-question">
-            <p>這批的系列已經建立了（{batch.publish?.seriesName ?? "已建立"}），不能再改系列設定。</p>
-            <div className="office-wizard-buttons"><button type="button" className="is-main" onClick={() => setUi({ tableId: batch.id })}>打開商品表</button></div>
-          </article>
-        ) : plan.step === "card" ? (
-          <SeriesCard batch={batch} plan={plan} meta={meta} onSave={save} />
-        ) : (
-          <article className="office-chat-message assistant office-wizard-question">
-            {plan.step === "type" && <>
-              <p>這批商品要上架成預購還是現貨？</p>
-              <div className="office-wizard-buttons">
-                <button type="button" disabled={saving} onClick={() => answer({ productType: "preorder" })}>預購</button>
-                <button type="button" disabled={saving} onClick={() => void save({ ...plan, productType: "stock", step: "done" })}>現貨</button>
-              </div>
-            </>}
-            {plan.step === "series" && <ExistingOrNew plan={plan} meta={meta} saving={saving} onAnswer={answer} onSave={save} />}
-            {plan.step === "done" && <>
-              {plan.productType === "preorder" ? <SeriesSummary batch={batch} plan={plan} meta={meta} /> : <p>這批上架成現貨。</p>}
-              <div className="office-wizard-buttons">
-                <button type="button" className="is-main" onClick={() => setUi({ tableId: batch.id })}>打開商品表</button>
-                <button type="button" disabled={saving} onClick={() => void save({ ...plan, step: plan.productType !== "preorder" ? "type" : plan.mode === "new" ? "card" : "series" })}>
-                  {plan.productType === "preorder" ? "修改系列設定" : "改成預購"}
-                </button>
-              </div>
-            </>}
-            {plan.step === "series" && <button type="button" className="office-wizard-back" disabled={saving} onClick={() => void save({ ...plan, step: previousPlanStep(plan, plan.step) })}>← 回上一題</button>}
-          </article>
-        ))}
-        {error && <p className="office-import-warning" role="alert">{error}</p>}
-      </div>
+      {metaError && <p className="office-import-warning" role="alert">{metaError}</p>}
+      {!meta && !metaError && <p role="status">讀取後台的系列和標籤…</p>}
+      {meta && (locked ? (
+        <article className="office-chat-message assistant office-wizard-question">
+          <p>這批的系列已經建立了（{batch.publish?.seriesName ?? "已建立"}），不能再改設定。</p>
+          <div className="office-wizard-buttons"><button type="button" className="is-main" onClick={() => setUi({ tableId: batch.id })}>打開商品表</button></div>
+        </article>
+      ) : plan.step === "done" ? (
+        <article className="office-chat-message assistant office-wizard-question">
+          {plan.productType === "preorder" ? <SeriesSummary batch={batch} plan={plan} meta={meta} /> : <p>這批上架成現貨。</p>}
+          <div className="office-wizard-buttons">
+            <button type="button" className="is-main" onClick={() => setUi({ tableId: batch.id })}>打開商品表</button>
+            <button type="button" disabled={saving} onClick={() => void save({ ...plan, step: "card" })}>修改上架設定</button>
+          </div>
+        </article>
+      ) : (
+        <SetupCard batch={batch} plan={plan} meta={meta} onSave={save} />
+      ))}
+      {error && <p className="office-import-warning" role="alert">{error}</p>}
     </section>
   );
-}
-
-function ExistingOrNew({ plan, meta, saving, onAnswer, onSave }: {
-  plan: OfficeSeriesPlan; meta: Meta; saving: boolean;
-  onAnswer: (changes: Partial<OfficeSeriesPlan>) => void; onSave: (plan: OfficeSeriesPlan) => Promise<boolean>;
-}) {
-  const [existingId, setExistingId] = useState(plan.existingId);
-  return <>
-    <p>這批要放哪個系列？</p>
-    <div className="office-wizard-row">
-      <select aria-label="既有系列" value={existingId} onChange={(event) => setExistingId(event.target.value)}>
-        <option value="">選既有系列…</option>
-        {meta.series.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select>
-      <button type="button" disabled={saving || !existingId} onClick={() => void onSave({ ...plan, mode: "existing", existingId, step: "done" })}>用這個系列</button>
-    </div>
-    <div className="office-wizard-buttons"><button type="button" disabled={saving} onClick={() => onAnswer({ mode: "new" })}>新開系列</button></div>
-  </>;
 }
 
 /** 系列主圖選擇：從莓莓抓到的圖挑一張，或上傳自己的圖。 */
@@ -339,17 +322,25 @@ async function fileToBase64(file: File) {
 }
 
 type CardForm = {
+  productType: OfficeProductType; mode: "existing" | "new"; existingId: string;
   name: string; ipTagId: string; deadlineInput: string; shipYear: string; shipMonth: string; shipUnknown: boolean;
   preorderType: "short_term" | "long_term"; cover: OfficeSeriesCover;
 };
 
-/** 新開系列的「系列設定卡」：所有欄位一次列出，能猜的先填好，改完按確定。 */
-function SeriesCard({ batch, plan, meta, onSave }: { batch: OfficeBatch; plan: OfficeSeriesPlan; meta: Meta; onSave: (plan: OfficeSeriesPlan, quiet?: boolean) => Promise<boolean> }) {
+/**
+ * 上架設定卡：類型（預購／現貨）、系列（既有／新開）、新開系列的欄位全部在同一張卡，
+ * 能猜的先填好，按一次「確定，打開商品表」。內容一改就存回批次單。
+ */
+function SetupCard({ batch, plan, meta, onSave }: { batch: OfficeBatch; plan: OfficeSeriesPlan; meta: Meta; onSave: (plan: OfficeSeriesPlan, quiet?: boolean) => Promise<boolean> }) {
+  useFormVersion();
   const ipTags = meta.categories.filter((tag) => tag.type === "ip");
   const [form, setForm] = useState<CardForm>(() => {
     const ship = nextMonth();
     const guess = guessIp(batch, ipTags);
     return {
+      productType: plan.productType || "preorder",
+      mode: plan.mode || "new",
+      existingId: plan.existingId,
       name: plan.name || suggestedName(batch),
       ipTagId: plan.ipTagIds[0] ?? guess?.id ?? "",
       deadlineInput: plan.deadlineInput || (plan.deadline ? formatDeadline(plan.deadline).replace(/（.）/, " ") : ""),
@@ -365,25 +356,32 @@ function SeriesCard({ batch, plan, meta, onSave }: { batch: OfficeBatch; plan: O
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [tried, setTried] = useState(false);
+  const preorder = form.productType === "preorder";
+  const isNew = preorder && form.mode === "new";
+  const isExisting = preorder && form.mode === "existing";
   const deadline = parseDeadlineInput(form.deadlineInput);
   const trimmed = form.name.trim();
   const nameProblem = !trimmed ? "請填系列名稱" : trimmed.includes("｜") ? "不能有「｜」" : meta.series.some((item) => item.name === trimmed) ? "這個名稱已經有了" : "";
   const yearOk = /^\d{4}$/.test(form.shipYear) && Number(form.shipYear) >= 2020 && Number(form.shipYear) <= 2100;
   const monthOk = /^\d{1,2}$/.test(form.shipMonth) && Number(form.shipMonth) >= 1 && Number(form.shipMonth) <= 12;
   const shipOk = form.shipUnknown || (yearOk && monthOk);
-  const missing = [nameProblem && "系列名稱", !deadline && "收單時間", !shipOk && "日本出貨"].filter(Boolean) as string[];
+  const existingMissing = isExisting && !meta.series.some((item) => item.id === form.existingId);
+  const missing = [
+    existingMissing && "既有系列", isNew && nameProblem && "系列名稱", isNew && !deadline && "收單時間", isNew && !shipOk && "日本出貨",
+  ].filter(Boolean) as string[];
 
   function toPlan(changes: Partial<OfficeSeriesPlan> = {}): OfficeSeriesPlan {
     return {
-      ...plan, name: trimmed, ipTagIds: form.ipTagId ? [form.ipTagId] : [], deadline: deadline ?? "", deadlineInput: form.deadlineInput.trim(),
+      ...plan, productType: form.productType, mode: preorder ? form.mode : "", existingId: form.existingId,
+      name: trimmed, ipTagIds: form.ipTagId ? [form.ipTagId] : [], deadline: deadline ?? "", deadlineInput: form.deadlineInput.trim(),
       shipYear: form.shipUnknown ? null : yearOk ? Number(form.shipYear) : null,
       shipMonth: form.shipUnknown ? null : monthOk ? Number(form.shipMonth) : null,
-      shipUnknown: form.shipUnknown, preorderType: form.preorderType, cover: form.cover, ...changes,
+      shipUnknown: form.shipUnknown, preorderType: form.preorderType, cover: form.cover, step: "card", ...changes,
     };
   }
 
   // 卡片內容一改就（稍等一下）存回批次單，重新整理後能接著改。
-  // 按了確定或回上一題之後就不再自動存，免得把步驟蓋回卡片。
+  // 按了確定之後就不再自動存，免得把步驟蓋回卡片。
   const firstRender = useRef(true);
   const leaving = useRef(false);
   useEffect(() => {
@@ -403,7 +401,7 @@ function SeriesCard({ batch, plan, meta, onSave }: { batch: OfficeBatch; plan: O
     leaving.current = true;
     try {
       let cover = form.cover;
-      if (file) {
+      if (isNew && file) {
         setBusy("上傳系列主圖…");
         const { batch: updated } = await batchAction({ action: "series-cover", id: batch.id, data: await fileToBase64(file.file) });
         cover = updated.publish?.plan?.cover ?? cover;
@@ -412,7 +410,7 @@ function SeriesCard({ batch, plan, meta, onSave }: { batch: OfficeBatch; plan: O
         patch({ cover });
       }
       setBusy("儲存中…");
-      await onSave(toPlan({ cover, step: "done" }));
+      if (!await onSave(toPlan({ cover, step: "done" }))) leaving.current = false;
     } catch (reason) {
       leaving.current = false;
       setError(reason instanceof Error ? reason.message : "沒有存到，請再按一次。");
@@ -425,65 +423,89 @@ function SeriesCard({ batch, plan, meta, onSave }: { batch: OfficeBatch; plan: O
   const mark = (bad: boolean) => tried && bad ? " is-missing" : "";
   return (
     <article className="office-chat-message assistant office-wizard-question office-series-card">
-      <p>新系列的設定，我先幫你填好能猜的，看一下要不要改：</p>
-      <label className={`office-card-field${mark(Boolean(nameProblem))}`}>系列名稱
-        <input value={form.name} maxLength={100} onChange={(event) => patch({ name: event.target.value })} />
-        {nameProblem && (tried || trimmed) && <small className="office-wizard-warn">{nameProblem}</small>}
-      </label>
-      <label className="office-card-field">對應 IP
-        <select value={form.ipTagId} onChange={(event) => patch({ ipTagId: event.target.value })}>
-          <option value="">不設定</option>
-          {ipTags.map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
-        </select>
-      </label>
-      <div className={`office-card-field${mark(!deadline)}`}>
-        <label htmlFor={`deadline-${batch.id}`}>收單時間（台北）</label>
-        <div className="office-deadline-row">
-          <input id={`deadline-${batch.id}`} value={form.deadlineInput} placeholder="例 12/31 2359" autoComplete="off"
-            onChange={(event) => patch({ deadlineInput: event.target.value })} />
-          {([["today", "今天"], ["tomorrow", "明天"], ["sunday", "週日"], ["monthEnd", "月底"]] as const).map(([kind, label]) => (
-            <button key={kind} type="button" onClick={() => patch({ deadlineInput: formatDeadline(deadlineShortcut(kind)).replace(/（.）/, " ") })}>{label}</button>
-          ))}
-        </div>
-        {form.deadlineInput.trim() && (deadline
-          ? <small className={deadlinePassed(deadline) ? "office-wizard-warn" : "office-deadline-ok"}>→ {formatDeadline(deadline)}{deadlinePassed(deadline) ? "（這個時間已經過了）" : ""}</small>
-          : <small className="office-wizard-warn">看不懂這個時間，請照「12/31 2359」這樣打</small>)}
-      </div>
-      <div className={`office-card-field${mark(!shipOk)}`}>
-        <span>日本出貨</span>
+      <p>上架設定：我先幫你填好能猜的，看一下要不要改。</p>
+      <div className="office-card-field" role="radiogroup" aria-label="類型">
+        <span>類型</span>
         <div className="office-ship-row">
-          <input inputMode="numeric" aria-label="出貨年" placeholder="年" value={form.shipYear} disabled={form.shipUnknown} onChange={(event) => patch({ shipYear: digits(event.target.value).slice(0, 4) })} />
-          <span>年</span>
-          <input inputMode="numeric" aria-label="出貨月" placeholder="月" value={form.shipMonth} disabled={form.shipUnknown} onChange={(event) => patch({ shipMonth: digits(event.target.value).slice(0, 2) })} />
-          <span>月</span>
-          <label className="office-inline-check"><input type="checkbox" checked={form.shipUnknown} onChange={(event) => {
-            const ship = nextMonth();
-            patch(event.target.checked ? { shipUnknown: true, shipYear: "", shipMonth: "" } : { shipUnknown: false, shipYear: String(ship.year), shipMonth: String(ship.month) });
-          }} />還不知道</label>
-        </div>
-      </div>
-      <div className="office-card-field" role="radiogroup" aria-label="預購類型">
-        <span>預購類型</span>
-        <div className="office-ship-row">
-          {([["short_term", "短期"], ["long_term", "長期"]] as const).map(([value, label]) => (
-            <label key={value} className="office-inline-check"><input type="radio" name={`term-${batch.id}`} checked={form.preorderType === value} onChange={() => patch({ preorderType: value })} />{label}</label>
+          {([["preorder", "預購"], ["stock", "現貨"]] as const).map(([value, label]) => (
+            <label key={value} className="office-inline-check"><input type="radio" name={`type-${batch.id}`} checked={form.productType === value} onChange={() => patch({ productType: value })} />{label}</label>
           ))}
         </div>
       </div>
-      <div className="office-card-field">
-        <span>系列主圖</span>
-        <div className="office-cover-row">
-          <span className="office-cover-thumb">{preview ? <Thumb url={preview} alt="系列主圖" /> : "沒有圖"}</span>
-          <small>{file ? `自己上傳：${file.file.name}（按確定才會上傳）` : form.cover.source === "auto" ? "預設：第一個勾選商品的主圖" : form.cover.source === "upload" ? "自己上傳的圖" : "從抓到的圖選"}</small>
-          <button type="button" onClick={() => setPicking(true)}>選圖</button>
+      {preorder && (
+        <div className={`office-card-field${mark(existingMissing)}`} role="radiogroup" aria-label="系列">
+          <span>系列</span>
+          <div className="office-series-choice">
+            <label className="office-inline-check"><input type="radio" name={`mode-${batch.id}`} checked={form.mode === "existing"} onChange={() => patch({ mode: "existing" })} />既有系列</label>
+            {form.mode === "existing" && (
+              <select aria-label="既有系列" value={form.existingId} onChange={(event) => patch({ existingId: event.target.value })}>
+                <option value="">選既有系列…</option>
+                {meta.series.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            )}
+            <label className="office-inline-check"><input type="radio" name={`mode-${batch.id}`} checked={form.mode === "new"} onChange={() => patch({ mode: "new" })} />新開系列</label>
+          </div>
         </div>
-      </div>
+      )}
+      {isNew && <>
+        <label className={`office-card-field${mark(Boolean(nameProblem))}`}>系列名稱
+          <input value={form.name} maxLength={100} onChange={(event) => patch({ name: event.target.value })} />
+          {nameProblem && (tried || trimmed) && <small className="office-wizard-warn">{nameProblem}</small>}
+        </label>
+        <label className="office-card-field">對應 IP
+          <select value={form.ipTagId} onChange={(event) => patch({ ipTagId: event.target.value })}>
+            <option value="">不設定</option>
+            {ipTags.map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
+          </select>
+        </label>
+        <div className={`office-card-field${mark(!deadline)}`}>
+          <label htmlFor={`deadline-${batch.id}`}>收單時間（台北）</label>
+          <div className="office-deadline-row">
+            <input id={`deadline-${batch.id}`} value={form.deadlineInput} placeholder="例 12/31 2359" autoComplete="off"
+              onChange={(event) => patch({ deadlineInput: event.target.value })} />
+            {([["today", "今天"], ["tomorrow", "明天"], ["sunday", "週日"], ["monthEnd", "月底"]] as const).map(([kind, label]) => (
+              <button key={kind} type="button" onClick={() => patch({ deadlineInput: formatDeadline(deadlineShortcut(kind)).replace(/（.）/, " ") })}>{label}</button>
+            ))}
+          </div>
+          {form.deadlineInput.trim() && (deadline
+            ? <small className={deadlinePassed(deadline) ? "office-wizard-warn" : "office-deadline-ok"}>→ {formatDeadline(deadline)}{deadlinePassed(deadline) ? "（這個時間已經過了）" : ""}</small>
+            : <small className="office-wizard-warn">看不懂這個時間，請照「12/31 2359」這樣打</small>)}
+        </div>
+        <div className={`office-card-field${mark(!shipOk)}`}>
+          <span>日本出貨</span>
+          <div className="office-ship-row">
+            <input inputMode="numeric" aria-label="出貨年" placeholder="年" value={form.shipYear} disabled={form.shipUnknown} onChange={(event) => patch({ shipYear: digits(event.target.value).slice(0, 4) })} />
+            <span>年</span>
+            <input inputMode="numeric" aria-label="出貨月" placeholder="月" value={form.shipMonth} disabled={form.shipUnknown} onChange={(event) => patch({ shipMonth: digits(event.target.value).slice(0, 2) })} />
+            <span>月</span>
+            <label className="office-inline-check"><input type="checkbox" checked={form.shipUnknown} onChange={(event) => {
+              const ship = nextMonth();
+              patch(event.target.checked ? { shipUnknown: true, shipYear: "", shipMonth: "" } : { shipUnknown: false, shipYear: String(ship.year), shipMonth: String(ship.month) });
+            }} />還不知道</label>
+          </div>
+        </div>
+        <div className="office-card-field" role="radiogroup" aria-label="預購類型">
+          <span>預購類型</span>
+          <div className="office-ship-row">
+            {([["short_term", "短期"], ["long_term", "長期"]] as const).map(([value, label]) => (
+              <label key={value} className="office-inline-check"><input type="radio" name={`term-${batch.id}`} checked={form.preorderType === value} onChange={() => patch({ preorderType: value })} />{label}</label>
+            ))}
+          </div>
+        </div>
+        <div className="office-card-field">
+          <span>系列主圖</span>
+          <div className="office-cover-row">
+            <span className="office-cover-thumb">{preview ? <Thumb url={preview} alt="系列主圖" /> : "沒有圖"}</span>
+            <small>{file ? `自己上傳：${file.file.name}（按確定才會上傳）` : form.cover.source === "auto" ? "預設：第一個勾選商品的主圖" : form.cover.source === "upload" ? "自己上傳的圖" : "從抓到的圖選"}</small>
+            <button type="button" onClick={() => setPicking(true)}>選圖</button>
+          </div>
+        </div>
+      </>}
       {tried && missing.length > 0 && <p className="office-wizard-warn">還沒填好：{missing.join("、")}</p>}
       {error && <p className="office-import-warning" role="alert">{error}</p>}
       <div className="office-wizard-buttons">
-        <button type="button" className="is-main" disabled={Boolean(busy) || (tried && missing.length > 0)} onClick={() => void confirm()}>{busy || "確定"}</button>
+        <button type="button" className="is-main" disabled={Boolean(busy) || (tried && missing.length > 0)} onClick={() => void confirm()}>{busy || "確定，打開商品表"}</button>
       </div>
-      <button type="button" className="office-wizard-back" disabled={Boolean(busy)} onClick={() => { leaving.current = true; void onSave(toPlan({ step: "series" })); }}>← 回上一題</button>
       {picking && <CoverPicker batch={batch} cover={form.cover}
         onPick={(cover) => { if (file) URL.revokeObjectURL(file.url); setFile(null); patch({ cover }); }}
         onFile={(picked) => {
@@ -499,9 +521,9 @@ function SeriesCard({ batch, plan, meta, onSave }: { batch: OfficeBatch; plan: O
 // ---------- 商品確認表 ----------
 
 function defaultItem(product: OfficeProduct, duplicate: boolean): ItemForm {
-  const cover = product.coverImage && product.images.includes(product.coverImage) ? product.coverImage : product.images[0];
+  const cover = defaultCover(product);
   return {
-    include: !duplicate, allowDuplicate: false, name: product.name || product.originalName,
+    include: !duplicate, allowDuplicate: false, name: product.name || nameWithoutNotes(product.originalName),
     jpy: product.jpy ? String(product.jpy) : "", cost: "", costTouched: false, twd: product.twd ? String(product.twd) : "",
     limit: "", quantity: "", ipTagIds: [], categoryTagIds: [], description: product.description, images: cover ? [cover] : [],
   };
@@ -523,9 +545,12 @@ function initialForm(batch: OfficeBatch, duplicates: Set<string>, lastRate: numb
 }
 
 function Thumb({ url, alt }: { url: string; alt: string }) {
-  const [src, setSrc] = useState(url);
+  // 直接讀不到（防盜連）才改走代理。記的是「哪個網址失敗」而不是圖片網址本身：
+  // 換主圖時 url 一變就馬上顯示新圖（以前用 useState(url) 記住第一次的網址，換了也不會更新）。
+  const [failed, setFailed] = useState("");
+  const src = failed === url ? proxiedImage(url) : url;
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => { if (src === url) setSrc(proxiedImage(url)); }} />;
+  return <img key={url} src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => { if (failed !== url) setFailed(url); }} />;
 }
 
 function TagPicker({ label, tags, value, onChange, yellow }: { label: string; tags: Tag[]; value: string[]; onChange: (next: string[]) => void; yellow?: boolean }) {
@@ -624,7 +649,10 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
   }, [draft, meta, batch]);
 
   useEffect(() => {
-    if (draft && !publishStarted(batch)) try { localStorage.setItem(formKey(batch.id), JSON.stringify(draft)); } catch { /* 存不了就算了 */ }
+    if (draft && !publishStarted(batch)) {
+      try { localStorage.setItem(formKey(batch.id), JSON.stringify(draft)); } catch { /* 存不了就算了 */ }
+      formChanged();
+    }
   }, [draft, batch]);
 
   const duplicates = useMemo(() => new Set(meta?.duplicates ?? []), [meta]);
@@ -655,10 +683,10 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
   }
 
   function editSeries() {
-    // 回到聊天框：選既有系列的回到「哪個系列」，新開的回到系列設定卡
-    const step: SeriesPlanStep = type !== "preorder" ? "type" : plan.mode === "new" ? "card" : "series";
+    // 回到聊天框：在最下面放上架設定卡
     dialog.current?.close();
-    void batchAction({ action: "plan", id: batch.id, plan: { ...plan, step } }).catch(() => undefined);
+    showSetup(batch);
+    void batchAction({ action: "plan", id: batch.id, plan: { ...plan, step: "card" } }).catch(() => undefined);
   }
 
   async function confirm() {
@@ -700,7 +728,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
       await batchAction({ action: "discard", id: batch.id });
       removeBatch(batch.id);
       try { localStorage.removeItem(formKey(batch.id)); } catch { /* 無妨 */ }
-      setUi({ wizardId: "", tableId: "" });
+      setUi({ tableId: "" });
       onClose();
     } catch (error) { setMessage(error instanceof Error ? error.message : "移除失敗。"); }
   }
@@ -729,7 +757,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
 
       {metaError && <p className="office-import-warning" role="alert">{metaError}</p>}
       {!form && !metaError && <p role="status">正在讀取後台的系列和標籤…</p>}
-      {form && !type && <p className="office-publish-hint">還沒選預購或現貨，請先回聊天框回答糯糯的問題。</p>}
+      {form && !type && <p className="office-publish-hint">還沒選預購或現貨，請先回聊天框填糯糯的上架設定卡。</p>}
 
       {form && type && <>
         <div className="office-plan-bar">
@@ -738,7 +766,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
               {plan.mode === "new" && <small>收單 {formatDeadline(plan.deadline)}｜{shipText(plan)}出貨｜{plan.preorderType === "long_term" ? "長期" : "短期"}｜無折扣</small>}</>
             : <>這批上架成<strong>現貨</strong></>}</span>
           <button type="button" className="office-text-button" disabled={locked || seriesLocked} title={seriesLocked ? "系列已經建立，不能再改" : undefined} onClick={editSeries}>
-            {type === "preorder" ? "修改系列設定" : "改成預購"}
+            修改上架設定
           </button>
         </div>
 
@@ -771,7 +799,8 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
               const duplicate = duplicates.has(product.id) && !batch.publish?.items.some((entry) => entry.productId === product.id);
               const editable = !locked && !done && item.include;
               const open = Boolean(expanded[product.id]) || Boolean(result && !result.ok);
-              const nameYellow = !item.name.trim() || (!product.translated && item.name === product.originalName);
+              const nameYellow = !item.name.trim() || (!product.translated && (item.name === product.originalName || item.name === nameWithoutNotes(product.originalName)));
+              const priceNote = done ? "" : priceWarning(product, Number(item.jpy) || null);
               return (
                 <div key={product.id} id={`office-card-${product.id}`} role="row"
                   className={`office-prow${item.include ? "" : " is-off"}${missing.length ? " is-incomplete" : ""}${done ? " is-done" : ""}`}>
@@ -791,7 +820,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
                     <span className="office-pcell-label">商品名稱{!product.translated && "（AI 沒翻譯，先保留日文）"}</span>
                     <input value={item.name} maxLength={200} disabled={!editable} onChange={(event) => patchItem(product.id, { name: event.target.value })} />
                   </label>
-                  <label className={`office-pcell${!item.jpy ? " is-yellow" : ""}`} role="cell">
+                  <label className={`office-pcell${!item.jpy || priceNote ? " is-yellow" : ""}`} role="cell">
                     <span className="office-pcell-label">初始價格（日圓）</span>
                     <input inputMode="numeric" value={item.jpy} disabled={!editable} onChange={(event) => {
                       // 定價還是自動算的值時，跟著日圓重算（日幣 × 0.3，四捨五入到十位）
@@ -818,12 +847,13 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
                       {open ? "▴" : "▾"}<span className="office-pcell-more-text">{open ? "收起" : "描述・來源"}</span>
                     </button>
                   </div>
-                  {(duplicate || done || (result && !result.ok) || missing.length > 0) && (
+                  {(duplicate || done || (result && !result.ok) || missing.length > 0 || priceNote) && (
                     <div className="office-prow-notes">
                       {duplicate && <span className="office-pill office-pill--failed">已上架過</span>}
                       {done && <span className="office-pill office-pill--done">已上架</span>}
                       {result && !result.ok && <span className="office-pill office-pill--failed">上架失敗</span>}
                       {missing.length > 0 && <span className="office-card-missing">還沒填：{missing.join("、")}</span>}
+                      {priceNote && <span className="office-card-missing office-price-note">{priceNote}</span>}
                       {duplicate && item.include && !done && (
                         <label className="office-dup"><input type="checkbox" checked={item.allowDuplicate} disabled={locked} onChange={(event) => patchItem(product.id, { allowDuplicate: event.target.checked })} />這個來源已經上架過，仍要再上架一筆</label>
                       )}
@@ -911,6 +941,7 @@ function StockCards({ batch, form, locked, duplicates, ipTags, categoryTags, pat
             )}
             {result && !result.ok && <p className="office-card-error">{result.error}</p>}
             {missing.length > 0 && <p className="office-card-missing">還沒填：{missing.join("、")}</p>}
+            {!done && priceWarning(product, product.jpy) && <p className="office-card-missing office-price-note">日圓價格 {product.jpy ?? "沒抓到"}：{priceWarning(product, product.jpy)}</p>}
             <div className="office-strip" role="group" aria-label={`${product.originalName} 的圖片，點一下勾選`}>
               {product.images.length ? product.images.map((image, imageIndex) => {
                 const on = item.images.includes(image);
@@ -924,7 +955,7 @@ function StockCards({ batch, form, locked, duplicates, ipTags, categoryTags, pat
               }) : <span className="office-strip-empty">莓莓沒有抓到圖片</span>}
             </div>
             <fieldset className="office-grid office-card-fields" disabled={!editable}>
-              <label className={`office-field office-span-2${!item.name.trim() || (!product.translated && item.name === product.originalName) ? " is-yellow" : ""}`}>
+              <label className={`office-field office-span-2${!item.name.trim() || (!product.translated && (item.name === product.originalName || item.name === nameWithoutNotes(product.originalName))) ? " is-yellow" : ""}`}>
                 商品名稱{!product.translated && <small>（AI 沒翻譯成功，先保留日文）</small>}
                 <input value={item.name} maxLength={200} onChange={(event) => patchItem(product.id, { name: event.target.value })} />
               </label>
@@ -1049,7 +1080,7 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
           const asking = batch.status === "ready" && plan.step !== "done" && !publishStarted(batch);
           const label = batch.status === "publishing"
             ? interrupted(batch) ? "上架中斷" : `上架中 ${done}/${total}`
-            : asking && plan.step !== "type" ? "設定系列中" : batchStatusLabels[batch.status];
+            : asking && plan.step !== "type" ? "設定中" : batchStatusLabels[batch.status];
           return (
             <li key={batch.id}>
               <button type="button" className="office-batch-card" onClick={() => open(batch)}>

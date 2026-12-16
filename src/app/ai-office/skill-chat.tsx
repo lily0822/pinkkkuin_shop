@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { ProductDraftTool, WorkSettings } from "./work-tools";
 import StrawberryCollect, { type CollectHandle } from "./strawberry-collect";
 import GlassesPublish, { GlassesWizard } from "./glasses-publish";
+import { listenChat, type ChatPost } from "./office-chat-bus";
 import MatchaLogin from "./matcha-login";
 import { OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
 import { containsCardNumber } from "./chat-input";
@@ -15,12 +16,20 @@ import {
 } from "./skill-learning";
 
 type Teaching = { draft: OfficeSkill; original?: OfficeSkill; review: boolean };
-type Message = { role: "user" | "assistant"; text: string; draft?: ProductDraft; taskId?: string };
+// 聊天紀錄只有這一條：使用者打的字、企鵝的回覆、糯糯的設定卡、批次單通知、上架結果
+// 都是其中一筆，照發生時間（at）接在最後面，一起存進 sessionStorage。
+type Message = {
+  role: "user" | "assistant"; text: string; draft?: ProductDraft; taskId?: string;
+  at?: number; kind?: "wizard"; batchId?: string;
+};
 type ChatSession = { messages: Message[]; teaching?: Teaching; pendingSkill?: string; tasks?: OfficeTask[] };
 
 const initialSession: ChatSession = { messages: [] };
 
 function reply(text: string): Message { return { role: "assistant", text }; }
+
+// 離最底下這麼近，就當作使用者在看最新訊息，有新訊息時自動捲下去
+const NEAR_BOTTOM_PX = 48;
 
 function productUrls(text: string) {
   return [...new Set((text.match(/https:\/\/[^\s<>"'。。，、；！？（）【】「」]+/gi) || [])
@@ -64,12 +73,17 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
   const [inputNotice, setInputNotice] = useState("");
   const textBox = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
+  const feedContent = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const [unseen, setUnseen] = useState(false);
   const collector = useRef<CollectHandle>(null);
   // 莓莓、糯糯的工位徽章由各自的面板依批次單狀態決定
   const panelOwnsTasks = id === "strawberry" || id === "glasses";
   const panelTask = useCallback((task?: OfficeTask) => onTaskChange(id, task), [id, onTaskChange]);
   const openedRequest = useRef(0);
   const teaching = session.teaching;
+  let lastWizard = -1;
+  session.messages.forEach((message, index) => { if (message.kind === "wizard") lastWizard = index; });
   const tasks = session.tasks ?? [];
   const activeTask = tasks.find((task) => task.state === "working" && !task.acknowledged) ?? tasks.find((task) => !task.acknowledged);
   const storeKey = `pinkkkuin_ai_office_lesson_v1_${id}`;
@@ -90,9 +104,52 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     try { sessionStorage.setItem(storeKey, JSON.stringify(session)); } catch {}
   }, [session, storeKey, loaded]);
 
+  // 聊天框以外發生的事（設定卡、上架結果、批次單通知）也接在聊天紀錄最後面
   useEffect(() => {
-    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [session.messages.length, teaching?.review, chatPending, inputNotice]);
+    if (!loaded) return;
+    return listenChat(id, (posts: ChatPost[]) => setSession((current) => {
+      let messages = current.messages;
+      for (const post of posts) {
+        const last = messages[messages.length - 1];
+        // 同一張批次單的設定卡已經在最下面，就不用再放一張
+        if (post.kind === "wizard" && last?.kind === "wizard" && last.batchId === post.batchId) continue;
+        messages = [...messages, { role: "assistant", text: post.text, kind: post.kind, batchId: post.batchId, at: Date.now() }];
+      }
+      return messages === current.messages ? current : { ...current, messages: messages.slice(-40) };
+    }));
+  }, [id, loaded]);
+
+  // 內容變多時：使用者在看最底下就自動捲下去；正在往上看舊訊息就不打擾，改顯示「有新訊息 ↓」
+  function scrollToBottom() {
+    const box = feed.current;
+    if (!box) return;
+    box.scrollTop = box.scrollHeight;
+    atBottom.current = true;
+    setUnseen(false);
+  }
+  useEffect(() => {
+    const box = feed.current;
+    const content = feedContent.current;
+    if (!box || !content || typeof ResizeObserver === "undefined") return;
+    let lastHeight = content.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      const height = content.offsetHeight;
+      const grew = height > lastHeight;
+      lastHeight = height;
+      if (!grew) return;
+      if (atBottom.current) box.scrollTop = box.scrollHeight;
+      else setUnseen(true);
+    });
+    observer.observe(content);
+    box.scrollTop = box.scrollHeight;
+    return () => observer.disconnect();
+  }, []);
+  function onFeedScroll() {
+    const box = feed.current;
+    if (!box) return;
+    atBottom.current = box.scrollHeight - box.scrollTop - box.clientHeight <= NEAR_BOTTOM_PX;
+    if (atBottom.current) setUnseen(false);
+  }
 
   useEffect(() => { if (!panelOwnsTasks) onTaskChange(id, activeTask); }, [activeTask, id, onTaskChange, panelOwnsTasks]);
 
@@ -101,7 +158,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     const task = session.tasks?.find((item) => item.id === taskRequest.id);
     if (!task) return;
     openedRequest.current = taskRequest.sequence;
-    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+    scrollToBottom();
     textBox.current?.focus();
   }, [id, session.tasks, taskRequest]);
 
@@ -110,7 +167,8 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
   }
 
   function append(messages: Message[], changes: Partial<ChatSession> = {}) {
-    setSession((current) => ({ ...current, ...changes, messages: [...current.messages, ...messages].slice(-40) }));
+    const at = Date.now();
+    setSession((current) => ({ ...current, ...changes, messages: [...current.messages, ...messages.map((message) => ({ at, ...message }))].slice(-40) }));
   }
 
   function editSkill(skill: OfficeSkill) {
@@ -151,7 +209,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     append([message]);
     setChatPending(true);
     try {
-      const messages = [...session.messages.slice(-15), message].map(({ role, text }, index, items) => ({
+      const messages = [...session.messages.filter((item) => !item.kind).slice(-15), message].map(({ role, text }, index, items) => ({
         role, text: index === items.length - 1 ? text : text.slice(0, 2400),
       })).filter(({ text }) => !containsCardNumber(text));
       const response = await fetch("/api/ai-office/chat", {
@@ -193,6 +251,9 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     }
     setInputNotice("");
     setInput("");
+    // 自己送出的訊息一定要看得到：捲回最下面
+    atBottom.current = true;
+    setUnseen(false);
     const messages: Message[] = [{ role: "user", text }];
     const start = text.match(/^現在教你一個新技能\s*[:：]\s*([^\n]+)(?:\n([\s\S]*))?$/);
     const edit = text.match(/^修改(?:技能)?\s*[:：]?\s*(.+)$/);
@@ -284,7 +345,9 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       {id === "strawberry" && <StrawberryCollect ref={collector} onTask={panelTask} />}
       {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={taskRequest} />}
       {id === "matcha" && <MatchaLogin />}
-      <div ref={feed} className="office-skill-feed" role="log" aria-label="聊天紀錄">
+      <div className="office-feed-wrap">
+      <div ref={feed} className="office-skill-feed" role="log" aria-label="聊天紀錄" onScroll={onFeedScroll}>
+      <div ref={feedContent} className="office-feed-content">
         {!panelOwnsTasks && !!tasks.length && <details className="office-task-history">
           <summary>任務紀錄</summary>
           <ul>{tasks.map((task) => <li key={task.id}>
@@ -293,14 +356,20 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
           </li>)}</ul>
         </details>}
         {session.messages.length === 0 && <p>{id === "strawberry" ? `嗨，我是${name}。把商品網址貼給我（一次 3 個以內最順），我抓好會整理成批次單交給糯糯。`
-          : id === "glasses" ? `嗨，我是${name}。莓莓交來的批次單會排在上面，點一張，我會在這裡一題一題問系列設定，問完再打開商品表。` : `嗨，我是${name}。想聊聊，或一起處理什麼工作？`}</p>}
-        {session.messages.map((message, index) => (
-          <article className={`office-chat-message ${message.role}`} key={`${session.messages.length < 40 ? index : index - 40}:${message.text}`}>
-            <p className="office-preserve-lines">{message.text}</p>
-            {message.draft && <DraftResult draft={message.draft} />}
-          </article>
-        ))}
-        {id === "glasses" && <GlassesWizard />}
+          : id === "glasses" ? `嗨，我是${name}。莓莓交來的批次單會排在上面，點一張，我會在這裡給你一張上架設定卡，填好就打開商品表。` : `嗨，我是${name}。想聊聊，或一起處理什麼工作？`}</p>}
+        {session.messages.map((message, index) => {
+          const key = `${message.at ?? 0}:${index}:${message.kind ?? ""}${message.batchId ?? ""}`;
+          // 最新的一張設定卡可以操作；更早的只留一行文字
+          if (message.kind === "wizard" && id === "glasses" && index === lastWizard) {
+            return <GlassesWizard key={key} batchId={message.batchId ?? ""} fallback={message.text} />;
+          }
+          return (
+            <article className={`office-chat-message ${message.role}`} key={key}>
+              <p className="office-preserve-lines">{message.text}</p>
+              {message.draft && <DraftResult draft={message.draft} />}
+            </article>
+          );
+        })}
         {chatPending && <p className="office-chat-message assistant" role="status">正在回覆…</p>}
         {inputNotice && <p className="office-chat-message assistant" role="alert">{inputNotice}</p>}
         {teaching?.review && (
@@ -334,6 +403,9 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
             </div>
           </section>
         )}
+      </div>
+      </div>
+      {unseen && <button type="button" className="office-new-messages" onClick={scrollToBottom}>有新訊息 ↓</button>}
       </div>
       <form className="office-skill-composer" onSubmit={send}>
         <textarea aria-label="聊天訊息" placeholder="跟我聊聊，或告訴我想做什麼…" rows={2} maxLength={12000}

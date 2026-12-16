@@ -14,7 +14,7 @@ import { listBackendCategories } from "@/lib/backend/category-sync";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { containsCardNumber } from "@/app/ai-office/chat-input";
 import {
-  emptySeriesPlan, OFFICE_BATCH_PRODUCT_LIMIT, OFFICE_BATCH_URL_LIMIT, SERIES_PLAN_STEPS, twdFromYen,
+  emptySeriesPlan, nameNotes, nameWithoutNotes, OFFICE_BATCH_PRODUCT_LIMIT, OFFICE_BATCH_URL_LIMIT, priceWarning, SERIES_PLAN_STEPS, twdFromYen,
   type OfficeBatch, type OfficeSeriesCover, type OfficeSeriesPlan, type OfficeProduct, type OfficePublishItem, type OfficePublishState, type OfficeSeriesDraft, type OfficeSource,
 } from "@/app/ai-office/office-batch-types";
 
@@ -105,7 +105,7 @@ function parseUrls(value: unknown) {
 async function translateMissing(request: NextRequest, products: OfficeProduct[], withSeries = false) {
   const pending = products.filter((product) => !product.translated && !product.name);
   if (!pending.length) return { products, failed: 0, seriesName: "" };
-  const { names, seriesName } = await translateBatch(gatewayToken(request), pending.map((product) => product.originalName), withSeries);
+  const { names, seriesName } = await translateBatch(gatewayToken(request), pending.map((product) => nameWithoutNotes(product.originalName)), withSeries);
   const translated = new Map(pending.map((product, index) => [product.id, names[index]]));
   let failed = 0;
   const next = products.map((product) => {
@@ -146,16 +146,20 @@ async function extract(request: NextRequest, batch: OfficeBatch, sourceUrl: stri
         twd: twdFromYen(item.jpy),
         images: item.images.slice(0, 20),
         coverImage: item.coverImage,
-        description: item.description,
+        // 品名裡的【…】說明搬到描述最前面
+        description: [...nameNotes(item.originalName), item.description].filter(Boolean).join("\n").slice(0, 2000),
         variantLabel: item.variantLabel,
         seriesName: item.seriesName,
+        ...(item.priceNote ? { priceNote: item.priceNote } : {}),
       }));
       products = [...products, ...added];
       const missing = added.filter((item) => item.jpy === null).length;
+      const doubtful = added.filter((item) => priceWarning(item, item.jpy)).length;
       sources[index] = {
         url: sourceUrl, status: "done", count: added.length,
         reason: [
           missing ? `${missing} 筆沒有抓到價格` : "",
+          doubtful ? `${doubtful} 筆價格要確認` : "",
           added.some((item) => !item.images.length) ? "有商品沒有圖片" : "",
           result.products.length > added.length && room < result.products.length ? `一批最多 ${OFFICE_BATCH_PRODUCT_LIMIT} 筆商品` : "",
         ].filter(Boolean).join("；") || undefined,

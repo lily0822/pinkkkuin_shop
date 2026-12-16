@@ -762,3 +762,17 @@
   .office-minimize { min-height: 44px; min-width: 64px; }
   .office-resume .office-primary { min-height: 44px; flex: 1 1 100%; }
 }
+
+/* 聊天紀錄：所有訊息排在同一條時間線；往上看舊訊息時有新訊息就顯示提示鈕 */
+.office-feed-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.office-new-messages { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); min-height: 44px; padding: 0 18px; border: 1px solid #be5673; border-radius: 999px; background: #be5673; color: #fff; font-size: 14px; font-weight: 800; box-shadow: 0 4px 12px rgb(120 40 70 / 25%); cursor: pointer; }
+
+/* 👓 糯糯第三輪：上架設定卡的系列選擇、價格警告 */
+.office-series-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.office-series-choice select { flex: 1 1 200px; min-width: 0; min-height: 40px; padding: 4px 10px; border: 1px solid #d6a6ad; border-radius: 10px; background: #fff; color: #5b3041; font-size: 15px; }
+.office-card-field.is-missing .office-series-choice select { border-color: #d9534f; background: #fff1f0; }
+.office-price-note { display: inline-block; padding: 2px 8px; border: 1px solid #e8c547; border-radius: 6px; background: #fff6c9; }
+@media (max-width: 720px) {
+  .office-series-choice { flex-direction: column; align-items: stretch; }
+  .office-series-choice select { flex: none; min-height: 44px; font-size: 16px; }
+}

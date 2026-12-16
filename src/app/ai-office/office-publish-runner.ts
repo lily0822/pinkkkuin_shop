@@ -2,7 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 import { batchAction } from "./office-batches-client";
-import type { OfficeBatch } from "./office-batch-types";
+import { batchLabel, type OfficeBatch } from "./office-batch-types";
+import { postToChat } from "./office-chat-bus";
 
 // 糯糯的上架迴圈（一筆一筆呼叫 publish-item）。放在模組層級、不綁在商品表
 // 元件上：商品表縮小／關掉、切到其他企鵝都會繼續跑；只有整個辦公室分頁
@@ -67,6 +68,8 @@ export async function runPublish(batch: OfficeBatch) {
   } catch (error) {
     set(batch.id, { message: error instanceof Error ? `上架中斷：${error.message}` : "上架中斷，請再按「繼續上架」。" });
   } finally {
+    // 結果也放進糯糯的聊天紀錄，跟其他訊息照時間排
+    postToChat("glasses", { text: `${batchLabel(batch)} ${runs[batch.id]?.message ?? ""}`.trim() });
     set(batch.id, { running: false, label: "", finishedAt: Date.now() });
     if (!Object.values(runs).some((run) => run.running)) window.removeEventListener("beforeunload", warnBeforeLeave);
   }

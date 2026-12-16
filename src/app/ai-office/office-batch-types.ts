@@ -46,7 +46,29 @@ export type OfficeProduct = {
   description: string;
   variantLabel?: string;
   seriesName?: string;
+  // 價格有疑慮的原因（例如網站回的不是日圓），糯糯的表格標黃色
+  priceNote?: string;
 };
+
+// 吉伊卡哇等網站把「【予約・数量限定】」「【キャンペーン対象外】」這類說明寫在品名裡：
+// 翻成中文品名前拿掉，改放進商品描述。
+const NAME_NOTES = /【[^】]*】/g;
+
+export function nameNotes(name: string) {
+  return name.match(NAME_NOTES) ?? [];
+}
+
+export function nameWithoutNotes(name: string) {
+  const cleaned = name.replace(NAME_NOTES, " ").replace(/[\s　]+/g, " ").trim();
+  return cleaned || name;
+}
+
+/** 價格要不要標黃色：幣別有問題，或日本網站的價格低於 ¥100。 */
+export function priceWarning(product: Pick<OfficeProduct, "priceNote">, jpy: number | null) {
+  if (product.priceNote) return product.priceNote;
+  if (jpy !== null && jpy < 100) return "價格可能不對（低於 ¥100），請到官網確認。";
+  return "";
+}
 
 export type OfficeSeriesDraft =
   | { mode: "existing"; id: string }

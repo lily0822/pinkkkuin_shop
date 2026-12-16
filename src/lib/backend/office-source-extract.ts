@@ -3,9 +3,9 @@ import "server-only";
 // 莓莓的採集程式：6 個網站各一套讀法，全部用程式解析，不用 AI。
 //
 //   shopdisney.disney.co.jp        商品頁 JSON-LD／頁面欄位（官網常擋自動讀取，擋住時請使用者另存 HTML）
-//   chiikawamarket.jp              Shopify：/products/{handle}.js
-//   nagano-market.jp（含 /zh-hant） Shopify：去掉語系路徑讀 /products/{handle}.js，拿日文原名
-//   chiikawamogumogu.shop          Shopify：/products/{handle}.js
+//   chiikawamarket.jp              Shopify：/products/{handle}.json（指定日本／日圓）
+//   nagano-market.jp（含 /zh-hant） Shopify：去掉語系路徑讀 /products/{handle}.json，拿日文原名
+//   chiikawamogumogu.shop          Shopify：/products/{handle}.json
 //   chiikawa-pocket-goods-store.com 自架前台（Shopify 後端），商品頁有 JSON-LD
 //   www.sanrio.co.jp               新聞頁一頁多商品拆多筆；商品列表頁用官網公開的 wp-json 取得新聞頁網址
 //
@@ -28,6 +28,8 @@ export type ExtractedProduct = {
   variantLabel?: string;
   // 來源頁面上的系列名（三麗鷗新聞頁標題），糯糯問系列名稱時 AI 不能用就拿這個
   seriesName?: string;
+  // 價格有疑慮（例如網站回的不是日圓），畫面上標黃色
+  priceNote?: string;
 };
 
 export type ExtractResult =
@@ -140,26 +142,36 @@ function shopifyCollection(url: URL) {
   return url.pathname.match(/^(?:\/[a-z]{2}(?:-[a-z]+)?)?\/collections\/([^/?#]+)\/?$/i)?.[1] ?? null;
 }
 
+// Shopify 會依連線地區換幣別（Vercel 在美國就回美元）。一律帶 country=JP＆currency=JPY，
+// 並讀 .json（不是 .js）：.json 的每個款式都附 price_currency，可以確認真的是日圓。
+const SHOPIFY_JAPAN = "country=JP&currency=JPY";
+
+function notYen(currency: string) {
+  return `網站回傳的價格是 ${currency}，不是日圓，沒有存價格，請到官網確認日圓價格後手動填。`;
+}
+
 function shopifyFromJson(data: unknown, sourceUrl: string, base: URL): ExtractedProduct[] {
-  const shop = record(data);
+  const shop = record(record(data).product);
   const title = text(shop.title);
   if (!title || !Array.isArray(shop.variants)) throw new Error("商品資料格式不符。");
-  const images = [...new Set(array(shop.images).map((image) => cleanImage(text(image) || text(record(image).src), base)).filter(Boolean))];
-  // Shopify Ajax 的價格是最小單位（日圓 ×100）
-  const minor = (value: unknown) => {
-    const amount = Number(value);
-    return Number.isFinite(amount) && amount > 0 ? yen(Math.round(amount / 100)) : null;
-  };
+  const imageRows = array(shop.images).map((image) => record(image));
+  const images = [...new Set(imageRows.map((image) => cleanImage(text(image.src), base)).filter(Boolean))];
+  const imageById = new Map(imageRows.map((image) => [String(image.id), cleanImage(text(image.src), base)]));
+  // .json 的價格是一般單位的字串（"3080.00"），幣別在 price_currency
+  const currencies = new Set<string>();
   const variants = shop.variants.map((item) => {
     const row = record(item);
-    const image = cleanImage(text(record(row.featured_image).src), base);
-    if (image && !images.includes(image)) images.push(image);
-    return { name: text(row.public_title) || text(row.title), jpy: minor(row.price), image };
+    const currency = text(row.price_currency).toUpperCase();
+    if (currency) currencies.add(currency);
+    const image = imageById.get(String(row.image_id)) || "";
+    return { name: text(row.title), jpy: currency === "JPY" ? yen(row.price) : null, image };
   });
+  const other = [...currencies].find((currency) => currency !== "JPY");
   return splitVariants({
-    sourceUrl, originalName: title.slice(0, 240), jpy: minor(shop.price) ?? variants[0]?.jpy ?? null,
-    images, description: htmlToText(text(shop.description)),
-  }, variants);
+    sourceUrl, originalName: title.slice(0, 240), jpy: other ? null : variants[0]?.jpy ?? null,
+    images, description: htmlToText(text(shop.body_html)),
+    ...(other ? { priceNote: notYen(other) } : currencies.size ? {} : { priceNote: "網站沒有標示幣別，請確認價格是日圓。" }),
+  }, other ? variants.map((variant) => ({ ...variant, jpy: null })) : variants);
 }
 
 // 另存的 Shopify 商品頁：名稱／圖片讀 JSON-LD，款式和價格讀頁面裡的
@@ -175,6 +187,13 @@ function shopifyFromHtml(html: string, base: URL): ExtractResult {
     .map((img) => cleanImage($(img).attr("data-src") || ($(img).attr("srcset") || "").split(",").pop()?.trim().split(" ")[0] || $(img).attr("src") || "", base))
     .filter(Boolean);
   if (gallery.length) first = { ...first, images: [...new Set([...first.images, ...gallery])].slice(0, 20) };
+  // 另存網頁時的幣別（在美國等地另存會是美元）
+  const currency = (html.match(/Shopify\.currency\s*=\s*\{\s*"active"\s*:\s*"(\w+)"/)?.[1] || "").toUpperCase();
+  if (currency && currency !== "JPY") {
+    return { kind: "products", products: generic.products.map((product, index) => ({
+      ...(index === 0 ? first : product), jpy: null, priceNote: notYen(currency),
+    })) };
+  }
   const metaText = html.match(/var meta = (\{"product":[\s\S]*?\});\s*\n/)?.[1];
   if (!metaText) return { kind: "products", products: [first, ...generic.products.slice(1)] };
   try {
@@ -195,7 +214,7 @@ async function extractShopify(url: URL): Promise<ExtractResult> {
   const collection = shopifyCollection(url);
   if (collection) {
     const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
-    const data = record(await readJson(`${url.origin}/collections/${collection}/products.json?limit=${OFFICE_BATCH_URL_LIMIT}&page=${page}`));
+    const data = record(await readJson(`${url.origin}/collections/${collection}/products.json?limit=${OFFICE_BATCH_URL_LIMIT}&page=${page}&${SHOPIFY_JAPAN}`));
     const urls = array(data.products).flatMap((item) => {
       const handle = text(record(item).handle);
       return handle ? [`${url.origin}/products/${handle}`] : [];
@@ -207,7 +226,7 @@ async function extractShopify(url: URL): Promise<ExtractResult> {
   if (!handle) throw new Error("請貼商品頁網址（網址裡有 /products/）。");
   // nagano-market.jp/zh-hant/... 也一律讀日文原站的資料，拿日文原名。
   const sourceUrl = `${url.origin}/products/${handle}`;
-  return { kind: "products", products: shopifyFromJson(await readJson(`${sourceUrl}.js`), sourceUrl, url) };
+  return { kind: "products", products: shopifyFromJson(await readJson(`${sourceUrl}.json?${SHOPIFY_JAPAN}`), sourceUrl, url) };
 }
 
 // ---------- 三麗鷗 ----------
@@ -348,10 +367,13 @@ function genericProducts(html: string, base: URL): ExtractResult {
   if (result.kind === "collection") return { kind: "links", urls: result.urls, note: `清單頁找到 ${result.urls.length} 個商品` };
   const $ = load(html);
   const product = result.product;
+  // JSON-LD 只收日圓的價格；頁面標的是別的幣別就說明原因
+  const currency = (html.match(/"priceCurrency"\s*:\s*"(\w+)"/)?.[1] || "").toUpperCase();
+  const priceNote = product.jpy === null && currency && currency !== "JPY" ? notYen(currency) : undefined;
   return {
     kind: "products",
     products: splitVariants({
-      sourceUrl: product.sourceUrl, originalName: product.originalName, jpy: product.jpy, images: product.images,
+      sourceUrl: product.sourceUrl, originalName: product.originalName, jpy: product.jpy, images: product.images, priceNote,
       description: squash($('meta[property="og:description"]').attr("content") || $('meta[name="description"]').attr("content") || "").slice(0, 1500),
     }, product.variants.map((variant) => ({ name: variant.name, jpy: variant.jpy ?? null, image: variant.image }))),
   };

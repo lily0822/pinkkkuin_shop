@@ -4,6 +4,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import { batchAction, useOfficeBatches } from "./office-batches-client";
 import { batchLabel, batchStatusLabels, OFFICE_BATCH_URL_LIMIT, type OfficeBatch, type OfficeSource } from "./office-batch-types";
 import type { OfficeTask } from "./office-tasks";
+import { postToChat } from "./office-chat-bus";
 
 // 🍓 莓莓：採集員。聊天框貼網址 → 建一張批次單 → 一個網址一個網址用程式抓
 // → 品名一次整批翻譯 → 交給糯糯。交出去之後馬上可以接下一批。
@@ -12,6 +13,12 @@ export type CollectReport = { batch: OfficeBatch | null; text: string };
 export type CollectHandle = { collect: (urls: string[]) => Promise<CollectReport> };
 
 const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+/** 交給糯糯時，糯糯的聊天紀錄也記一筆（跟其他訊息照時間排）。 */
+function handOver(batch: OfficeBatch) {
+  if (!batch.products.length) return;
+  postToChat("glasses", { text: `莓莓交來 ${batchLabel(batch)}：${batch.products.length} 件商品。點上面的批次單開始設定。` });
+}
 
 function shortUrl(url: string) {
   try {
@@ -68,7 +75,10 @@ export default function StrawberryCollect({ ref, onTask }: { ref?: Ref<CollectHa
         batch = (await batchAction({ action: "extract", id: batch.id, url: next.url })).batch;
       }
       setRunning((current) => ({ ...current, [batch.id]: "finish" }));
-      if (batch.status === "collecting") batch = (await batchAction({ action: "finish", id: batch.id })).batch;
+      if (batch.status === "collecting") {
+        batch = (await batchAction({ action: "finish", id: batch.id })).batch;
+        if (batch.status === "ready") handOver(batch);
+      }
       return batch;
     } finally {
       runningRef.current.delete(start.id);
@@ -98,7 +108,10 @@ export default function StrawberryCollect({ ref, onTask }: { ref?: Ref<CollectHa
       const result = updated.sources.find((item) => item.url === source.url);
       if (result?.status === "failed") setNotice(`還是讀不到：${result.reason}`);
       else if (updated.status === "collecting" && !runningRef.current.has(updated.id)) await run(updated);
-      else setNotice(`已補抓 ${result?.count ?? 0} 筆，${updated.status === "ready" ? "已交給糯糯" : "批次還在採集中"}。`);
+      else {
+        setNotice(`已補抓 ${result?.count ?? 0} 筆，${updated.status === "ready" ? "已交給糯糯" : "批次還在採集中"}。`);
+        if (updated.status === "ready" && batch.status !== "ready") handOver(updated);
+      }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "上傳失敗，請再試一次。");
     } finally {
