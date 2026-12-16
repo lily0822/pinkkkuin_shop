@@ -1,6 +1,6 @@
-import { randomUUID } from "crypto";
-import { v2 as cloudinary, type UploadApiResponse } from "cloudinary";
+import { v2 as cloudinary } from "cloudinary";
 import { NextRequest, NextResponse } from "next/server";
+import { configureCloudinary, uploadBuffer } from "@/lib/backend/cloudinary-upload";
 
 import {
   backendAuthJsonError,
@@ -66,21 +66,6 @@ async function guardBackendMutation(request: NextRequest) {
   return null;
 }
 
-function requiredEnv(name: string) {
-  const value = process.env[name]?.trim();
-  if (!value) throw new Error(`${name} is not configured.`);
-  return value;
-}
-
-function configureCloudinary() {
-  cloudinary.config({
-    cloud_name: requiredEnv("CLOUDINARY_CLOUD_NAME"),
-    api_key: requiredEnv("CLOUDINARY_API_KEY"),
-    api_secret: requiredEnv("CLOUDINARY_API_SECRET"),
-    secure: true,
-  });
-}
-
 function productFolder(productId: string) {
   const safeId = productId.trim().replace(/[^a-zA-Z0-9_-]/g, "-").replace(/-+/g, "-");
   return `products/${safeId || "draft"}`;
@@ -94,26 +79,6 @@ function uploadFolder(formData: FormData, productId: string) {
 
 function isAllowedPublicId(publicId: string) {
   return publicId.startsWith("products/") || Array.from(ALLOWED_SITE_FOLDERS).some((folder) => publicId.startsWith(`${folder}/`));
-}
-
-function uploadBuffer(buffer: Buffer, folder: string) {
-  return new Promise<UploadApiResponse>((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream(
-      {
-        folder,
-        public_id: randomUUID(),
-        resource_type: "image",
-        overwrite: false,
-      },
-      (error, result) => {
-        if (error) reject(error);
-        else if (!result) reject(new Error("Cloudinary did not return an upload result."));
-        else resolve(result);
-      },
-    );
-
-    stream.end(buffer);
-  });
 }
 
 async function readImageFile(file: File) {

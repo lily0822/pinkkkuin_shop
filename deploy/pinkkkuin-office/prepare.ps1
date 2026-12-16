@@ -1,0 +1,35 @@
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$bundle = Join-Path $repo ('.tmp-office-deploy-' + [guid]::NewGuid().ToString('N'))
+
+New-Item -ItemType Directory -Path $bundle | Out-Null
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Destination $bundle
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tsconfig.json') -Destination $bundle
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'next.config.ts') -Destination $bundle
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app') -Destination $bundle -Recurse
+foreach ($file in 'office.tsx', 'office.css', 'office-tasks.ts', 'todo-board.tsx', 'work-profile.ts', 'work-tools.tsx', 'skill-chat.tsx', 'chat-input.ts', 'skill-learning.ts', 'office-batch-types.ts', 'office-batches-client.ts', 'strawberry-collect.tsx', 'glasses-publish.tsx') {
+    Copy-Item -LiteralPath (Join-Path $repo "src/app/ai-office/$file") -Destination (Join-Path $bundle 'app')
+}
+foreach ($file in @(
+    'app/ai-office/product-url-data.ts',
+    'app/ai-office/chat-input.ts',
+    'app/ai-office/chiikawa-preorder.ts',
+    'app/ai-office/office-batch-types.ts',
+    'app/api/ai-office/chat/route.ts',
+    'app/api/ai-office/batches/route.ts',
+    'app/api/backend/products/url-import/route.ts',
+    'lib/backend-auth.ts', 'lib/backend-security.ts', 'lib/preorder-deadline.ts', 'lib/supabase/service.ts',
+    'lib/backend/cloudinary-upload.ts', 'lib/backend/import-public-file.ts', 'lib/backend/product-series-sync.ts',
+    'lib/backend/product-sync.ts', 'lib/backend/product-url-extract.ts', 'lib/backend/office-source-extract.ts',
+    'lib/backend/category-sync.ts',
+    'lib/office/guard.ts', 'lib/office/ai.ts', 'lib/office/batches.ts', 'lib/office/notify.ts',
+    'lib/push/config.ts', 'lib/push/send.ts', 'lib/push/subscriptions.ts'
+)) {
+    $destination = Join-Path $bundle $file
+    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repo "src/$file") -Destination $destination
+}
+$assets = Join-Path $bundle 'public/ai-office'
+New-Item -ItemType Directory -Path $assets -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $repo 'public/ai-office/office-seated-preview.png') -Destination $assets
+Write-Output $bundle

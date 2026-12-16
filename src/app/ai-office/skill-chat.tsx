@@ -1,0 +1,346 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { ProductDraftTool, WorkSettings } from "./work-tools";
+import StrawberryCollect, { type CollectHandle } from "./strawberry-collect";
+import GlassesPublish from "./glasses-publish";
+import { OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
+import { containsCardNumber } from "./chat-input";
+import { resumeOfficeTask, taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-tasks";
+import type { ProductDraft, WorkProfile } from "./work-profile";
+import {
+  connectionStatus, learnFromReply, missingFields, newSkill, practiceInput,
+  runSkill, skillFields, type OfficeSkill,
+} from "./skill-learning";
+
+type Teaching = { draft: OfficeSkill; original?: OfficeSkill; review: boolean };
+type Message = { role: "user" | "assistant"; text: string; draft?: ProductDraft; taskId?: string };
+type ChatSession = { messages: Message[]; teaching?: Teaching; pendingSkill?: string; tasks?: OfficeTask[] };
+
+const initialSession: ChatSession = { messages: [] };
+
+function reply(text: string): Message { return { role: "assistant", text }; }
+
+function productUrls(text: string) {
+  return [...new Set((text.match(/https:\/\/[^\s<>"'。。，、；！？（）【】「」]+/gi) || [])
+    .map((url) => url.replace(/[\])},.!?;]+$/, ""))
+    .filter((url) => URL.canParse(url) && !new URL(url).username && !new URL(url).password))];
+}
+
+function nextQuestion(skill: OfficeSkill) {
+  const missing = missingFields(skill);
+  if (missing.length === 0) return "我已整理成技能草稿。你可以修改內容、補充細節、試做或儲存。";
+  const questions = missing.slice(0, 1).map(({ key, question }) =>
+    key === "rules" && skill.workflow === "manual" ? "執行時有哪些工作規則要遵守？" : question);
+  return questions[0];
+}
+
+function DraftResult({ draft }: { draft: ProductDraft }) {
+  const [edited, setEdited] = useState(draft);
+  return (
+    <fieldset className="office-skill-card">
+      <legend>可編輯商品草稿</legend>
+      {([["title", "商品名稱"], ["originalName", "原文名稱"], ["variants", "款式"], ["price", "草稿售價 (NT$)"]] as const).map(([key, label]) => (
+        <label key={key}>{label}<input value={edited[key]} onChange={(event) => setEdited({ ...edited, [key]: event.target.value })} /></label>
+      ))}
+      <label>商品描述<textarea rows={3} value={edited.description} onChange={(event) => setEdited({ ...edited, description: event.target.value })} /></label>
+    </fieldset>
+  );
+}
+
+export default function SkillChat({ id, name, profile, onSave, onTaskChange, taskRequest }: {
+  id: string;
+  name: string;
+  profile: WorkProfile;
+  onSave: (profile: WorkProfile) => boolean;
+  onTaskChange: (workstation: string, task?: OfficeTask) => void;
+  taskRequest?: OfficeTaskRequest;
+}) {
+  const [session, setSession] = useState<ChatSession>(initialSession);
+  const [input, setInput] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [chatPending, setChatPending] = useState(false);
+  const [inputNotice, setInputNotice] = useState("");
+  const textBox = useRef<HTMLTextAreaElement>(null);
+  const feed = useRef<HTMLDivElement>(null);
+  const collector = useRef<CollectHandle>(null);
+  // 莓莓、糯糯的工位徽章由各自的面板依批次單狀態決定
+  const panelOwnsTasks = id === "strawberry" || id === "glasses";
+  const panelTask = useCallback((task?: OfficeTask) => onTaskChange(id, task), [id, onTaskChange]);
+  const openedRequest = useRef(0);
+  const teaching = session.teaching;
+  const tasks = session.tasks ?? [];
+  const activeTask = tasks.find((task) => task.state === "working" && !task.acknowledged) ?? tasks.find((task) => !task.acknowledged);
+  const storeKey = `pinkkkuin_ai_office_lesson_v1_${id}`;
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(storeKey);
+      if (saved) {
+        const prior = JSON.parse(saved) as ChatSession;
+        setSession({ ...prior, tasks: (prior.tasks ?? []).map(resumeOfficeTask) });
+      }
+    } catch {}
+    setLoaded(true);
+  }, [storeKey]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    try { sessionStorage.setItem(storeKey, JSON.stringify(session)); } catch {}
+  }, [session, storeKey, loaded]);
+
+  useEffect(() => {
+    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+  }, [session.messages.length, teaching?.review, chatPending, inputNotice]);
+
+  useEffect(() => { if (!panelOwnsTasks) onTaskChange(id, activeTask); }, [activeTask, id, onTaskChange, panelOwnsTasks]);
+
+  useEffect(() => {
+    if (taskRequest?.workstation !== id || openedRequest.current === taskRequest.sequence) return;
+    const task = session.tasks?.find((item) => item.id === taskRequest.id);
+    if (!task) return;
+    openedRequest.current = taskRequest.sequence;
+    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+    textBox.current?.focus();
+  }, [id, session.tasks, taskRequest]);
+
+  function openResult(taskId?: string) {
+    if (tasks.some((item) => item.id === taskId)) textBox.current?.focus();
+  }
+
+  function append(messages: Message[], changes: Partial<ChatSession> = {}) {
+    setSession((current) => ({ ...current, ...changes, messages: [...current.messages, ...messages].slice(-40) }));
+  }
+
+  function editSkill(skill: OfficeSkill) {
+    append([reply(`正在編輯「${skill.name}」。卡片下方會列出變更，儲存後才會更新原技能。`)], {
+      teaching: { draft: { ...skill }, original: skill, review: true },
+    });
+  }
+
+  function perform(skill: OfficeSkill, payload: string, practice = false) {
+    const result = runSkill(skill, payload, profile);
+    if (result.draft) return {
+      ...reply(`${practice ? "範例試做" : `已載入「${skill.name}」`}。草稿已整理，請核對後再發布。`),
+      draft: result.draft,
+    };
+    return reply(result.error ?? "目前無法執行這個技能。");
+  }
+
+  async function collectFromChat(messages: Message[], urls: string[]) {
+    if (urls.length > OFFICE_BATCH_URL_LIMIT) {
+      append([...messages, reply(`我一次最多讀 ${OFFICE_BATCH_URL_LIMIT} 個網址，請分批貼給我。`)]);
+      return;
+    }
+    const target = collector.current;
+    if (!target) {
+      append([...messages, reply("採集面板還沒準備好，請稍等一下再貼一次。")]);
+      return;
+    }
+    append([...messages, reply(`收到 ${urls.length} 個網址，開一張新的批次單開始採集。進度在上面的卡片，抓完會自動交給糯糯。`)]);
+    try {
+      const result = await target.collect(urls);
+      append([{ ...reply(result.text), taskId: result.batch?.id }]);
+    } catch (error) {
+      append([reply(error instanceof Error ? error.message : "採集中斷了，請再貼一次網址。")]);
+    }
+  }
+
+  async function respond(message: Message) {
+    append([message]);
+    setChatPending(true);
+    try {
+      const messages = [...session.messages.slice(-15), message].map(({ role, text }, index, items) => ({
+        role, text: index === items.length - 1 ? text : text.slice(0, 2400),
+      })).filter(({ text }) => !containsCardNumber(text));
+      const response = await fetch("/api/ai-office/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          station: id, name, messages,
+          profile: JSON.stringify({
+            rules: profile.rules,
+            examples: profile.examples.slice(0, 4),
+            jobs: profile.jobs,
+            skills: profile.skills.map(({ name, steps, rules, deliverable }) => ({ name, steps, rules, deliverable })),
+          }).slice(0, 6000),
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) {
+        append([reply(result?.error || "AI 聊天服務暫時無法回應，請稍後再試。")]);
+      } else if (result?.action === "inspect" && Array.isArray(result.urls) && id === "strawberry") {
+        void collectFromChat([], result.urls);
+      } else {
+        append([reply(result?.text || "這次沒有收到回覆，請再傳一次。")]);
+      }
+    } catch {
+      append([reply("剛才連不上 AI 聊天服務，請稍後再試。")]);
+    } finally {
+      setChatPending(false);
+    }
+  }
+
+  function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const text = input.trim();
+    if (!text || !loaded || chatPending) return;
+    if (containsCardNumber(text)) {
+      setInputNotice("請移除信用卡號，再送出訊息。");
+      return;
+    }
+    setInputNotice("");
+    setInput("");
+    const messages: Message[] = [{ role: "user", text }];
+    const start = text.match(/^現在教你一個新技能\s*[:：]\s*([^\n]+)(?:\n([\s\S]*))?$/);
+    const edit = text.match(/^修改(?:技能)?\s*[:：]?\s*(.+)$/);
+    const run = text.match(/^用\s*(.+?)\s*處理這筆資料(?:\s*[:：]\s*|[ \t]*\r?\n|\s*$)([\s\S]*)$/);
+    const urls = productUrls(text);
+
+    if (start) {
+      if (profile.skills.some((skill) => skill.name === start[1].trim())) {
+        append([...messages, reply("這個名稱已有技能。請用「修改技能：技能名稱」開啟變更確認。")]);
+        return;
+      }
+      let draft = newSkill(start[1]);
+      if (start[2]?.trim()) draft = learnFromReply(draft, start[2]);
+      append([...messages, reply(nextQuestion(draft))], { teaching: { draft, review: missingFields(draft).length === 0 }, pendingSkill: undefined });
+      return;
+    }
+    if (edit || run) {
+      const skill = profile.skills.find((item) => item.name === (edit?.[1] ?? run?.[1])?.trim());
+      if (!skill) {
+        append([...messages, reply("這個工位沒有這個名稱的已儲存技能。")]);
+      } else if (edit) {
+        append([...messages, reply("請對照原有內容，確認後再儲存變更。")], {
+          teaching: { draft: { ...skill }, original: skill, review: true },
+          pendingSkill: undefined,
+        });
+      } else {
+        const payload = run?.[2]?.trim() ?? "";
+        append([...messages, payload ? perform(skill, payload) : reply(`已載入「${skill.name}」，請貼上要處理的資料。`)], {
+          pendingSkill: payload ? undefined : skill.id,
+        });
+      }
+      return;
+    }
+    if (session.pendingSkill) {
+      const skill = profile.skills.find((item) => item.id === session.pendingSkill);
+      const result = skill ? perform(skill, text) : reply("找不到這個技能，請重新選擇。");
+      append([...messages, result], { pendingSkill: result.draft || !skill ? undefined : skill.id });
+      return;
+    }
+    if (teaching) {
+      const draft = learnFromReply(teaching.draft, text);
+      append([...messages, reply(nextQuestion(draft))], { teaching: { ...teaching, draft, review: missingFields(draft).length === 0 } });
+      return;
+    }
+    if (id === "strawberry" && urls.length && !text.replace(/https:\/\/\S+/gi, "").trim()) {
+      void collectFromChat(messages, urls);
+      return;
+    }
+    void respond(messages[0]);
+  }
+
+  function saveSkill() {
+    if (!teaching) return;
+    const nameToSave = teaching.draft.name.trim();
+    if (!nameToSave || missingFields(teaching.draft).length) {
+      append([reply("請填好技能名稱、操作步驟、工作規則和交付內容再儲存。")]);
+      return;
+    }
+    const skill = { ...teaching.draft, name: nameToSave };
+    if (profile.skills.some((item) => item.id !== skill.id && item.name === skill.name)) {
+      append([reply("已有同名技能，請換一個名稱。")]);
+      return;
+    }
+    const index = profile.skills.findIndex((item) => item.id === skill.id);
+    const skills = index < 0 ? [...profile.skills, skill] : profile.skills.map((item) => item.id === skill.id ? skill : item);
+    if (onSave({ ...profile, skills })) {
+      append([reply(`「${skill.name}」已儲存。下次可以說「用 ${skill.name} 處理這筆資料」。`)], { teaching: undefined });
+    } else append([reply("瀏覽器無法儲存技能，草稿仍保留在聊天室。")]);
+  }
+
+  return (
+    <>
+      <div className="office-work-toolbar">
+        <div className="office-work-buttons">
+          <WorkSettings name={name} profile={profile} onSave={onSave} onEditSkill={editSkill} />
+          {(id === "strawberry" || profile.jobs.length > 0) && <details className="office-quick-jobs">
+            <summary>常用工作</summary>
+            {id === "strawberry" && <div className="office-quick-jobs-list">
+              <ProductDraftTool profile={profile} />
+              <button type="button" onClick={() => {
+                setInput("現在教你一個新技能：日本新品上架");
+                textBox.current?.focus();
+              }}>帶入教學指令</button>
+            </div>}
+            {profile.jobs.length > 0 && <ul aria-label="已設定的常用工作">{profile.jobs.map((job) => <li key={job}>{job}</li>)}</ul>}
+          </details>}
+        </div>
+      </div>
+      {id === "strawberry" && <StrawberryCollect ref={collector} onTask={panelTask} />}
+      {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={taskRequest} />}
+      <div ref={feed} className="office-skill-feed" role="log" aria-label="聊天紀錄">
+        {!panelOwnsTasks && !!tasks.length && <details className="office-task-history">
+          <summary>任務紀錄</summary>
+          <ul>{tasks.map((task) => <li key={task.id}>
+            <button type="button" onClick={() => openResult(task.id)}>{task.title}</button>
+            <span>{task.acknowledged ? "已核對" : taskLabels[task.state]}</span>
+          </li>)}</ul>
+        </details>}
+        {session.messages.length === 0 && <p>{id === "strawberry" ? `嗨，我是${name}。把商品網址貼給我（一次 3 個以內最順），我抓好會整理成批次單交給糯糯。`
+          : id === "glasses" ? `嗨，我是${name}。莓莓交來的批次單會排在上面，點開就能核對後上架。` : `嗨，我是${name}。想聊聊，或一起處理什麼工作？`}</p>}
+        {session.messages.map((message, index) => (
+          <article className={`office-chat-message ${message.role}`} key={`${session.messages.length < 40 ? index : index - 40}:${message.text}`}>
+            <p className="office-preserve-lines">{message.text}</p>
+            {message.draft && <DraftResult draft={message.draft} />}
+          </article>
+        ))}
+        {chatPending && <p className="office-chat-message assistant" role="status">正在回覆…</p>}
+        {inputNotice && <p className="office-chat-message assistant" role="alert">{inputNotice}</p>}
+        {teaching?.review && (
+          <section className="office-skill-card" aria-label="技能草稿">
+            <h3>技能草稿</h3>
+            <label>技能名稱<input value={teaching.draft.name} maxLength={80}
+              onChange={(event) => setSession({ ...session, teaching: { ...teaching, draft: { ...teaching.draft, name: event.target.value } } })} /></label>
+            {skillFields.map(({ key, label }) => (
+              <label key={key}>{label}<textarea rows={3} maxLength={4000} value={teaching.draft[key]}
+                onChange={(event) => setSession({ ...session, teaching: { ...teaching, draft: { ...teaching.draft, [key]: event.target.value } } })} /></label>
+            ))}
+            {teaching.original && (
+              <div aria-label="變更確認">
+                <strong>變更確認</strong>
+                {([{ key: "name", label: "技能名稱" }, ...skillFields] as const)
+                  .filter(({ key }) => teaching.original?.[key] !== teaching.draft[key])
+                  .map(({ key, label }) => <p key={key} className="office-preserve-lines">{label} 原為「{teaching.original?.[key]}」<br />改為「{teaching.draft[key]}」</p>)}
+                {["name", "steps", "rules", "deliverable"].every((key) => teaching.original?.[key as keyof OfficeSkill] === teaching.draft[key as keyof OfficeSkill]) && <p>目前沒有變更。</p>}
+              </div>
+            )}
+            <ul aria-label="串接狀態">{connectionStatus(teaching.draft).map((status) => <li key={status}>{status}</li>)}</ul>
+            <div className="office-work-buttons">
+              <button type="button" onClick={() => {
+                append([reply("請補充想修改的內容，可用「操作步驟：…」「工作規則：…」或「交付內容：…」。")], {
+                  teaching: { ...teaching, review: false },
+                });
+                textBox.current?.focus();
+              }}>繼續補充</button>
+              <button type="button" onClick={() => append([perform(teaching.draft, practiceInput, true)])}>用範例試做</button>
+              <button type="button" onClick={saveSkill}>{teaching.original ? "確認儲存變更" : "儲存技能"}</button>
+            </div>
+          </section>
+        )}
+      </div>
+      <form className="office-skill-composer" onSubmit={send}>
+        <textarea aria-label="聊天訊息" placeholder="跟我聊聊，或告訴我想做什麼…" rows={2} maxLength={12000}
+          value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }} ref={textBox} />
+        <button type="submit" disabled={!loaded || chatPending || !input.trim()}>送出</button>
+      </form>
+    </>
+  );
+}

@@ -256,7 +256,7 @@ export function createBackendSessionToken(passwordVersion: number, now = Math.fl
   return `${body}.${sign(body, secret)}`;
 }
 
-async function verifyBackendSessionToken(token: string | undefined) {
+export async function verifyBackendSessionToken(token: string | undefined) {
   const secret = env("BACKEND_SESSION_SECRET");
   if (!secret || !token) return false;
 

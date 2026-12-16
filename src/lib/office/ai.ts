@@ -1,0 +1,73 @@
+import "server-only";
+
+import type { NextRequest } from "next/server";
+
+// AI 辦公室的 Vercel AI Gateway 呼叫（聊天、翻譯品名共用）。
+// 規格：AI 只用在翻譯品名和聊天；抓資料、算價格、拆款式都用程式做。
+
+export function gatewayToken(request: NextRequest) {
+  const deployedToken = process.env.VERCEL === "1" ? request.headers.get("x-vercel-oidc-token") : null;
+  return process.env.AI_GATEWAY_API_KEY?.trim() || deployedToken || process.env.VERCEL_OIDC_TOKEN?.trim() || "";
+}
+
+export function officeModel() {
+  return process.env.OFFICE_CHAT_MODEL?.trim() || "inception/mercury-3";
+}
+
+export async function callGateway(token: string, body: Record<string, unknown>, timeout = 24_000) {
+  return fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(timeout),
+    body: JSON.stringify({ model: officeModel(), store: false, ...body }),
+  });
+}
+
+const glossary = [
+  "ちいかわ→吉伊卡哇", "ハチワレ→小八", "（吉伊卡哇角色的）うさぎ→兔兔", "モモンガ→小桃", "くりまんじゅう→栗子饅頭", "ラッコ→海獺",
+  "シーサー→獅薩", "ナガノ→Nagano", "自分ツッコミくま→自嘲熊",
+  "ハローキティ→Hello Kitty", "マイメロディ→美樂蒂", "クロミ→酷洛米", "シナモロール→大耳狗", "ポムポムプリン→布丁狗",
+  "ポチャッコ→帕恰狗", "リトルツインスターズ→雙子星", "けろけろけろっぴ→大眼蛙", "バッドばつ丸→酷企鵝", "タキシードサム→山姆企鵝",
+  "ハンギョドン→人魚漢頓", "こぎみゅん→小麥粉", "ぐでたま→蛋黃哥", "サンリオキャラクターズ→三麗鷗明星",
+  "ミッキー→米奇", "ミニー→米妮", "ドナルド→唐老鴨", "デイジー→黛西", "プーさん→小熊維尼", "スティッチ→史迪奇",
+  "ぬいぐるみ→娃娃", "マスコット→吊飾", "キーホルダー→鑰匙圈", "アクリルスタンド→壓克力立牌", "缶バッジ→徽章",
+  "トレーディング→盲抽", "（全N種）→（全N款）",
+];
+
+// 一次送一整批品名，只打一次 AI。AI 額度用完或失敗時回傳 null（品名保留
+// 日文、畫面標黃色），其他功能照常。
+export async function translateProductNames(token: string, names: string[]): Promise<(string | null)[]> {
+  const fallback = names.map(() => null);
+  if (!token || !names.length) return fallback;
+  const results: (string | null)[] = [];
+  for (let start = 0; start < names.length; start += 40) {
+    const chunk = names.slice(start, start + 40);
+    try {
+      const response = await callGateway(token, {
+        max_completion_tokens: 2400,
+        reasoning_effort: "low",
+        messages: [
+          {
+            role: "system",
+            content: [
+              "你是日本周邊商品的翻譯。把每個日文商品名翻成台灣繁體中文商品名，簡潔自然，保留角色名、尺寸、「（全N款）」這類資訊。",
+              `常用譯名：${glossary.join("、")}。`,
+              "只輸出 JSON 字串陣列，順序、數量和輸入完全一樣，不要任何說明。",
+            ].join("\n"),
+          },
+          { role: "user", content: JSON.stringify(chunk) },
+        ],
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const content = String((await response.json()).choices?.[0]?.message?.content ?? "");
+      const parsed = JSON.parse(content.slice(content.indexOf("["), content.lastIndexOf("]") + 1));
+      if (!Array.isArray(parsed) || parsed.length !== chunk.length) throw new Error("數量不符");
+      results.push(...parsed.map((item) => typeof item === "string" && item.trim() ? item.trim().slice(0, 200) : null));
+    } catch (error) {
+      console.error("office translate failed", error instanceof Error ? error.message : "unknown");
+      // 這一段失敗就整批剩下的都保留日文，不再重打 AI。
+      return [...results, ...names.slice(start).map(() => null)];
+    }
+  }
+  return results;
+}

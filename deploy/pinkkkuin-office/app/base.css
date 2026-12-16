@@ -1,0 +1,5 @@
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, "Microsoft JhengHei", sans-serif; }
+button, input, textarea { font: inherit; color: inherit; }
+button { border: 0; background: transparent; padding: 0; }
+img { display: block; }

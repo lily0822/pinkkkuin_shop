@@ -498,6 +498,18 @@
 
 ---
 
+## 七之三之二、預購系列與商品管理合併成一頁（Part A～D＋第二輪 A～F＋第三輪＋第四輪，**2026-12-16 已上 Production＋Staging**）
+
+- 第一輪 commit：主倉 4e47cf8／002cccf／979ee9d；子模組 7fad2fb／c9ac9c8。SQL 202612150001（系列 is_active）。
+- 第二輪（多選篩選 .msel、表頭欄寬、展開區底色/工具列、排序 1,2,3＋全部清除、商品編輯表單重排、規格顯示開關）：主倉到 21d936d，子模組到 c6ff1cc。SQL 202612160001（product_variants.is_visible＋LINE 預購下單擋）、202612160002（create_storefront_order 擋 is_visible=false，用 pg_get_functiondef 文字 patch）。使用者說兩支都已在 Staging＋Production 執行。
+- 部署：從 21d936d＋子模組 c6ff1cc 用 git archive 匯出到 `.tmp-preorder-round2-release-21d936d/bundle`（本機 build 通過、後台 inline JS 語法 OK）。Production `pinkkkuin-shop-950e7vlcr`（上一版 `pinkkkuin-shop-38mjrwu4i`，要退版用它）；Staging `pinkkkuin-shop-iuxmqbzud`。
+- 第三輪（商品列 hover 只亮單列、子表格 width:100%、移除規格說明文字、展開區只留 調整商品順序｜新增商品｜批量刪除）：子模組 16ce8d1、主倉 7378ed7，無 SQL。Production `pinkkkuin-shop-lkln7risa`（上一版 `pinkkkuin-shop-950e7vlcr`），Staging `pinkkkuin-shop-amzv7aaob`。子表格撐滿寬度實作者無法重現，只加防禦性 width:100%，待使用者確認。
+- 第四輪（排序）：商品＝上傳順序（created_at ASC，批量新增寫入時依照片順序明確給號）、系列＝新的排第 1（trigger prepend_preorder_series_sort）、排序視窗一律 index+1、商品 trigger 改 max+1；前台／LIFF 備援排序改 created_at ASC。主倉 9402e90／0ef6c91／93fb8e0，子模組 5d7333e，SQL 202612170001（使用者說 Staging＋Production 都已跑）。Production `pinkkkuin-shop-6dodf12bz`（上一版 `pinkkkuin-shop-lkln7risa`），Staging `pinkkkuin-shop-98f364jme`。既有同批商品 created_at 相同時用 id 排，不一定是真正的照片順序。
+- **沒人實際點過**：後台這頁全部互動、規格關閉後官網／LINE 預購視窗是否真的隱藏與擋單、商品關再開後規格是否回原狀態、黑名單／集運帳表欄寬。
+- 舊的「預購商品管理」頁還沒拿掉；使用者確認新頁好用之後才拿掉。
+
+---
+
 ## 七之四、後台統一元件改版（2026-12-05 起，**批次一～四＋所有殘留項目已完成**，只在本機，沒有 push、沒有部署到任何環境）
 
 **現況（只留現況，不留歷史過程）**：後台全部頁面（22+ 頁，含所有彈窗）已套用共用版面元件（`.ctl`/`.ibtn`/`.pill`/`.filter-row`/`table.std`/日期時間元件），文字顏色已全檔案統一。中途有過一次使用者糾正（「元件已建好」跟「頁面已套用」是兩件事，第一輪只做了圖示統一，版面/日期時間/文字顏色沒有真的套到頁面），之後改成分批做、每批commit+回報的方式完成剩下的部分。
@@ -536,6 +548,20 @@
 ### 完全沒辦法測試的部分（照實講）
 
 這整個任務全程沒有瀏覽器環境，所有驗證都是：`node --check`（語法）、CSS大括號配對（手算）、逐行比對選擇器/class有沒有殘留引用。**完全沒有實機驗證過**：所有新 CSS 視覺效果的實際呈現、日期時間元件在各頁實際點起來的手感、手機版底部抽屜/既有卡片化版面在改版後的實際顯示、狀態顏色修正後的實際配色效果、文字顏色統一後各頁的實際對比度與可讀性。
+
+---
+
+## 七之五、AI 辦公室：莓莓（採集）＋糯糯（上架）（2026-12-16，只在本機 commit 在 official-next，**沒有部署、SQL 沒有套用任何環境**）
+
+- 辦公室程式在 `src/app/ai-office/`，獨立 Vercel 專案 `pinkkkuin-office` 用 `deploy/pinkkkuin-office/prepare.ps1` 打包（新增檔案要同步加進複製清單）。只接 Staging。
+- 🍓 莓莓（`strawberry-collect.tsx`）：聊天貼網址 → `POST /api/ai-office/batches` `create` → 一個網址一次 `extract` → `finish`（品名一次整批 AI 翻譯、推播）→ 批次單變「待上架」。採集程式 `src/lib/backend/office-source-extract.ts`（6 個網站各一套讀法；款式拆成各自一筆；台幣＝日幣×0.3 四捨五入到十位）。抓不到時卡片上有「上傳另存的網頁」。
+- 👓 糯糯（`glasses-publish.tsx`）：批次單清單 → 上架確認表（預購照後台 preorderBatchModal：系列既有／新開＋初始價格、成本價自動算、定價、限購；現貨照 productBatchModal：成本價、定價、庫存、IP、類別）→ 確認後才 `publish-start`／逐筆 `publish-item`（圖片才上傳 Cloudinary `products/office-xxx/`，用 `saveBackendProduct()` 寫入）→ `publish-finish`（推播）。浮水印：後台手動上架不加工圖片，這裡也不加。
+- 批次單存 `office_import_batches`（migration `supabase/migrations/202612170002_office_import_batches.sql`，RLS 開、只給 service_role、沒有新函式）。**待使用者套用到 Staging**，沒套用前辦公室會顯示「批次單暫時讀不到」。
+- 登入：`src/lib/office/guard.ts` 統一檢查，辦公室一定要後台登入（拿掉了只靠 Vercel 保護就略過的那段）；獨立站首頁沒登入顯示登入畫面（`deploy/pinkkkuin-office/app/office-login.tsx`）。
+- 辦公室 Vercel 專案需要新增的環境變數（只列名稱）：`VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT`（用 Staging 那組，推播才會送到已訂閱 Staging 後台的手機）。
+- 已知：Shopify 三站（吉伊卡哇市場、Nagano Market、もぐもぐ本舗）從 Node 伺服器讀取時回 429（curl 可以，判斷是對方的機器人偵測），目前會走「另存網頁上傳」；Disney 商品頁一律 403，只能上傳另存網頁，Disney 的另存網頁解析還沒用真實檔案測過。三麗鷗新聞頁／列表頁、ちいかわぽけっと可以直接讀。
+- 舊的 `product-url-import.tsx`／`chiikawa-collection-preview.ts`／`mogu-collection-preview.ts`／`download-product-images.ts`／`catalog-connection.ts` 已經沒有畫面在用，也沒有 commit，確認新流程 OK 再決定刪掉。
+- **沒人實際點過**：整個流程（含手機版）都還沒在瀏覽器實測，等 SQL 套用＋部署到 pinkkkuin-office 之後驗收。
 
 ---
 

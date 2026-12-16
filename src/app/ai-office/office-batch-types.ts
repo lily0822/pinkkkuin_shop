@@ -1,0 +1,128 @@
+// 莓莓（採集）→ 糯糯（上架）批次單的共用型別與小工具。
+// 前端面板和伺服器端 API（/api/ai-office/batches）都會用到，這支檔案不能
+// 引用任何 server-only 的東西。
+
+export type OfficeBatchStatus = "collecting" | "ready" | "publishing" | "done" | "failed";
+export type OfficeProductType = "stock" | "preorder";
+
+export const batchStatusLabels: Record<OfficeBatchStatus, string> = {
+  collecting: "採集中",
+  ready: "待上架",
+  publishing: "上架中",
+  done: "已完成",
+  failed: "失敗",
+};
+
+export type OfficeSourceStatus = "pending" | "done" | "failed";
+
+export type OfficeSource = {
+  url: string;
+  status: OfficeSourceStatus;
+  // 失敗原因，或「清單頁，已展開 N 個網址」這類說明
+  reason?: string;
+  // 這個網址抓到幾筆商品
+  count?: number;
+  // 網站擋自動讀取，請使用者另存網頁 HTML 上傳
+  needsHtml?: boolean;
+  // 從清單頁展開出來的網址，記下是哪一頁
+  from?: string;
+};
+
+export type OfficeProduct = {
+  id: string;
+  // 同一個網址可能拆成好幾筆（三麗鷗新聞頁、款式拆開），sourceKey 用來分辨
+  // 也用來判斷「這個來源已經上架過」。
+  sourceKey: string;
+  sourceUrl: string;
+  originalName: string;
+  // AI 翻譯的中文品名；翻譯失敗時是空字串（畫面上標黃色）
+  name: string;
+  translated: boolean;
+  jpy: number | null;
+  twd: number | null;
+  images: string[];
+  // 款式拆開時，這筆商品自己的那張圖（預設勾選）
+  coverImage?: string;
+  description: string;
+  variantLabel?: string;
+};
+
+export type OfficeSeriesDraft =
+  | { mode: "existing"; id: string }
+  | {
+    mode: "new";
+    name: string;
+    ipTagIds: string[];
+    sortOrder: number | null;
+    deadline: string;
+    japanShipYear: number | null;
+    japanShipMonth: number | null;
+    preorderType: "short_term" | "long_term";
+    discountRate: number | null;
+  };
+
+export type OfficePublishItem = {
+  productId: string;
+  legacyId: string;
+  name: string;
+  jpy: number | null;
+  cost: number | null;
+  twd: number;
+  limit: number | null;
+  quantity: number | null;
+  ipTagIds: string[];
+  categoryTagIds: string[];
+  description: string;
+  images: string[];
+};
+
+export type OfficePublishResult = { ok: boolean; error?: string; savedId?: string; images?: number };
+
+export type OfficePublishState = {
+  productType: OfficeProductType;
+  series?: OfficeSeriesDraft;
+  seriesId?: string;
+  seriesName?: string;
+  exchangeRate: number | null;
+  items: OfficePublishItem[];
+  results: Record<string, OfficePublishResult>;
+};
+
+export type OfficeBatch = {
+  id: string;
+  batchNo: number;
+  status: OfficeBatchStatus;
+  productType: OfficeProductType | null;
+  sourceUrls: string[];
+  sources: OfficeSource[];
+  products: OfficeProduct[];
+  publish: OfficePublishState | null;
+  error: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string;
+};
+
+// 一批最多幾個網址（含清單頁展開出來的）、最多幾筆商品
+export const OFFICE_BATCH_URL_LIMIT = 24;
+export const OFFICE_BATCH_PRODUCT_LIMIT = 80;
+export const OFFICE_DEFAULT_RATE = 0.3;
+
+// 台幣定價：日幣 × 0.3，四捨五入到十位。用整數運算避免 1650 × 0.3 =
+// 494.99999… 這種浮點誤差（¥1,650 → 495 → 500）。
+export function twdFromYen(jpy: number | null | undefined) {
+  if (jpy == null || !Number.isFinite(jpy) || jpy <= 0) return null;
+  return Math.round((Math.round(jpy) * 3) / 100) * 10;
+}
+
+// 後台的成本價算法（lily-backend.html computePreorderCost）：
+// 日圓 × 折數/100 × 匯率；折數沒設定就以原價計算。
+export function costFromYen(jpy: number | null | undefined, rate: number | null | undefined, discountRate?: number | null) {
+  if (!jpy || !rate) return null;
+  const discount = discountRate != null ? discountRate : 100;
+  return Math.round(jpy * (discount / 100) * rate);
+}
+
+export function batchLabel(batch: Pick<OfficeBatch, "batchNo">) {
+  return `批次 #${batch.batchNo}`;
+}
