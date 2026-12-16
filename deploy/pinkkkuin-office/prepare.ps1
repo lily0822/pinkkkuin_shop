@@ -6,8 +6,10 @@ New-Item -ItemType Directory -Path $bundle | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Destination $bundle
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tsconfig.json') -Destination $bundle
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'next.config.ts') -Destination $bundle
+# Office region: Tokyo (hnd1). Office bundle only; the main site keeps its own settings.
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vercel.json') -Destination $bundle
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app') -Destination $bundle -Recurse
-foreach ($file in 'office.tsx', 'office.css', 'office-tasks.ts', 'todo-board.tsx', 'work-profile.ts', 'work-tools.tsx', 'skill-chat.tsx', 'chat-input.ts', 'skill-learning.ts', 'office-batch-types.ts', 'office-batches-client.ts', 'strawberry-collect.tsx', 'glasses-publish.tsx', 'office-publish-runner.ts', 'office-chat-bus.ts', 'matcha-login.tsx') {
+foreach ($file in 'office.tsx', 'office.css', 'office-tasks.ts', 'todo-board.tsx', 'work-profile.ts', 'work-tools.tsx', 'skill-chat.tsx', 'chat-input.ts', 'skill-learning.ts', 'office-batch-types.ts', 'office-batches-client.ts', 'strawberry-collect.tsx', 'glasses-publish.tsx', 'office-publish-runner.ts', 'office-chat-bus.ts', 'office-batch-list.tsx', 'matcha-login.tsx') {
     Copy-Item -LiteralPath (Join-Path $repo "src/app/ai-office/$file") -Destination (Join-Path $bundle 'app')
 }
 foreach ($file in @(

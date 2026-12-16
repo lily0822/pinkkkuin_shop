@@ -555,6 +555,8 @@
 ## 七之五、AI 辦公室：莓莓（採集）＋糯糯（上架）（2026-12-16，commit 在 official-next，**沒有部署**；batches 表已套用 Staging）
 
 - 辦公室程式在 `src/app/ai-office/`，獨立 Vercel 專案 `pinkkkuin-office` 用 `deploy/pinkkkuin-office/prepare.ps1` 打包（新增檔案要同步加進複製清單）。只接 Staging。
+- 機房：`deploy/pinkkkuin-office/vercel.json`（`{ "regions": ["hnd1"] }`，東京），prepare.ps1 會一起打包；主站的 vercel.json 不動。
+- 批次單清單（`office-batch-list.tsx`，莓莓、糯糯共用）：只列還沒處理完的（莓莓：採集中／待上架／上架中／失敗；糯糯：有商品的待上架／上架中／失敗），最多 3 張，其他收進「查看全部（N）」；已完成收進「已完成（N）」（預設收合、不會自動消失；清單 API 一次讀最近 60 張）。整個清單可收合成「待處理批次單（N）▸」，收合狀態存 localStorage。清單有高度上限（電腦 260px／手機 36vh，超過在清單內捲動），對話區不會被擠掉。每張旁邊有垃圾桶（淺紅底，同後台 `.ibtn.trash`；手機 44px），確認「確定刪除批次 #x？只會刪除這張批次單；已經上架到後台的商品不會被刪除。」，上架中停用（伺服器也會擋）。
 - 🍓 莓莓（`strawberry-collect.tsx`）：聊天貼網址 → `POST /api/ai-office/batches` `create` → 一個網址一次 `extract` → `finish`（品名一次整批 AI 翻譯、推播）→ 批次單變「待上架」，糯糯的聊天紀錄記一筆「莓莓交來 批次 #x」。採集程式 `src/lib/backend/office-source-extract.ts`（6 個網站各一套讀法；款式拆成各自一筆；台幣＝日幣×0.3 四捨五入到十位）。抓不到時卡片上有「上傳另存的網頁」。
 - 價格幣別：Shopify 會依連線地區換幣別（Vercel 在美國就回美元，曾經把 ¥3,080 抓成 25）。Shopify 三站一律讀 `/products/{handle}.json?country=JP&currency=JPY`（分類頁 products.json 也帶），用每個款式的 `price_currency` 確認是日圓；不是日圓就不存價格、`OfficeProduct.priceNote` 寫原因（糯糯表格標黃）。另存的 Shopify 網頁看 `Shopify.currency.active`，JSON-LD 網站看 `priceCurrency`。`priceWarning()`（office-batch-types）另外在日圓低於 ¥100 時標黃「價格可能不對」。已驗證：`country=JP` 蓋得過美國 cookie；本機 Node 讀 Shopify 仍會被 429（curl 可以），雲端正常。
 - 品名裡的【予約・数量限定】【キャンセル不可…】這類括號說明：翻譯前拿掉（`nameWithoutNotes()`），搬到商品描述最前面（`nameNotes()`）；AI 沒翻譯時表格的預設名稱也不帶括號說明。

@@ -43,7 +43,7 @@ function mapRow(row: BatchRow): OfficeBatch {
   };
 }
 
-export async function listBatches(limit = 30) {
+export async function listBatches(limit = 60) {
   const { data, error } = await createSupabaseServiceClient().from("office_import_batches")
     .select(COLUMNS).order("created_at", { ascending: false }).limit(limit).returns<BatchRow[]>();
   if (error) throw error;

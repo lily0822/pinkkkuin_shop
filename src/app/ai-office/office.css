@@ -776,3 +776,29 @@
   .office-series-choice { flex-direction: column; align-items: stretch; }
   .office-series-choice select { flex: none; min-height: 44px; font-size: 16px; }
 }
+
+/* 莓莓、糯糯共用的批次單清單：最多 3 張、已完成收合、整個可收合，對話區永遠看得到 */
+.office-collect.office-batches, .office-queue.office-batches { flex: none; max-height: min(30vh, 260px); overflow: auto; }
+.office-batches-head { display: flex; align-items: center; gap: 6px; min-height: 36px; font-size: 15px; font-weight: 800; color: #5b3041; cursor: pointer; list-style: none; }
+.office-batches-head::-webkit-details-marker, .office-batches-more > summary::-webkit-details-marker { display: none; }
+.office-batches-arrow { display: inline-block; transition: transform .15s; }
+.office-batches > details[open] > .office-batches-head .office-batches-arrow { transform: rotate(90deg); }
+.office-batches .office-batch-items { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
+.office-batch-item { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+.office-batch-main { flex: 1; min-width: 0; }
+.office-batch-main > .office-collect-card { margin-bottom: 0; }
+.office-batches-more { margin-top: 6px; }
+.office-batches-more > summary { display: flex; align-items: center; min-height: 32px; color: #8f294d; font-size: 13px; font-weight: 800; cursor: pointer; list-style: none; }
+.office-batches-more > summary::before { content: "▸"; margin-right: 4px; transition: transform .15s; }
+.office-batches-more[open] > summary::before { transform: rotate(90deg); }
+/* 垃圾桶：全站統一款（淺紅底，同後台 .ibtn.trash 的 --trash-bg／--trash-fg） */
+.office-trash { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; margin-top: 4px; border: 0; border-radius: 8px; background: #fde3e3; color: #d9444f; cursor: pointer; }
+.office-trash:hover:not(:disabled) { background: #fbd0d0; }
+.office-trash:disabled { opacity: .45; cursor: not-allowed; }
+.office-isvg { display: inline-block; width: 16px; height: 16px; }
+@media (max-width: 720px) {
+  .office-collect.office-batches, .office-queue.office-batches { max-height: 36vh; }
+  .office-trash { width: 44px; height: 44px; margin-top: 0; }
+  .office-isvg { width: 20px; height: 20px; }
+  .office-batches-head, .office-batches-more > summary { min-height: 44px; }
+}

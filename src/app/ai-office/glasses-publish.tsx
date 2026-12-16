@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { batchAction, proxiedImage, removeBatch, useOfficeBatches } from "./office-batches-client";
+import { batchAction, proxiedImage, useOfficeBatches } from "./office-batches-client";
 import {
   batchLabel, batchStatusLabels, costFromYen, deadlinePassed, deadlineShortcut, emptySeriesPlan, formatDeadline,
   nameWithoutNotes, OFFICE_DEFAULT_RATE, parseDeadlineInput, priceWarning, taipeiNow, twdFromYen,
   type OfficeBatch, type OfficeProduct, type OfficeProductType, type OfficeSeriesCover, type OfficeSeriesPlan,
 } from "./office-batch-types";
 import { postToChat } from "./office-chat-bus";
+import OfficeBatchList, { deleteOfficeBatch } from "./office-batch-list";
 import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
 import { runPublish, usePublishRuns } from "./office-publish-runner";
 
@@ -93,6 +94,12 @@ function planOf(batch: OfficeBatch): OfficeSeriesPlan {
 
 function publishStarted(batch: OfficeBatch) {
   return Boolean(batch.publish?.items.length);
+}
+
+/** 批次單刪掉後，清掉這台電腦上的商品表暫存，開著的商品表也關掉。 */
+function forgetBatch(batch: OfficeBatch) {
+  try { localStorage.removeItem(formKey(batch.id)); } catch { /* 無妨 */ }
+  if (ui.tableId === batch.id) setUi({ tableId: "" });
 }
 
 function markSeen(id: string) {
@@ -723,14 +730,11 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
   }
 
   async function discard() {
-    if (!window.confirm(`確定要移除${batchLabel(batch)}？已經上架的商品不會被刪除。`)) return;
     try {
-      await batchAction({ action: "discard", id: batch.id });
-      removeBatch(batch.id);
-      try { localStorage.removeItem(formKey(batch.id)); } catch { /* 無妨 */ }
-      setUi({ tableId: "" });
+      if (!await deleteOfficeBatch(batch)) return;
+      forgetBatch(batch);
       onClose();
-    } catch (error) { setMessage(error instanceof Error ? error.message : "移除失敗。"); }
+    } catch (error) { setMessage(error instanceof Error ? error.message : "刪除失敗。"); }
   }
 
   function applyAll(changes: Partial<ItemForm>) {
@@ -878,7 +882,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
           {message && <p role="status" className="office-publish-message">{message}</p>}
           {busy && <p role="status" className="office-publish-message">{busy}</p>}
           <div className="office-publish-actions">
-            {batch.status !== "publishing" && batch.status !== "done" && <button type="button" className="office-text-button" disabled={Boolean(busy)} onClick={() => void discard()}>移除批次單</button>}
+            {batch.status !== "publishing" && batch.status !== "done" && <button type="button" className="office-text-button" disabled={Boolean(busy)} onClick={() => void discard()}>刪除批次單</button>}
             <a className="office-text-button" href={STAGING_BACKEND} target="_blank" rel="noreferrer">到測試站後台確認</a>
             {batch.status === "publishing" && !busy
               ? <button type="button" className="office-primary" onClick={() => void runPublish(batch)}>繼續上架</button>
@@ -1058,23 +1062,15 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
     openBatch(batch);
   }
 
+  // 清單：還沒處理完的（待上架／上架中／失敗）；已完成的全部收進「已完成」，不會自動消失
+  const pendingList = batches.filter((batch) => batch.status !== "collecting" && batch.status !== "done" && batch.products.length > 0);
+  const doneList = batches.filter((batch) => batch.status === "done" && batch.products.length > 0);
+
   return (
-    <section className="office-queue" aria-label="糯糯的批次單">
-      <h3>待處理的批次單{waiting.length ? `（${waiting.length}）` : ""}</h3>
-      {error && <p className="office-import-warning" role="alert">{error}</p>}
-      {!loaded && <p role="status">讀取中…</p>}
-      {loaded && !queue.length && <p className="office-queue-empty">目前沒有批次單。莓莓採集完會自動交到這裡。</p>}
-      {queue.filter(interrupted).map((batch) => {
-        const { done, total } = progressOf(batch);
-        return (
-          <div key={`stop-${batch.id}`} className="office-chat-message assistant office-resume" role="alert">
-            <p>{batchLabel(batch)} 上次上架到 {done}/{total} 中斷，要繼續嗎？（只會跑還沒成功的）</p>
-            <button type="button" className="office-primary" onClick={() => void runPublish(batch)}>繼續</button>
-          </div>
-        );
-      })}
-      <ul>
-        {queue.map((batch) => {
+    <>
+      <OfficeBatchList station="glasses" className="office-queue" label="糯糯的批次單" pending={pendingList} done={doneList}
+        empty={loaded ? "目前沒有批次單。莓莓採集完會自動交到這裡。" : "讀取中…"} onDeleted={forgetBatch}
+        renderItem={(batch) => {
           const { done, total } = progressOf(batch);
           const plan = planOf(batch);
           const asking = batch.status === "ready" && plan.step !== "done" && !publishStarted(batch);
@@ -1082,17 +1078,25 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
             ? interrupted(batch) ? "上架中斷" : `上架中 ${done}/${total}`
             : asking && plan.step !== "type" ? "設定中" : batchStatusLabels[batch.status];
           return (
-            <li key={batch.id}>
-              <button type="button" className="office-batch-card" onClick={() => open(batch)}>
-                <strong>{batchLabel(batch)}</strong>
-                <span className={`office-pill office-pill--${batch.status}`}>{label}</span>
-                <small>{batch.products.length} 件商品{plan.productType ? `｜${plan.productType === "preorder" ? "預購" : "現貨"}` : ""}{done && batch.status !== "publishing" ? `｜已上架 ${done}` : ""}</small>
-              </button>
-            </li>
+            <button type="button" className="office-batch-card" onClick={() => open(batch)}>
+              <strong>{batchLabel(batch)}</strong>
+              <span className={`office-pill office-pill--${batch.status}`}>{label}</span>
+              <small>{batch.products.length} 件商品{plan.productType ? `｜${plan.productType === "preorder" ? "預購" : "現貨"}` : ""}{done && batch.status !== "publishing" ? `｜已上架 ${done}` : ""}</small>
+            </button>
+          );
+        }}>
+        {error && <p className="office-import-warning" role="alert">{error}</p>}
+        {queue.filter(interrupted).map((batch) => {
+          const { done, total } = progressOf(batch);
+          return (
+            <div key={`stop-${batch.id}`} className="office-chat-message assistant office-resume" role="alert">
+              <p>{batchLabel(batch)} 上次上架到 {done}/{total} 中斷，要繼續嗎？（只會跑還沒成功的）</p>
+              <button type="button" className="office-primary" onClick={() => void runPublish(batch)}>繼續</button>
+            </div>
           );
         })}
-      </ul>
+      </OfficeBatchList>
       {table && <PublishDialog key={table.id} batch={table} onClose={() => setUi({ tableId: "" })} />}
-    </section>
+    </>
   );
 }

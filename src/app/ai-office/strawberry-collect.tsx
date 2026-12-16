@@ -5,6 +5,7 @@ import { batchAction, useOfficeBatches } from "./office-batches-client";
 import { batchLabel, batchStatusLabels, OFFICE_BATCH_URL_LIMIT, type OfficeBatch, type OfficeSource } from "./office-batch-types";
 import type { OfficeTask } from "./office-tasks";
 import { postToChat } from "./office-chat-bus";
+import OfficeBatchList from "./office-batch-list";
 
 // 🍓 莓莓：採集員。聊天框貼網址 → 建一張批次單 → 一個網址一個網址用程式抓
 // → 品名一次整批翻譯 → 交給糯糯。交出去之後馬上可以接下一批。
@@ -55,12 +56,10 @@ export default function StrawberryCollect({ ref, onTask }: { ref?: Ref<CollectHa
   const [running, setRunning] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const runningRef = useRef(new Set<string>());
-  // 最近 6 小時的批次單都列出來，方便看剛交出去的進度
-  const [shownSince] = useState(() => Date.now() - 6 * 3600_000);
 
-  const mine = batches.filter((batch) => batch.status === "collecting"
-    || (!batch.publish && batch.sources.some((source) => source.status === "failed"))
-    || new Date(batch.createdAt).getTime() > shownSince).slice(0, 6);
+  // 還沒處理完的（採集中／待上架／上架中／失敗）列在清單；已完成的收進「已完成」
+  const pending = batches.filter((batch) => batch.status !== "done");
+  const finished = batches.filter((batch) => batch.status === "done");
 
   async function run(start: OfficeBatch) {
     if (runningRef.current.has(start.id)) return start;
@@ -141,11 +140,9 @@ export default function StrawberryCollect({ ref, onTask }: { ref?: Ref<CollectHa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [badgeKey, onTask]);
 
-  if (!mine.length && !notice) return null;
   return (
-    <section className="office-collect" aria-label="莓莓的採集進度">
-      {notice && <p className="office-collect-notice" role="status">{notice}</p>}
-      {mine.map((batch) => {
+    <OfficeBatchList station="strawberry" className="office-collect" label="莓莓的批次單" pending={pending} done={finished}
+      empty="目前沒有批次單。在下面貼商品網址就會開一張。" renderItem={(batch) => {
         const active = running[batch.id];
         const done = batch.sources.filter((source) => source.status !== "pending").length;
         const paused = batch.status === "collecting" && !active;
@@ -179,7 +176,8 @@ export default function StrawberryCollect({ ref, onTask }: { ref?: Ref<CollectHa
             {paused && <button type="button" className="office-small-button" onClick={() => void run(batch).then((result) => setNotice(summarize(result))).catch((error) => setNotice(error instanceof Error ? error.message : "採集中斷。"))}>繼續採集</button>}
           </details>
         );
-      })}
-    </section>
+      }}>
+      {notice && <p className="office-collect-notice" role="status">{notice}</p>}
+    </OfficeBatchList>
   );
 }
