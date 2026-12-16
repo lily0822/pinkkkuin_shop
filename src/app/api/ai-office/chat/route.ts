@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { containsCardNumber } from "@/app/ai-office/chat-input";
 import { OFFICE_BATCH_URL_LIMIT } from "@/app/ai-office/office-batch-types";
 import { officeGuard } from "@/lib/office/guard";
-import { callGateway, gatewayToken } from "@/lib/office/ai";
+import { aiText, callGateway, gatewayToken } from "@/lib/office/ai";
 import { backendRateLimit } from "@/lib/backend-security";
 
 export const runtime = "nodejs";
@@ -118,7 +118,7 @@ export async function POST(request: NextRequest) {
         if (urls.length) return NextResponse.json({ action: "inspect", urls });
       }
     }
-    const text = tidy(message?.content, 4000);
+    const text = tidy(aiText(message), 4000);
     if (text && !containsCardNumber(text)) return NextResponse.json({ text });
     return fail("這次沒有收到可顯示的回覆，請再傳一次。", 502);
   } catch {

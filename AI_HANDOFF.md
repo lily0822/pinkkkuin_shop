@@ -555,6 +555,7 @@
 ## 七之五、AI 辦公室：莓莓（採集）＋糯糯（上架）（2026-12-16，commit 在 official-next，**沒有部署**；batches 表已套用 Staging）
 
 - 辦公室程式在 `src/app/ai-office/`，獨立 Vercel 專案 `pinkkkuin-office` 用 `deploy/pinkkkuin-office/prepare.ps1` 打包（新增檔案要同步加進複製清單）。只接 Staging。
+- AI 文字一律轉台灣繁體：模型（inception/mercury-3）有時不照提示詞寫繁體（出過「吉伊卡哇开运祈愿系列」）。`src/lib/office/ai.ts` 的 `aiText()` 是讀 AI 回覆的唯一入口，內部呼叫 `src/lib/office/to-traditional.ts` 的 `toTraditional()`（套件 `opencc-js` 1.4.2，`cn`→`twp`，只載入簡轉繁字典約 1 MB，主專案和 deploy/pinkkkuin-office/package.json 都有）。品名翻譯、系列名稱、聊天回覆都經過它；之後新增 AI 呼叫也要用 `aiText()`。日文原名不轉。已存在批次單裡的簡體字沒有回頭修。
 - 機房：`deploy/pinkkkuin-office/vercel.json`（`{ "regions": ["hnd1"] }`，東京），prepare.ps1 會一起打包；主站的 vercel.json 不動。
 - 批次單清單（`office-batch-list.tsx`，莓莓、糯糯共用）：只列還沒處理完的（莓莓：採集中／待上架／上架中／失敗；糯糯：有商品的待上架／上架中／失敗），最多 3 張，其他收進「查看全部（N）」；已完成收進「已完成（N）」（預設收合、不會自動消失；清單 API 一次讀最近 60 張）。整個清單可收合成「待處理批次單（N）▸」，收合狀態存 localStorage。清單有高度上限（電腦 260px／手機 36vh，超過在清單內捲動），對話區不會被擠掉。每張旁邊有垃圾桶（淺紅底，同後台 `.ibtn.trash`；手機 44px），確認「確定刪除批次 #x？只會刪除這張批次單；已經上架到後台的商品不會被刪除。」，上架中停用（伺服器也會擋）。
 - 🍓 莓莓（`strawberry-collect.tsx`）：聊天貼網址 → `POST /api/ai-office/batches` `create` → 一個網址一次 `extract` → `finish`（品名一次整批 AI 翻譯、推播）→ 批次單變「待上架」，糯糯的聊天紀錄記一筆「莓莓交來 批次 #x」。採集程式 `src/lib/backend/office-source-extract.ts`（6 個網站各一套讀法；款式拆成各自一筆；台幣＝日幣×0.3 四捨五入到十位）。抓不到時卡片上有「上傳另存的網頁」。

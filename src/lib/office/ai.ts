@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { NextRequest } from "next/server";
+import { toTraditional } from "./to-traditional";
 
 // AI 辦公室的 Vercel AI Gateway 呼叫（聊天、翻譯品名共用）。
 // 規格：AI 只用在翻譯品名和聊天；抓資料、算價格、拆款式都用程式做。
@@ -21,6 +22,14 @@ export async function callGateway(token: string, body: Record<string, unknown>, 
     signal: AbortSignal.timeout(timeout),
     body: JSON.stringify({ model: officeModel(), store: false, ...body }),
   });
+}
+
+/**
+ * 讀 AI 回覆的文字。所有 AI 產生、會顯示給使用者或寫進後台的文字都要從這裡拿：
+ * 先轉成台灣繁體（模型有時會回簡體），不要直接讀 choices[0].message.content。
+ */
+export function aiText(message: { content?: unknown } | null | undefined) {
+  return toTraditional(typeof message?.content === "string" ? message.content : "");
 }
 
 const glossary = [
@@ -65,7 +74,8 @@ export async function translateBatch(token: string, names: string[], withSeries 
         ],
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const content = String((await response.json()).choices?.[0]?.message?.content ?? "");
+      // 品名和系列名稱都在這段文字裡，讀出來就先轉成台灣繁體
+      const content = aiText((await response.json()).choices?.[0]?.message);
       let list: unknown;
       if (askSeries) {
         const parsed = JSON.parse(content.slice(content.indexOf("{"), content.lastIndexOf("}") + 1)) as { series?: unknown; names?: unknown };
