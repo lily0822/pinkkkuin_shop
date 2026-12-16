@@ -562,7 +562,7 @@
 - 登入：`src/lib/office/guard.ts` 統一檢查，辦公室一定要後台登入（拿掉了只靠 Vercel 保護就略過的那段）；獨立站首頁沒登入顯示登入畫面（`deploy/pinkkkuin-office/app/office-login.tsx`）。
 - 辦公室 Vercel 專案需要新增的環境變數（只列名稱）：`VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT`（用 Staging 那組，推播才會送到已訂閱 Staging 後台的手機）。
 - 已知：Shopify 三站（吉伊卡哇市場、Nagano Market、もぐもぐ本舗）從 Node 伺服器讀取時回 429（curl 可以，判斷是對方的機器人偵測），目前會走「另存網頁上傳」；Disney 商品頁一律 403，只能上傳另存網頁，Disney 的另存網頁解析還沒用真實檔案測過。三麗鷗新聞頁／列表頁、ちいかわぽけっと可以直接讀。
-- 舊的 `product-url-import.tsx`／`chiikawa-collection-preview.ts`／`mogu-collection-preview.ts`／`download-product-images.ts`／`catalog-connection.ts` 已經沒有畫面在用，也沒有 commit，確認新流程 OK 再決定刪掉。
+- 舊的 `product-url-import.tsx`／`chiikawa-collection-preview.ts`／`mogu-collection-preview.ts`／`download-product-images.ts`／`catalog-connection.ts` 已經沒有畫面在用，也沒有 commit，確認新流程 OK 再決定刪掉。`product-url-data.ts`、`chiikawa-preorder.ts` 還在用（url-import API、product-url-extract.ts、prepare.ps1 有引用），已經 commit，不能刪。
 - **沒人實際點過**：整個流程（含手機版）都還沒在瀏覽器實測，等 SQL 套用＋部署到 pinkkkuin-office 之後驗收。
 
 
