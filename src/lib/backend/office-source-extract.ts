@@ -9,8 +9,13 @@ import "server-only";
 //   chiikawa-pocket-goods-store.com 自架前台（Shopify 後端），商品頁有 JSON-LD
 //   www.sanrio.co.jp               新聞頁一頁多商品拆多筆；商品列表頁用官網公開的 wp-json 取得新聞頁網址
 //
-// 回傳 kind=products（抓到的商品，款式已拆成各自一筆）或 kind=links
-// （清單頁，回傳要再讀的網址）。
+// 回傳 kind=products（抓到的商品）或 kind=links（清單頁，回傳要再讀的網址）。
+//
+// 款式怎麼分（使用者定案）：
+//   不同角色／圖案（款式）→ 各自一筆商品
+//   同一個商品的尺寸、盲盒單抽／整盒 → 一筆商品＋多個規格
+// Shopify 系網站看商品 JSON 的選項名稱（options）判斷；認不得的一律照舊拆開，
+// 使用者在糯糯可以自己合併。三麗鷗、迪士尼照舊拆開。
 
 import { load, type CheerioAPI } from "cheerio";
 import { publicImportUrl, readPublicImportFile } from "./import-public-file";
@@ -30,7 +35,11 @@ export type ExtractedProduct = {
   seriesName?: string;
   // 價格有疑慮（例如網站回的不是日圓），畫面上標黃色
   priceNote?: string;
+  // 同一個商品的尺寸、盲盒單抽／整盒：上架成一個商品＋多個規格
+  variants?: ExtractedVariant[];
 };
+
+export type ExtractedVariant = { key: string; name: string; jpy: number | null; image?: string; box?: boolean };
 
 export type ExtractResult =
   | { kind: "products"; products: ExtractedProduct[] }
@@ -132,6 +141,85 @@ function splitVariants(base: Omit<ExtractedProduct, "sourceKey">, variants: { na
   });
 }
 
+// ---------- 規格判斷（尺寸、盲盒單抽／整盒）----------
+
+type OptionKind = "size" | "box" | "style";
+type OptionRow = { name: string; values: string[]; jpy: number | null; image: string };
+
+const SIZE_OPTION = /サイズ|size/i;
+const BOX_OPTION = /BOX|ボックス|単品|1個|1BOX/i;
+// 選項名稱是「種類」但選項值是「単品」「BOX(10個入)」：也是盲盒單抽／整盒
+const BOX_VALUE = /単品|BOX|ボックス|\d+\s*個入|^1個/i;
+const SIZE_VALUE = /^(?:X{0,3}S|M|X{0,3}L|\d?XL|FREE|フリー|F|ONE ?SIZE|\d+(?:\.\d+)?\s*(?:cm|mm|号|インチ))$/i;
+
+function optionKind(name: string, values: string[]): OptionKind {
+  if (SIZE_OPTION.test(name)) return "size";
+  if (BOX_OPTION.test(name)) return "box";
+  if (values.length > 1 && values.every((value) => BOX_VALUE.test(value))) return "box";
+  if (values.length > 1 && values.every((value) => SIZE_VALUE.test(value.trim()))) return "size";
+  return "style";
+}
+
+const isBoxValue = (value: string) => /BOX|ボックス|個入/i.test(value) && !/単品/.test(value);
+
+function variantName(value: string, kind: OptionKind) {
+  if (kind !== "box") return value;
+  if (isBoxValue(value)) {
+    const count = value.match(/(\d+)\s*個入/)?.[1];
+    return count ? `整盒（${count} 入）` : "整盒";
+  }
+  return /単品|1個/.test(value) ? "單抽" : value;
+}
+
+/**
+ * 依選項分：尺寸／單抽整盒的選項變成規格，其他選項（角色、圖案）照舊拆成各自一筆。
+ * 角色 × 尺寸 → 每個角色一筆，各自有尺寸規格。
+ */
+function groupVariants(base: Omit<ExtractedProduct, "sourceKey">, rows: OptionRow[], kinds: OptionKind[]): ExtractedProduct[] {
+  const named = rows.filter((row) => row.name && !/^default title$/i.test(row.name));
+  const variantAt = kinds.flatMap((kind, index) => kind === "style" ? [] : [index]);
+  if (named.length <= 1 || !variantAt.length) return splitVariants(base, named);
+  const styleAt = kinds.flatMap((kind, index) => kind === "style" ? [index] : []);
+  const groups = new Map<string, OptionRow[]>();
+  for (const row of named) {
+    const label = styleAt.map((index) => row.values[index]).filter(Boolean).join(" / ");
+    groups.set(label, [...(groups.get(label) ?? []), row]);
+  }
+  return [...groups.entries()].slice(0, 30).flatMap(([label, group]): ExtractedProduct[] => {
+    const variants: ExtractedVariant[] = group.map((row) => ({
+      key: row.name,
+      name: variantAt.map((index) => variantName(row.values[index] ?? "", kinds[index])).filter(Boolean).join(" / ") || row.name,
+      jpy: row.jpy,
+      ...(row.image ? { image: row.image } : {}),
+      ...(variantAt.some((index) => kinds[index] === "box" && isBoxValue(row.values[index] ?? "")) ? { box: true } : {}),
+    }));
+    const own = [...new Set(group.map((row) => row.image).filter(Boolean))];
+    const images = [...own, ...base.images.filter((image) => !own.includes(image))];
+    if (variants.length === 1) {
+      const [row] = group;
+      return [{
+        ...base, sourceKey: `${base.sourceUrl}#${row.name}`, originalName: `${base.originalName}（${row.name}）`, variantLabel: row.name,
+        jpy: row.jpy ?? base.jpy, images, coverImage: row.image || images[0],
+      }];
+    }
+    return [{
+      ...base,
+      sourceKey: label ? `${base.sourceUrl}#${label}` : base.sourceUrl,
+      originalName: label ? `${base.originalName}（${label}）` : base.originalName,
+      ...(label ? { variantLabel: label } : {}),
+      jpy: variants[0].jpy ?? base.jpy,
+      images, coverImage: own[0] || images[0], variants,
+    }];
+  });
+}
+
+/** 只有款式名稱（另存的 Shopify 網頁、ちいかわぽけっと的 JSON-LD）：全部是尺寸或單抽／整盒才當規格。 */
+function groupByNames(base: Omit<ExtractedProduct, "sourceKey">, variants: { name: string; jpy: number | null; image: string }[]) {
+  const values = variants.map((variant) => variant.name).filter((name) => name && !/^default title$/i.test(name));
+  const kind = optionKind("", values);
+  return groupVariants(base, variants.map((variant) => ({ ...variant, values: [variant.name] })), [kind]);
+}
+
 // ---------- Shopify（吉伊卡哇市場、Nagano Market、もぐもぐ本舗）----------
 
 function shopifyHandle(url: URL) {
@@ -157,21 +245,26 @@ function shopifyFromJson(data: unknown, sourceUrl: string, base: URL): Extracted
   const imageRows = array(shop.images).map((image) => record(image));
   const images = [...new Set(imageRows.map((image) => cleanImage(text(image.src), base)).filter(Boolean))];
   const imageById = new Map(imageRows.map((image) => [String(image.id), cleanImage(text(image.src), base)]));
+  // 款式沒有 image_id 時，看圖片的 variant_ids 有沒有指到這個款式
+  const imageByVariant = new Map(imageRows.flatMap((image) => array(image.variant_ids).map((id) => [String(id), cleanImage(text(image.src), base)] as const)));
+  const options = array(shop.options).map((option) => record(option));
+  const kinds = options.map((option) => optionKind(text(option.name), array(option.values).map((value) => text(value))));
   // .json 的價格是一般單位的字串（"3080.00"），幣別在 price_currency
   const currencies = new Set<string>();
   const variants = shop.variants.map((item) => {
     const row = record(item);
     const currency = text(row.price_currency).toUpperCase();
     if (currency) currencies.add(currency);
-    const image = imageById.get(String(row.image_id)) || "";
-    return { name: text(row.title), jpy: currency === "JPY" ? yen(row.price) : null, image };
+    const image = imageById.get(String(row.image_id)) || imageByVariant.get(String(row.id)) || "";
+    const values = [row.option1, row.option2, row.option3].map((value) => text(value)).slice(0, Math.max(1, options.length));
+    return { name: text(row.title), values, jpy: currency === "JPY" ? yen(row.price) : null, image };
   });
   const other = [...currencies].find((currency) => currency !== "JPY");
-  return splitVariants({
+  return groupVariants({
     sourceUrl, originalName: title.slice(0, 240), jpy: other ? null : variants[0]?.jpy ?? null,
     images, description: htmlToText(text(shop.body_html)),
     ...(other ? { priceNote: notYen(other) } : currencies.size ? {} : { priceNote: "網站沒有標示幣別，請確認價格是日圓。" }),
-  }, other ? variants.map((variant) => ({ ...variant, jpy: null })) : variants);
+  }, other ? variants.map((variant) => ({ ...variant, jpy: null })) : variants, kinds.length ? kinds : ["style"]);
 }
 
 // 另存的 Shopify 商品頁：名稱／圖片讀 JSON-LD，款式和價格讀頁面裡的
@@ -204,7 +297,7 @@ function shopifyFromHtml(html: string, base: URL): ExtractResult {
       return { name: text(row.public_title), jpy: Number.isFinite(amount) && amount > 0 ? yen(Math.round(amount / 100)) : null, image: "" };
     });
     const base0 = { ...first, sourceUrl: first.sourceUrl.replace(/\/(?:[a-z]{2}(?:-[a-z]+)?)\/products\//i, "/products/") };
-    return { kind: "products", products: splitVariants({ ...base0, jpy: first.jpy ?? variants[0]?.jpy ?? null }, variants) };
+    return { kind: "products", products: groupByNames({ ...base0, jpy: first.jpy ?? variants[0]?.jpy ?? null }, variants) };
   } catch {
     return generic;
   }
@@ -362,7 +455,7 @@ async function extractDisney(url: URL, html?: string): Promise<ExtractResult> {
 
 // ---------- 通用（ちいかわぽけっと等有 JSON-LD 的商品頁）----------
 
-function genericProducts(html: string, base: URL): ExtractResult {
+function genericProducts(html: string, base: URL, grouping = false): ExtractResult {
   const result = parseSourceProduct(html, base);
   if (result.kind === "collection") return { kind: "links", urls: result.urls, note: `清單頁找到 ${result.urls.length} 個商品` };
   const $ = load(html);
@@ -372,7 +465,7 @@ function genericProducts(html: string, base: URL): ExtractResult {
   const priceNote = product.jpy === null && currency && currency !== "JPY" ? notYen(currency) : undefined;
   return {
     kind: "products",
-    products: splitVariants({
+    products: (grouping ? groupByNames : splitVariants)({
       sourceUrl: product.sourceUrl, originalName: product.originalName, jpy: product.jpy, images: product.images, priceNote,
       description: squash($('meta[property="og:description"]').attr("content") || $('meta[name="description"]').attr("content") || "").slice(0, 1500),
     }, product.variants.map((variant) => ({ name: variant.name, jpy: variant.jpy ?? null, image: variant.image }))),
@@ -388,5 +481,5 @@ export async function extractOfficeSource(input: string, html?: string): Promise
     return extractShopify(url);
   }
   const page = html ? { html, url } : await readHtml(url.href);
-  return genericProducts(page.html, page.url);
+  return genericProducts(page.html, page.url, url.hostname === "chiikawa-pocket-goods-store.com");
 }

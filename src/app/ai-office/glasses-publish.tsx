@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { batchAction, proxiedImage, useOfficeBatches } from "./office-batches-client";
 import {
-  batchLabel, batchStatusLabels, costFromYen, deadlinePassed, deadlineShortcut, emptySeriesPlan, formatDeadline,
-  nameWithoutNotes, OFFICE_DEFAULT_RATE, parseDeadlineInput, priceWarning, taipeiNow, twdFromYen,
+  batchLabel, batchStatusLabels, BOX_PRICE_NOTE, costFromYen, deadlinePassed, deadlineShortcut, emptySeriesPlan, formatDeadline,
+  mergedNames, nameWithoutNotes, OFFICE_DEFAULT_RATE, parseDeadlineInput, priceWarning, taipeiNow, twdFromYen, variantTwd,
   type OfficeBatch, type OfficeProduct, type OfficeProductType, type OfficeSeriesCover, type OfficeSeriesPlan,
 } from "./office-batch-types";
 import { postToChat } from "./office-chat-bus";
@@ -29,7 +29,10 @@ type ItemForm = {
   twd: string; limit: string; quantity: string; ipTagIds: string[]; categoryTagIds: string[]; description: string;
   // 勾選的圖片，第一張是主圖
   images: string[];
+  // 有規格的商品：每個規格一列（價格、庫存都填在規格上）
+  variants?: VariantForm[];
 };
+type VariantForm = { key: string; name: string; jpy: string; cost: string; costTouched: boolean; twd: string; quantity: string; image: string };
 type FormState = { rate: string; items: Record<string, ItemForm> };
 
 const STAGING_BACKEND = "https://pinkkkuin-staging.vercel.app/backend";
@@ -118,8 +121,9 @@ function openBatch(batch: OfficeBatch) {
   setUi({ tableId: planOf(batch).step === "done" || publishStarted(batch) ? batch.id : "" });
 }
 
-function useMeta(batchId: string) {
+function useMeta(batchId: string, productsKey: string) {
   const [state, setState] = useState<{ id: string; meta: Meta | null; error: string }>({ id: "", meta: null, error: "" });
+  // 合併／拆開規格後商品換了，重新查一次「已上架過」（查的時候先沿用上一次的結果）
   useEffect(() => {
     if (!batchId) return;
     let cancelled = false;
@@ -127,7 +131,7 @@ function useMeta(batchId: string) {
       .then((meta) => { if (!cancelled) setState({ id: batchId, meta, error: "" }); })
       .catch((error) => { if (!cancelled) setState({ id: batchId, meta: null, error: error instanceof Error ? error.message : "讀不到後台的系列和標籤。" }); });
     return () => { cancelled = true; };
-  }, [batchId]);
+  }, [batchId, productsKey]);
   return state.id === batchId ? state : { id: batchId, meta: null, error: "" };
 }
 
@@ -226,7 +230,7 @@ export function GlassesWizard({ batchId, fallback }: { batchId: string; fallback
 }
 
 function Wizard({ batch }: { batch: OfficeBatch }) {
-  const { meta, error: metaError } = useMeta(batch.id);
+  const { meta, error: metaError } = useMeta(batch.id, "");
   const plan = planOf(batch);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -527,12 +531,31 @@ function SetupCard({ batch, plan, meta, onSave }: { batch: OfficeBatch; plan: Of
 
 // ---------- 商品確認表 ----------
 
+function defaultVariants(product: OfficeProduct): VariantForm[] | undefined {
+  if (!product.variants?.length) return undefined;
+  return product.variants.map((variant) => {
+    const twd = variantTwd(variant);
+    return {
+      key: variant.key, name: variant.name, jpy: variant.jpy ? String(variant.jpy) : "", cost: "", costTouched: false,
+      twd: twd ? String(twd) : "", quantity: "", image: variant.image && product.images.includes(variant.image) ? variant.image : "",
+    };
+  });
+}
+
+/** 暫存的規格要跟批次單上的規格一一對得上，對不上（合併／拆開過）就用預設值。 */
+function sameVariants(product: OfficeProduct, variants: VariantForm[] | undefined) {
+  const keys = (product.variants ?? []).map((variant) => variant.key);
+  return (variants ?? []).length === keys.length && (variants ?? []).every((variant, index) => variant.key === keys[index]);
+}
+
 function defaultItem(product: OfficeProduct, duplicate: boolean): ItemForm {
   const cover = defaultCover(product);
+  const variants = defaultVariants(product);
   return {
     include: !duplicate, allowDuplicate: false, name: product.name || nameWithoutNotes(product.originalName),
     jpy: product.jpy ? String(product.jpy) : "", cost: "", costTouched: false, twd: product.twd ? String(product.twd) : "",
     limit: "", quantity: "", ipTagIds: [], categoryTagIds: [], description: product.description, images: cover ? [cover] : [],
+    ...(variants ? { variants } : {}),
   };
 }
 
@@ -546,6 +569,10 @@ function initialForm(batch: OfficeBatch, duplicates: Set<string>, lastRate: numb
       cost: prior.cost != null ? String(prior.cost) : "", costTouched: prior.cost != null, twd: String(prior.twd),
       limit: prior.limit ? String(prior.limit) : "", quantity: prior.quantity != null ? String(prior.quantity) : "",
       ipTagIds: prior.ipTagIds, categoryTagIds: prior.categoryTagIds, description: prior.description, images: prior.images,
+      ...(prior.variants ? { variants: prior.variants.map((variant) => ({
+        key: variant.key, name: variant.name, jpy: variant.jpy ? String(variant.jpy) : "", cost: variant.cost != null ? String(variant.cost) : "",
+        costTouched: variant.cost != null, twd: String(variant.twd), quantity: variant.quantity != null ? String(variant.quantity) : "", image: variant.image,
+      })) } : {}),
     } : defaultItem(product, duplicates.has(product.id));
   }
   return { rate: String(publish?.exchangeRate ?? lastRate ?? OFFICE_DEFAULT_RATE), items };
@@ -580,8 +607,22 @@ function TagPicker({ label, tags, value, onChange, yellow }: { label: string; ta
 function itemMissing(item: ItemForm, type: OfficeProductType) {
   const missing: string[] = [];
   if (!item.name.trim()) missing.push("商品名稱");
-  if (!isInt(item.twd, 1)) missing.push("定價");
   if (!item.images.length) missing.push("圖片");
+  if (item.variants?.length) {
+    const names = item.variants.map((variant) => variant.name.trim());
+    if (names.some((name) => !name)) missing.push("規格名稱");
+    else if (new Set(names).size !== names.length) missing.push("規格名稱重複");
+    for (const variant of item.variants) {
+      const label = `「${variant.name.trim() || "未命名規格"}」`;
+      if (!isInt(variant.twd, 1)) missing.push(`${label}定價`);
+      if (variant.jpy.trim() && !isInt(variant.jpy, 1)) missing.push(`${label}初始價格`);
+      if (variant.cost.trim() && !isInt(variant.cost)) missing.push(`${label}成本價`);
+      if (type === "stock" && !isInt(variant.quantity)) missing.push(`${label}庫存`);
+    }
+    if (type === "preorder" && item.limit.trim() && !isInt(item.limit, 1)) missing.push("限購");
+    return missing;
+  }
+  if (!isInt(item.twd, 1)) missing.push("定價");
   if (item.jpy.trim() && !isInt(item.jpy, 1)) missing.push("初始價格");
   if (item.cost.trim() && !isInt(item.cost)) missing.push("成本價");
   if (type === "stock" && !isInt(item.quantity)) missing.push("庫存");
@@ -617,13 +658,116 @@ function ImagePicker({ product, item, onChange, onClose }: { product: OfficeProd
   );
 }
 
+/** 規格縮圖：從這個商品抓到的圖裡選一張（可以不指定）。 */
+function VariantImagePicker({ product, value, label, onPick, onClose }: { product: OfficeProduct; value: string; label: string; onPick: (image: string) => void; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const pick = (image: string) => { onPick(image); dialog.current?.close(); };
+  return (
+    <dialog ref={dialog} className="office-image-picker" aria-label={`選規格「${label}」的縮圖`} onClose={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <header><strong>規格「{label}」的縮圖</strong><button type="button" className="office-icon-button" aria-label="關閉" onClick={() => dialog.current?.close()}>✕</button></header>
+      <p className="office-image-picker-hint">點一張圖當這個規格的縮圖（上架後在後台規格表看得到）。</p>
+      <ul>
+        {product.images.map((image, index) => (
+          <li key={image} className={image === value ? "is-on is-primary" : ""}>
+            <button type="button" aria-pressed={image === value} onClick={() => pick(image)}>
+              <Thumb url={image} alt={`圖片 ${index + 1}`} />
+              {image === value && <span className="office-strip-mark">縮圖</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <footer><button type="button" className="office-text-button" onClick={() => pick("")}>不指定縮圖</button></footer>
+    </dialog>
+  );
+}
+
+type VariantsProps = {
+  product: OfficeProduct; item: ItemForm; type: OfficeProductType; editable: boolean; canSplit: boolean;
+  costOf: (variant: VariantForm) => string;
+  onChange: (index: number, changes: Partial<VariantForm>) => void; onPickImage: (index: number) => void; onSplit: () => void;
+};
+
+/** 有規格的商品：規格名稱｜初始價格（日圓）｜成本價｜定價｜庫存（現貨）｜規格縮圖。手機上一個規格一列、欄位上下排。 */
+function VariantRows({ product, item, type, editable, canSplit, costOf, onChange, onPickImage, onSplit }: VariantsProps) {
+  const variants = item.variants ?? [];
+  return (
+    <div className={`office-vtable${type === "stock" ? " is-stock" : ""}`} role="group" aria-label={`${item.name || product.originalName} 的規格`}>
+      <div className="office-vrow office-vrow--head" aria-hidden="true">
+        <span>縮圖</span><span>規格名稱</span><span>初始價格（日圓）</span><span>成本價</span><span>定價（台幣）</span>{type === "stock" && <span>庫存</span>}
+      </div>
+      {variants.map((variant, index) => {
+        const source = product.variants?.find((entry) => entry.key === variant.key);
+        const boxNote = source?.box && !isInt(variant.twd, 1);
+        const jpyNote = variant.jpy && Number(variant.jpy) < 100 ? "低於 ¥100，請確認" : "";
+        return (
+          <div key={variant.key} className="office-vrow">
+            <div className="office-vcell office-vcell--img">
+              <button type="button" disabled={!editable || !product.images.length} onClick={() => onPickImage(index)} aria-label={`選規格「${variant.name}」的縮圖`}>
+                {variant.image ? <Thumb url={variant.image} alt="" /> : <span>縮圖</span>}
+              </button>
+            </div>
+            <label className={`office-pcell office-vcell--name${variant.name.trim() ? "" : " is-yellow"}`}>
+              <span className="office-pcell-label">規格名稱</span>
+              <input value={variant.name} maxLength={100} disabled={!editable} onChange={(event) => onChange(index, { name: event.target.value })} />
+            </label>
+            <label className={`office-pcell${!variant.jpy || jpyNote ? " is-yellow" : ""}`}>
+              <span className="office-pcell-label">初始價格（日圓）</span>
+              <input inputMode="numeric" value={variant.jpy} disabled={!editable} onChange={(event) => {
+                const jpy = digits(event.target.value);
+                const auto = source?.box ? null : twdFromYen(Number(jpy) || null);
+                const followsAuto = !variant.twd || variant.twd === String(twdFromYen(Number(variant.jpy) || null) ?? "");
+                onChange(index, { jpy, ...(auto && followsAuto ? { twd: String(auto) } : {}) });
+              }} />
+            </label>
+            <label className="office-pcell">
+              <span className="office-pcell-label">成本價</span>
+              <input inputMode="numeric" placeholder={type === "preorder" ? "自動算" : "留空"} value={costOf(variant)} disabled={!editable}
+                onChange={(event) => onChange(index, { cost: digits(event.target.value), costTouched: true })} />
+            </label>
+            <label className={`office-pcell${!isInt(variant.twd, 1) ? " is-yellow" : ""}`}>
+              <span className="office-pcell-label">定價（台幣）</span>
+              <input inputMode="numeric" value={variant.twd} placeholder={source?.box ? "自己填" : undefined} disabled={!editable} onChange={(event) => onChange(index, { twd: digits(event.target.value) })} />
+            </label>
+            {type === "stock" && (
+              <label className={`office-pcell${!isInt(variant.quantity) ? " is-yellow" : ""}`}>
+                <span className="office-pcell-label">庫存</span>
+                <input inputMode="numeric" value={variant.quantity} disabled={!editable} onChange={(event) => onChange(index, { quantity: digits(event.target.value) })} />
+              </label>
+            )}
+            {(boxNote || jpyNote) && <p className="office-vrow-note">{boxNote ? BOX_PRICE_NOTE : jpyNote}</p>}
+          </div>
+        );
+      })}
+      <div className="office-vtable-foot">
+        <small>{type === "preorder" ? "預購規格不限名額；限購填在商品那一列，整個商品一起算。" : "庫存填在每個規格上，商品庫存是加總。"}</small>
+        {canSplit && <button type="button" className="office-text-button" onClick={onSplit}>拆開（每個規格各一筆）</button>}
+      </div>
+    </div>
+  );
+}
+
+/** 有規格時，商品那一列的價格欄位只顯示摘要。 */
+function priceRange(values: string[]) {
+  const numbers = values.map(Number).filter((value) => value > 0);
+  if (!numbers.length) return "";
+  const low = Math.min(...numbers);
+  const high = Math.max(...numbers);
+  return low === high ? low.toLocaleString() : `${low.toLocaleString()}～${high.toLocaleString()}`;
+}
+
 function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const { meta, error: metaError } = useMeta(batch.id);
+  const { meta, error: metaError } = useMeta(batch.id, batch.products.map((product) => product.id).join(","));
   const [draft, setDraft] = useState<FormState | null>(null);
+  // 合併成規格：先進入挑選模式，勾幾列再按合併
+  const [merging, setMerging] = useState<string[] | null>(null);
+  const [variantPicker, setVariantPicker] = useState<{ productId: string; index: number } | null>(null);
   const [starting, setStarting] = useState(false);
   const [localMessage, setMessage] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  // 規格預設展開；按「N 個規格」收起
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [picker, setPicker] = useState("");
   const run = usePublishRuns()[batch.id];
   const running = Boolean(run?.running);
@@ -638,17 +782,26 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
 
   useEffect(() => { dialog.current?.showModal(); }, []);
 
-  // 第一次讀到後台資料時建立表單（沿用這台電腦上次沒按確認的編輯內容）
+  // 第一次讀到後台資料時建立表單（沿用這台電腦上次沒按確認的編輯內容）。
+  // 合併／拆開規格後多出來的商品，用預設值補上。
   const form = useMemo(() => {
-    if (draft) return draft;
-    if (!meta) return null;
+    if (!meta) return draft;
     const base = initialForm(batch, new Set(meta.duplicates), meta.lastRate ?? null);
+    const fix = (product: OfficeProduct, item: ItemForm) => product.variants?.length && !sameVariants(product, item.variants)
+      ? { ...item, variants: base.items[product.id].variants }
+      : product.variants?.length ? item : { ...item, variants: undefined };
+    if (draft) {
+      return { ...draft, items: Object.fromEntries(batch.products.map((product) => [product.id, draft.items[product.id] ? fix(product, draft.items[product.id]) : base.items[product.id]])) };
+    }
     if (!publishStarted(batch)) {
       try {
         const saved = JSON.parse(localStorage.getItem(formKey(batch.id)) || "null") as FormState | null;
         if (saved?.items) {
           base.rate = saved.rate || base.rate;
-          for (const id of Object.keys(base.items)) if (saved.items[id]) base.items[id] = { ...base.items[id], ...saved.items[id] };
+          for (const product of batch.products) {
+            const prior = saved.items[product.id];
+            if (prior) base.items[product.id] = fix(product, { ...base.items[product.id], ...prior });
+          }
         }
       } catch { /* 讀不到暫存就用預設值 */ }
     }
@@ -669,7 +822,15 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
   const discount = plan.mode === "new" ? null : chosenSeries?.discountRate ?? null;
 
   function update(change: (current: FormState) => FormState) {
-    setDraft((current) => { const base = current ?? form; return base ? change(base) : current; });
+    // 用補齊過的表單（合併／拆開後的新商品也有欄位）當底
+    setDraft((current) => { const base = current && form ? { ...form, ...current, items: { ...form.items, ...current.items } } : current ?? form; return base ? change(base) : current; });
+  }
+  function patchVariant(id: string, index: number, changes: Partial<VariantForm>) {
+    update((current) => {
+      const item = current.items[id];
+      const variants = (item.variants ?? []).map((variant, at) => at === index ? { ...variant, ...changes } : variant);
+      return { ...current, items: { ...current.items, [id]: { ...item, variants } } };
+    });
   }
   function patchItem(id: string, changes: Partial<ItemForm>) {
     update((current) => ({ ...current, items: { ...current.items, [id]: { ...current.items[id], ...changes } } }));
@@ -680,12 +841,51 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
   const rateOk = type !== "preorder" || (Number(form?.rate) > 0 && Number(form?.rate) <= 10);
   const seriesOk = type !== "preorder" || (plan.mode === "existing" ? Boolean(plan.existingId) : plan.mode === "new" && Boolean(plan.name && plan.deadline && plan.preorderType));
   const ready = Boolean(form && type && included.length && !incomplete.length && rateOk && seriesOk && !locked);
-  const costFor = (item: ItemForm) => item.costTouched ? item.cost : String(costFromYen(Number(item.jpy) || null, Number(form?.rate) || null, discount) ?? "");
+  const costFor = (item: Pick<ItemForm, "cost" | "costTouched" | "jpy">) => item.costTouched ? item.cost : String(costFromYen(Number(item.jpy) || null, Number(form?.rate) || null, discount) ?? "");
+  const variantCost = (variant: VariantForm) => type === "preorder" ? costFor(variant) : variant.cost;
+  const canEditProducts = !locked && !publishStarted(batch);
+
+  async function mergePicked() {
+    if (!form || !merging || merging.length < 2) return;
+    const picked = products.filter((product) => merging.includes(product.id));
+    // 預設名稱：用表格上目前的名稱，拿掉共同的部分，剩下不一樣的當規格名稱
+    const names = picked.flatMap((product) => {
+      const item = form.items[product.id];
+      if (!product.variants?.length) return [item.name];
+      return product.variants.map((variant) => `${item.name} ${item.variants?.find((entry) => entry.key === variant.key)?.name ?? variant.name}`);
+    });
+    const suggested = mergedNames(names);
+    setStarting(true);
+    setMessage("");
+    try {
+      await batchAction({ action: "merge", id: batch.id, productIds: picked.map((product) => product.id), name: suggested.name, variantNames: suggested.variants });
+      setMerging(null);
+      setMessage(`已合併成 1 個商品、${names.length} 個規格。名稱可以直接在表格上改。`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "合併失敗。");
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function splitProductRow(product: OfficeProduct) {
+    setStarting(true);
+    setMessage("");
+    try {
+      await batchAction({ action: "split", id: batch.id, productId: product.id });
+      setMessage(`已拆成 ${product.variants?.length ?? 0} 筆商品。`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "拆開失敗。");
+    } finally {
+      setStarting(false);
+    }
+  }
 
   function jumpToGap() {
     const first = incomplete[0];
     if (!first) return;
     if (type === "preorder") setExpanded((value) => ({ ...value, [first.id]: true }));
+    setCollapsed((value) => ({ ...value, [first.id]: false }));
     document.getElementById(`office-card-${first.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
@@ -716,6 +916,10 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
             twd: item.twd, limit: item.limit || null, quantity: item.quantity || null, ipTagIds: item.ipTagIds, categoryTagIds: item.categoryTagIds,
             // 照勾選順序送出，第一張是主圖
             description: item.description, images: item.images.filter((image) => product.images.includes(image)), allowDuplicate: item.allowDuplicate,
+            ...(product.variants?.length && item.variants ? { variants: item.variants.map((variant) => ({
+              key: variant.key, name: variant.name.trim(), jpy: variant.jpy || null, cost: variantCost(variant) || null,
+              twd: variant.twd, quantity: variant.quantity || null, image: variant.image,
+            })) } : {}),
           };
         }),
       });
@@ -738,11 +942,18 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
   }
 
   function applyAll(changes: Partial<ItemForm>) {
-    update((current) => ({ ...current, items: Object.fromEntries(Object.entries(current.items).map(([id, item]) => [id, results[id]?.ok ? item : { ...item, ...changes }])) }));
+    update((current) => ({ ...current, items: Object.fromEntries(Object.entries(current.items).map(([id, item]) => {
+      if (results[id]?.ok) return [id, item];
+      // 庫存「全部套用」也套到每個規格
+      const variants = changes.quantity !== undefined && item.variants ? item.variants.map((variant) => ({ ...variant, quantity: changes.quantity as string })) : item.variants;
+      return [id, { ...item, ...changes, ...(variants ? { variants } : {}) }];
+    })) }));
   }
 
   const okCount = Object.values(results).filter((result) => result.ok).length;
   const pickerProduct = products.find((product) => product.id === picker);
+  const variantPickerProduct = variantPicker ? products.find((product) => product.id === variantPicker.productId) : undefined;
+  const variantPickerForm = variantPickerProduct && variantPicker ? form?.items[variantPickerProduct.id]?.variants?.[variantPicker.index] : undefined;
   return (
     <dialog ref={dialog} className="office-publish-dialog" aria-labelledby={`office-publish-${batch.id}`}
       // 選圖視窗開在商品表裡面，它關掉時的事件也會傳到這裡，只理會商品表自己的
@@ -784,6 +995,19 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
           </div>
         )}
 
+        {canEditProducts && (
+          <div className="office-merge-bar">
+            {merging ? <>
+              <span>勾選要合併的列（同一個商品的尺寸、單抽／整盒）：已選 {merging.length} 列</span>
+              <button type="button" className="office-primary" disabled={merging.length < 2 || starting} onClick={() => void mergePicked()}>合併成 1 個商品</button>
+              <button type="button" className="office-text-button" onClick={() => setMerging(null)}>取消</button>
+            </> : <>
+              <button type="button" className="office-text-button" onClick={() => { setMerging([]); setMessage(""); }}>合併成規格</button>
+              <small>同一個商品的尺寸、盲盒單抽／整盒，可以勾幾列合成一個商品＋多個規格</small>
+            </>}
+          </div>
+        )}
+
         {incomplete.length > 0 && !locked && (
           <button type="button" className="office-gap-bar" onClick={jumpToGap}>還有 {incomplete.length} 筆沒填完　點這裡跳到第一筆</button>
         )}
@@ -804,15 +1028,26 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
               const editable = !locked && !done && item.include;
               const open = Boolean(expanded[product.id]) || Boolean(result && !result.ok);
               const nameYellow = !item.name.trim() || (!product.translated && (item.name === product.originalName || item.name === nameWithoutNotes(product.originalName)));
-              const priceNote = done ? "" : priceWarning(product, Number(item.jpy) || null);
+              const hasVariants = Boolean(product.variants?.length && item.variants);
+              const lowestJpy = hasVariants ? Math.min(...(item.variants ?? []).map((variant) => Number(variant.jpy) || Infinity)) : Number(item.jpy);
+              const priceNote = done ? "" : priceWarning(product, Number.isFinite(lowestJpy) && lowestJpy > 0 ? lowestJpy : null);
+              const variantTwdMissing = hasVariants && (item.variants ?? []).some((variant) => !isInt(variant.twd, 1));
               return (
                 <div key={product.id} id={`office-card-${product.id}`} role="row"
                   className={`office-prow${item.include ? "" : " is-off"}${missing.length ? " is-incomplete" : ""}${done ? " is-done" : ""}`}>
-                  <label className="office-pcell office-pcell--check" role="cell">
-                    <input type="checkbox" aria-label={`上架第 ${index + 1} 筆`} checked={item.include && !done} disabled={locked || done}
-                      onChange={(event) => patchItem(product.id, { include: event.target.checked })} />
-                    <span>{index + 1}</span>
-                  </label>
+                  {merging ? (
+                    <label className="office-pcell office-pcell--check office-merge-pick" role="cell">
+                      <input type="checkbox" aria-label={`合併第 ${index + 1} 筆`} checked={merging.includes(product.id)}
+                        onChange={(event) => setMerging((value) => event.target.checked ? [...(value ?? []), product.id] : (value ?? []).filter((id) => id !== product.id))} />
+                      <span>{index + 1}</span>
+                    </label>
+                  ) : (
+                    <label className="office-pcell office-pcell--check" role="cell">
+                      <input type="checkbox" aria-label={`上架第 ${index + 1} 筆`} checked={item.include && !done} disabled={locked || done}
+                        onChange={(event) => patchItem(product.id, { include: event.target.checked })} />
+                      <span>{index + 1}</span>
+                    </label>
+                  )}
                   <div className="office-pcell office-pcell--img" role="cell">
                     <button type="button" className={item.images.length ? "" : "is-yellow"} disabled={!editable || !product.images.length} onClick={() => setPicker(product.id)}
                       aria-label={`選圖片（已選 ${item.images.length} 張，共 ${product.images.length} 張）`}>
@@ -824,6 +1059,22 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
                     <span className="office-pcell-label">商品名稱{!product.translated && "（AI 沒翻譯，先保留日文）"}</span>
                     <input value={item.name} maxLength={200} disabled={!editable} onChange={(event) => patchItem(product.id, { name: event.target.value })} />
                   </label>
+                  {hasVariants ? <>
+                    <div className={`office-pcell office-vsummary${priceNote ? " is-yellow" : ""}`} role="cell">
+                      <span className="office-pcell-label">初始價格（日圓）</span>
+                      <button type="button" aria-expanded={!collapsed[product.id]} onClick={() => setCollapsed((value) => ({ ...value, [product.id]: !value[product.id] }))}>
+                        {item.variants?.length} 個規格 {collapsed[product.id] ? "▾" : "▴"}
+                      </button>
+                    </div>
+                    <div className="office-pcell office-vsummary" role="cell">
+                      <span className="office-pcell-label">成本價</span>
+                      <span>{priceRange((item.variants ?? []).map(variantCost)) || "—"}</span>
+                    </div>
+                    <div className={`office-pcell office-vsummary${variantTwdMissing ? " is-yellow" : ""}`} role="cell">
+                      <span className="office-pcell-label">定價（台幣）</span>
+                      <span>{variantTwdMissing ? "有規格沒填" : priceRange((item.variants ?? []).map((variant) => variant.twd))}</span>
+                    </div>
+                  </> : <>
                   <label className={`office-pcell${!item.jpy || priceNote ? " is-yellow" : ""}`} role="cell">
                     <span className="office-pcell-label">初始價格（日圓）</span>
                     <input inputMode="numeric" value={item.jpy} disabled={!editable} onChange={(event) => {
@@ -842,6 +1093,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
                     <span className="office-pcell-label">定價（台幣）</span>
                     <input inputMode="numeric" value={item.twd} disabled={!editable} onChange={(event) => patchItem(product.id, { twd: digits(event.target.value) })} />
                   </label>
+                  </>}
                   <label className="office-pcell" role="cell">
                     <span className="office-pcell-label">限購</span>
                     <input inputMode="numeric" placeholder="不限" value={item.limit} disabled={!editable} onChange={(event) => patchItem(product.id, { limit: digits(event.target.value) })} />
@@ -863,6 +1115,11 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
                       )}
                     </div>
                   )}
+                  {hasVariants && !collapsed[product.id] && (
+                    <VariantRows product={product} item={item} type={type} editable={editable} canSplit={canEditProducts && !merging}
+                      costOf={variantCost} onChange={(at, changes) => patchVariant(product.id, at, changes)}
+                      onPickImage={(at) => setVariantPicker({ productId: product.id, index: at })} onSplit={() => void splitProductRow(product)} />
+                  )}
                   {open && (
                     <div className="office-prow-detail">
                       {result && !result.ok && <p className="office-card-error">{result.error}</p>}
@@ -875,7 +1132,9 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
             })}
           </div>
         ) : (
-          <StockCards batch={batch} form={form} locked={locked} duplicates={duplicates} ipTags={ipTags} categoryTags={categoryTags} patchItem={patchItem} applyAll={applyAll} />
+          <StockCards batch={batch} form={form} locked={locked} duplicates={duplicates} ipTags={ipTags} categoryTags={categoryTags} patchItem={patchItem} applyAll={applyAll}
+            merging={merging} setMerging={setMerging} variants={{ canSplit: canEditProducts && !merging, costOf: variantCost, patch: patchVariant,
+              pick: (productId, index) => setVariantPicker({ productId, index }), split: (product) => void splitProductRow(product) }} />
         )}
 
         <footer className="office-publish-foot">
@@ -894,6 +1153,10 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
       </>}
       {pickerProduct && form && <ImagePicker product={pickerProduct} item={form.items[pickerProduct.id]}
         onChange={(images) => patchItem(pickerProduct.id, { images })} onClose={() => setPicker("")} />}
+      {variantPickerProduct && variantPickerForm && variantPicker && (
+        <VariantImagePicker product={variantPickerProduct} value={variantPickerForm.image} label={variantPickerForm.name}
+          onPick={(image) => patchVariant(variantPickerProduct.id, variantPicker.index, { image })} onClose={() => setVariantPicker(null)} />
+      )}
     </dialog>
   );
 }
@@ -901,10 +1164,15 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
 type StockProps = {
   batch: OfficeBatch; form: FormState; locked: boolean; duplicates: Set<string>; ipTags: Tag[]; categoryTags: Tag[];
   patchItem: (id: string, changes: Partial<ItemForm>) => void; applyAll: (changes: Partial<ItemForm>) => void;
+  merging: string[] | null; setMerging: (update: (value: string[] | null) => string[] | null) => void;
+  variants: {
+    canSplit: boolean; costOf: (variant: VariantForm) => string; patch: (id: string, index: number, changes: Partial<VariantForm>) => void;
+    pick: (productId: string, index: number) => void; split: (product: OfficeProduct) => void;
+  };
 };
 
 // 現貨：維持一個商品一張卡片（這次只改預購）
-function StockCards({ batch, form, locked, duplicates, ipTags, categoryTags, patchItem, applyAll }: StockProps) {
+function StockCards({ batch, form, locked, duplicates, ipTags, categoryTags, patchItem, applyAll, merging, setMerging, variants }: StockProps) {
   const results = batch.publish?.results ?? {};
   return <>
     {!locked && (
@@ -925,13 +1193,22 @@ function StockCards({ batch, form, locked, duplicates, ipTags, categoryTags, pat
         const missing = item.include && !done ? itemMissing(item, "stock") : [];
         const duplicate = duplicates.has(product.id) && !batch.publish?.items.some((entry) => entry.productId === product.id);
         const editable = !locked && !done && item.include;
+        const hasVariants = Boolean(product.variants?.length && item.variants);
         return (
           <li key={product.id} id={`office-card-${product.id}`} className={`office-card${item.include ? "" : " is-off"}${missing.length ? " is-incomplete" : ""}${done ? " is-done" : ""}`}>
             <div className="office-card-head">
-              <label className="office-check">
-                <input type="checkbox" checked={item.include && !done} disabled={locked || done} onChange={(event) => patchItem(product.id, { include: event.target.checked })} />
-                <span>{index + 1}</span>
-              </label>
+              {merging ? (
+                <label className="office-check office-merge-pick">
+                  <input type="checkbox" aria-label={`合併第 ${index + 1} 筆`} checked={merging.includes(product.id)}
+                    onChange={(event) => setMerging((value) => event.target.checked ? [...(value ?? []), product.id] : (value ?? []).filter((id) => id !== product.id))} />
+                  <span>{index + 1}</span>
+                </label>
+              ) : (
+                <label className="office-check">
+                  <input type="checkbox" checked={item.include && !done} disabled={locked || done} onChange={(event) => patchItem(product.id, { include: event.target.checked })} />
+                  <span>{index + 1}</span>
+                </label>
+              )}
               <div className="office-card-title">
                 <span lang="ja" title={product.originalName}>{product.originalName}</span>
                 <a href={product.sourceUrl} target="_blank" rel="noreferrer">來源</a>
@@ -945,7 +1222,7 @@ function StockCards({ batch, form, locked, duplicates, ipTags, categoryTags, pat
             )}
             {result && !result.ok && <p className="office-card-error">{result.error}</p>}
             {missing.length > 0 && <p className="office-card-missing">還沒填：{missing.join("、")}</p>}
-            {!done && priceWarning(product, product.jpy) && <p className="office-card-missing office-price-note">日圓價格 {product.jpy ?? "沒抓到"}：{priceWarning(product, product.jpy)}</p>}
+            {!done && !hasVariants && priceWarning(product, product.jpy) && <p className="office-card-missing office-price-note">日圓價格 {product.jpy ?? "沒抓到"}：{priceWarning(product, product.jpy)}</p>}
             <div className="office-strip" role="group" aria-label={`${product.originalName} 的圖片，點一下勾選`}>
               {product.images.length ? product.images.map((image, imageIndex) => {
                 const on = item.images.includes(image);
@@ -963,13 +1240,20 @@ function StockCards({ batch, form, locked, duplicates, ipTags, categoryTags, pat
                 商品名稱{!product.translated && <small>（AI 沒翻譯成功，先保留日文）</small>}
                 <input value={item.name} maxLength={200} onChange={(event) => patchItem(product.id, { name: event.target.value })} />
               </label>
-              <label className="office-field">成本價<input inputMode="numeric" placeholder="留空" value={item.cost} onChange={(event) => patchItem(product.id, { cost: digits(event.target.value) })} /></label>
-              <label className={`office-field${!isInt(item.twd, 1) ? " is-yellow" : ""}`}>定價（台幣）<input inputMode="numeric" value={item.twd} onChange={(event) => patchItem(product.id, { twd: digits(event.target.value) })} /></label>
-              <label className={`office-field${!isInt(item.quantity) ? " is-yellow" : ""}`}>庫存<input inputMode="numeric" value={item.quantity} onChange={(event) => patchItem(product.id, { quantity: digits(event.target.value) })} /></label>
+              {!hasVariants && <>
+                <label className="office-field">成本價<input inputMode="numeric" placeholder="留空" value={item.cost} onChange={(event) => patchItem(product.id, { cost: digits(event.target.value) })} /></label>
+                <label className={`office-field${!isInt(item.twd, 1) ? " is-yellow" : ""}`}>定價（台幣）<input inputMode="numeric" value={item.twd} onChange={(event) => patchItem(product.id, { twd: digits(event.target.value) })} /></label>
+                <label className={`office-field${!isInt(item.quantity) ? " is-yellow" : ""}`}>庫存<input inputMode="numeric" value={item.quantity} onChange={(event) => patchItem(product.id, { quantity: digits(event.target.value) })} /></label>
+              </>}
               <div className="office-field"><TagPicker label="IP" tags={ipTags} value={item.ipTagIds} yellow onChange={(ipTagIds) => patchItem(product.id, { ipTagIds })} /></div>
               <div className="office-field office-span-2"><TagPicker label="商品類別" tags={categoryTags} value={item.categoryTagIds} yellow onChange={(categoryTagIds) => patchItem(product.id, { categoryTagIds })} /></div>
               <label className="office-field office-span-all">描述<textarea rows={2} maxLength={4000} value={item.description} onChange={(event) => patchItem(product.id, { description: event.target.value })} /></label>
             </fieldset>
+            {hasVariants && (
+              <VariantRows product={product} item={item} type="stock" editable={editable} canSplit={variants.canSplit}
+                costOf={variants.costOf} onChange={(at, changes) => variants.patch(product.id, at, changes)}
+                onPickImage={(at) => variants.pick(product.id, at)} onSplit={() => variants.split(product)} />
+            )}
           </li>
         );
       })}

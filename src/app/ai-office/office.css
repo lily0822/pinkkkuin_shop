@@ -802,3 +802,47 @@
   .office-isvg { width: 20px; height: 20px; }
   .office-batches-head, .office-batches-more > summary { min-height: 44px; }
 }
+
+/* 👓 糯糯：商品規格（尺寸、盲盒單抽／整盒） */
+.office-merge-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-block: 4px; font-size: 13px; color: #6d4a57; }
+.office-merge-bar .office-primary { min-height: 38px; }
+.office-merge-pick input { accent-color: #2f6fb0; }
+.office-merge-pick { color: #2f6fb0; }
+.office-vsummary { align-self: stretch; align-content: center; text-align: center; font-size: 14px; font-weight: 700; color: #5b3041; }
+.office-vsummary button { min-height: 38px; padding: 0 6px; border: 1px solid #d89aab; border-radius: 8px; background: #fff; color: #8f294d; font-weight: 800; cursor: pointer; }
+.office-vsummary.is-yellow > span:last-child, .office-vsummary.is-yellow button { border-color: #e2b93b; background: #fff6c9; border-radius: 8px; padding: 6px; }
+.office-vtable { grid-column: 1 / -1; display: grid; gap: 4px; margin: 2px 0 4px 50px; padding: 6px 8px; border: 1px dashed #e2b3c0; border-radius: 10px; background: #fffaf9; }
+.office-cards .office-vtable { margin-left: 0; }
+.office-vrow { display: grid; grid-template-columns: 48px minmax(120px, 1fr) 104px 92px 104px; align-items: center; gap: 6px; }
+.office-vtable.is-stock .office-vrow { grid-template-columns: 48px minmax(120px, 1fr) 104px 92px 104px 80px; }
+.office-vrow--head { font-size: 12px; font-weight: 800; color: #6d4a57; text-align: center; }
+.office-vcell--img button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid #d89aab; border-radius: 8px; overflow: hidden; background: #f7ece8; color: #8f294d; font-size: 11px; cursor: pointer; }
+.office-vcell--img button:disabled { cursor: default; }
+.office-vcell--img img { width: 100%; height: 100%; object-fit: contain; }
+.office-vrow-note { grid-column: 2 / -1; margin: 0; padding: 2px 8px; border-radius: 6px; background: #fff6c9; color: #7a5a00; font-size: 13px; font-weight: 700; }
+.office-vtable-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: #7a5a66; }
+
+@media (max-width: 720px) {
+  .office-merge-bar .office-primary, .office-merge-bar .office-text-button { min-height: 44px; }
+  .office-vsummary { text-align: left; }
+  .office-vsummary button { min-height: 44px; width: 100%; }
+  /* 手機：規格是商品卡片裡可以展開的清單，一個規格一列、欄位上下排 */
+  .office-vtable { margin: 0; padding: 6px; }
+  .office-vrow--head { display: none; }
+  .office-vrow, .office-vtable.is-stock .office-vrow { grid-template-columns: 52px 1fr 1fr; grid-template-areas:
+      "img name name"
+      "img jpy twd"
+      ". cost qty"
+      "note note note";
+    padding: 6px 0; border-top: 1px solid #f0dfe3; }
+  .office-vrow:nth-child(2) { border-top: 0; }
+  .office-vrow > :nth-child(1) { grid-area: img; align-self: start; }
+  .office-vrow > :nth-child(2) { grid-area: name; }
+  .office-vrow > :nth-child(3) { grid-area: jpy; }
+  .office-vrow > :nth-child(4) { grid-area: cost; }
+  .office-vrow > :nth-child(5) { grid-area: twd; }
+  .office-vrow > .office-pcell:nth-child(6) { grid-area: qty; }
+  .office-vrow > .office-vrow-note { grid-area: note; }
+  .office-vcell--img button { width: 52px; height: 52px; }
+  .office-vtable-foot .office-text-button { min-height: 44px; }
+}

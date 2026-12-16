@@ -14,8 +14,9 @@ import { listBackendCategories } from "@/lib/backend/category-sync";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { containsCardNumber } from "@/app/ai-office/chat-input";
 import {
-  emptySeriesPlan, nameNotes, nameWithoutNotes, OFFICE_BATCH_PRODUCT_LIMIT, OFFICE_BATCH_URL_LIMIT, priceWarning, SERIES_PLAN_STEPS, twdFromYen,
-  type OfficeBatch, type OfficeSeriesCover, type OfficeSeriesPlan, type OfficeProduct, type OfficePublishItem, type OfficePublishState, type OfficeSeriesDraft, type OfficeSource,
+  emptySeriesPlan, nameNotes, nameWithoutNotes, OFFICE_BATCH_PRODUCT_LIMIT, OFFICE_BATCH_URL_LIMIT, priceWarning, productSourceKeys,
+  SERIES_PLAN_STEPS, splitProduct, twdFromYen, variantTwd,
+  type OfficeBatch, type OfficePublishVariant, type OfficeVariant, type OfficeSeriesCover, type OfficeSeriesPlan, type OfficeProduct, type OfficePublishItem, type OfficePublishState, type OfficeSeriesDraft, type OfficeSource,
 } from "@/app/ai-office/office-batch-types";
 
 export const runtime = "nodejs";
@@ -54,9 +55,22 @@ function raster(bytes: Buffer) {
 
 // ---------- 重複提醒：這個來源已經上架過 ----------
 
-async function findDuplicates(products: OfficeProduct[]) {
-  if (!products.length) return [];
+/** 一筆商品對應到的來源：有規格時，每個規格（官網款式或合併前那一列）也各算一個來源。 */
+function sourcesOf(product: OfficeProduct): { sourceKey: string; sourceUrl: string }[] {
+  const list = [{ sourceKey: product.sourceKey, sourceUrl: product.sourceUrl }];
+  if (product.parentKey) list.push({ sourceKey: product.parentKey, sourceUrl: product.sourceUrl });
+  for (const variant of product.variants ?? []) {
+    if (variant.origin) list.push(...sourcesOf(variant.origin));
+    else list.push({ sourceKey: `${product.sourceUrl}#${variant.key}`, sourceUrl: product.sourceUrl });
+  }
+  return list;
+}
+
+async function findDuplicates(batchProducts: OfficeProduct[]) {
+  if (!batchProducts.length) return [];
   const supabase = createSupabaseServiceClient();
+  // 規格也要查：同一筆商品的每個來源都拿來比對，任何一個上架過就提醒
+  const products = batchProducts.flatMap((product) => sourcesOf(product).map((source) => ({ ...source, id: product.id })));
   const byLegacy = new Map<string, string[]>();
   for (const product of products) {
     for (const id of [legacyIdFor(product.sourceKey), `url-import-${digest(product.sourceUrl).slice(0, 32)}`]) {
@@ -80,7 +94,7 @@ async function findDuplicates(products: OfficeProduct[]) {
   // 只有「一個網址＝一個商品」的才用規格連結比對（三麗鷗新聞頁一頁多商品，不能用網址判斷）
   const single = products.filter((product) => product.sourceKey === product.sourceUrl);
   if (single.length) {
-    const { data } = await supabase.from("product_variants").select("product_url").in("product_url", single.map((product) => product.sourceUrl));
+    const { data } = await supabase.from("product_variants").select("product_url").in("product_url", [...new Set(single.map((product) => product.sourceUrl))]);
     const urls = new Set((data ?? []).map((row) => String(row.product_url)));
     single.forEach((product) => { if (urls.has(product.sourceUrl)) duplicates.add(product.id); });
   }
@@ -133,7 +147,7 @@ async function extract(request: NextRequest, batch: OfficeBatch, sourceUrl: stri
       sources[index] = { url: sourceUrl, status: "done", count: 0,
         reason: `${result.note}${skipped > 0 && room <= fresh.length ? `；一批最多 ${OFFICE_BATCH_URL_LIMIT} 個網址，其餘請另開一批` : ""}` };
     } else {
-      const known = new Set(products.map((product) => product.sourceKey));
+      const known = new Set(products.flatMap((product) => [product.sourceKey, ...productSourceKeys(product)]));
       const room = OFFICE_BATCH_PRODUCT_LIMIT - products.length;
       const added: OfficeProduct[] = result.products.filter((item) => !known.has(item.sourceKey)).slice(0, Math.max(0, room)).map((item) => ({
         id: randomUUID().slice(0, 12),
@@ -151,6 +165,7 @@ async function extract(request: NextRequest, batch: OfficeBatch, sourceUrl: stri
         variantLabel: item.variantLabel,
         seriesName: item.seriesName,
         ...(item.priceNote ? { priceNote: item.priceNote } : {}),
+        ...(item.variants?.length ? { variants: item.variants.map((variant): OfficeVariant => ({ ...variant })) } : {}),
       }));
       products = [...products, ...added];
       const missing = added.filter((item) => item.jpy === null).length;
@@ -304,10 +319,99 @@ async function prepareSeriesCover(batch: OfficeBatch, items: OfficePublishItem[]
   return { url: upload.secure_url, uploadedId: upload.public_id };
 }
 
+// ---------- 糯糯：合併成規格／拆開 ----------
+
+function assertEditable(batch: OfficeBatch) {
+  if (batch.status !== "ready" && batch.status !== "failed") throw new BatchStateError("這張批次單目前不能修改商品。");
+  if (publishStarted(batch)) throw new BatchStateError("這張批次單已經開始上架，不能再合併或拆開規格。");
+}
+
+/** 勾選的幾列合併成一個商品，每一列變成一個規格（合併前的那一列原樣留著，拆開時還原）。 */
+async function mergeProducts(batch: OfficeBatch, body: Record<string, unknown>) {
+  assertEditable(batch);
+  const ids = Array.isArray(body.productIds) ? [...new Set(body.productIds.map((item) => clean(item, 40)))] : [];
+  const picked = batch.products.filter((product) => ids.includes(product.id));
+  if (picked.length < 2 || picked.length !== ids.length) throw new BatchStateError("請勾選至少兩列要合併的商品。");
+  // 已經有規格的列先拆開，再一起合併
+  const origins = picked.flatMap((product) => product.variants?.length ? splitProduct(product) : [product]);
+  if (origins.length > 30) throw new BatchStateError("一個商品最多 30 個規格。");
+  const names = Array.isArray(body.variantNames) ? body.variantNames.map((item) => clean(item, 100)) : [];
+  const variants: OfficeVariant[] = origins.map((origin, index) => ({
+    key: origin.sourceKey,
+    name: names[index] || origin.name || nameWithoutNotes(origin.originalName),
+    jpy: origin.jpy,
+    ...(origin.coverImage || origin.images[0] ? { image: origin.coverImage || origin.images[0] } : {}),
+    origin,
+  }));
+  const [first] = origins;
+  const name = clean(body.name, 200);
+  const merged: OfficeProduct = {
+    id: randomUUID().slice(0, 12),
+    sourceKey: `merge:${digest(origins.map((origin) => origin.sourceKey).join("\n")).slice(0, 24)}`,
+    sourceUrl: first.sourceUrl,
+    originalName: first.originalName,
+    name: name || first.name,
+    translated: Boolean(name) || first.translated,
+    jpy: first.jpy,
+    twd: variantTwd(variants[0]),
+    images: [...new Set(origins.flatMap((origin) => origin.coverImage ? [origin.coverImage, ...origin.images] : origin.images))].slice(0, 40),
+    coverImage: variants[0].image,
+    description: first.description,
+    ...(first.seriesName ? { seriesName: first.seriesName } : {}),
+    ...(origins.find((origin) => origin.priceNote) ? { priceNote: origins.find((origin) => origin.priceNote)?.priceNote } : {}),
+    variants,
+  };
+  const position = batch.products.findIndex((product) => ids.includes(product.id));
+  const rest = batch.products.filter((product) => !ids.includes(product.id));
+  const products = [...rest.slice(0, position), merged, ...rest.slice(position)];
+  return updateBatch(batch.id, { products }, ["ready", "failed"]);
+}
+
+/** 有規格的商品拆回每個規格各一筆。 */
+async function splitVariantsOf(batch: OfficeBatch, productId: string) {
+  assertEditable(batch);
+  const position = batch.products.findIndex((product) => product.id === productId);
+  const product = batch.products[position];
+  if (!product?.variants?.length) throw new BatchStateError("這個商品沒有規格可以拆開。");
+  const parts = splitProduct(product);
+  const products = [...batch.products.slice(0, position), ...parts, ...batch.products.slice(position + 1)];
+  return updateBatch(batch.id, { products }, ["ready", "failed"]);
+}
+
+type VariantInput = { key?: unknown; name?: unknown; jpy?: unknown; cost?: unknown; twd?: unknown; quantity?: unknown; image?: unknown };
+
 type ItemInput = {
   productId?: unknown; name?: unknown; jpy?: unknown; cost?: unknown; twd?: unknown; limit?: unknown; quantity?: unknown;
   ipTagIds?: unknown; categoryTagIds?: unknown; description?: unknown; images?: unknown; allowDuplicate?: unknown;
+  variants?: unknown;
 };
+
+/** 有規格的商品：每個規格的名稱、價格、庫存檢查。 */
+function parseVariants(product: OfficeProduct, raw: unknown, name: string, productType: "stock" | "preorder"): OfficePublishVariant[] {
+  const list = Array.isArray(raw) ? raw as VariantInput[] : [];
+  if (!list.length) throw new BatchStateError(`「${name}」至少要有一個規格。`);
+  const seen = new Set<string>();
+  return list.map((input) => {
+    const key = clean(input.key, 2048);
+    const variant = product.variants?.find((item) => item.key === key);
+    if (!variant) throw new BatchStateError(`「${name}」的規格和批次單對不上，請重新整理。`);
+    const spec = clean(input.name, 100);
+    if (!spec) throw new BatchStateError(`「${name}」有規格沒有填名稱。`);
+    if (seen.has(spec)) throw new BatchStateError(`「${name}」有兩個規格都叫「${spec}」。`);
+    seen.add(spec);
+    if (containsCardNumber(spec)) throw new BatchStateError("內容不可以包含信用卡號。");
+    const twd = integer(input.twd, 1, 99_999_999);
+    const jpy = integer(input.jpy, 1, 100_000_000);
+    const cost = integer(input.cost, 0, 99_999_999);
+    const quantity = integer(input.quantity, 0, 1_000_000);
+    if (twd === null || Number.isNaN(twd)) throw new BatchStateError(`「${name}」的規格「${spec}」請填正確的定價（台幣）。`);
+    if ([jpy, cost, quantity].some((value) => Number.isNaN(value))) throw new BatchStateError(`「${name}」的規格「${spec}」數字欄位格式不對。`);
+    if (productType === "stock" && quantity === null) throw new BatchStateError(`「${name}」的規格「${spec}」請填庫存。`);
+    const image = clean(input.image, 2048);
+    if (image && !product.images.includes(image)) throw new BatchStateError(`「${name}」的規格圖片不在莓莓抓到的清單裡。`);
+    return { key, name: spec, jpy, cost, twd, quantity: productType === "stock" ? quantity : null, image, link: variant.origin?.sourceUrl ?? product.sourceUrl };
+  });
+}
 
 function tagIds(value: unknown) {
   return Array.isArray(value) ? [...new Set(value.map((item) => clean(item, 80)).filter(Boolean))].slice(0, 30) : [];
@@ -362,11 +466,14 @@ async function startPublish(batch: OfficeBatch, body: Record<string, unknown>) {
     const description = clean(raw.description, 4000);
     if (!name) throw new BatchStateError(`「${label}」請填商品名稱。`);
     if (containsCardNumber(`${name} ${description}`)) throw new BatchStateError("內容不可以包含信用卡號。");
-    const twd = integer(raw.twd, 1, 99_999_999);
-    const jpy = integer(raw.jpy, 1, 100_000_000);
-    const cost = integer(raw.cost, 0, 99_999_999);
+    const variants = product.variants?.length ? parseVariants(product, raw.variants, name, productType) : undefined;
+    // 有規格時，商品層級的價格是最便宜那個規格的（跟後台存檔的代表值一樣）；庫存是全部規格加總
+    const cheapest = variants?.reduce((low, variant) => variant.twd < low.twd ? variant : low, variants[0]);
+    const twd = cheapest ? cheapest.twd : integer(raw.twd, 1, 99_999_999);
+    const jpy = cheapest ? cheapest.jpy : integer(raw.jpy, 1, 100_000_000);
+    const cost = cheapest ? cheapest.cost : integer(raw.cost, 0, 99_999_999);
     const limit = integer(raw.limit, 1, 9999);
-    const quantity = integer(raw.quantity, 0, 1_000_000);
+    const quantity = variants ? (productType === "stock" ? variants.reduce((sum, variant) => sum + (variant.quantity ?? 0), 0) : null) : integer(raw.quantity, 0, 1_000_000);
     if (twd === null || Number.isNaN(twd)) throw new BatchStateError(`「${name}」請填正確的定價（台幣）。`);
     if ([jpy, cost, limit, quantity].some((value) => Number.isNaN(value))) throw new BatchStateError(`「${name}」的數字欄位格式不對。`);
     if (productType === "stock" && quantity === null) throw new BatchStateError(`「${name}」請填庫存。`);
@@ -387,6 +494,7 @@ async function startPublish(batch: OfficeBatch, body: Record<string, unknown>) {
       quantity: productType === "stock" ? quantity : null,
       ipTagIds: productType === "stock" ? tagIds(raw.ipTagIds) : [],
       categoryTagIds: productType === "stock" ? tagIds(raw.categoryTagIds) : [],
+      ...(variants ? { variants } : {}),
     });
   }
 
@@ -450,37 +558,61 @@ async function publishItem(batch: OfficeBatch, productId: string) {
   try {
     configureCloudinary();
     const folder = `products/${item.legacyId}`;
-    const images: NonNullable<BackendProductPayload["images"]> = [];
-    const seen = new Set<string>();
-    for (const url of item.images) {
+    const images: Exclude<NonNullable<BackendProductPayload["images"]>, string> = [];
+    // 同一張圖（內容相同）只上傳一次；記下每個來源網址對到第幾張
+    const byHash = new Map<string, number>();
+    const byUrl = new Map<string, number>();
+    async function addImage(url: string, label: string) {
+      if (byUrl.has(url)) return byUrl.get(url) as number;
       let bytes: Buffer;
       try {
         bytes = (await readPublicImportFile(url, IMAGE_LIMIT, IMAGE_MIME)).bytes;
       } catch (error) {
-        throw new Error(`第 ${images.length + 1} 張圖片讀不到（${error instanceof Error ? error.message : "連線失敗"}）`);
+        throw new Error(`${label}讀不到（${error instanceof Error ? error.message : "連線失敗"}）`);
       }
-      if (!raster(bytes)) throw new Error(`第 ${images.length + 1} 張圖片不是 JPG、PNG 或 WebP。`);
+      if (!raster(bytes)) throw new Error(`${label}不是 JPG、PNG 或 WebP。`);
       const hash = digest(bytes);
-      if (seen.has(hash)) continue;
-      seen.add(hash);
-      const upload = await uploadBuffer(bytes, folder, hash.slice(0, 40));
-      uploaded.push(upload.public_id);
-      images.push({ url: upload.secure_url, publicId: upload.public_id, isPrimary: images.length === 0, sortOrder: images.length });
+      let index = byHash.get(hash);
+      if (index === undefined) {
+        const upload = await uploadBuffer(bytes, folder, hash.slice(0, 40));
+        uploaded.push(upload.public_id);
+        index = images.length;
+        images.push({ url: upload.secure_url, publicId: upload.public_id, isPrimary: index === 0, sortOrder: index });
+        byHash.set(hash, index);
+      }
+      byUrl.set(url, index);
+      return index;
+    }
+    for (const url of item.images) await addImage(url, `第 ${images.length + 1} 張圖片`);
+    // 規格縮圖：跟後台規格表的「規格代表圖」一樣，圖片的 variantId 寫規格的 id
+    const variantIds = (item.variants ?? []).map((_, index) => `${item.legacyId}-v${index + 1}`);
+    for (const [index, variant] of (item.variants ?? []).entries()) {
+      if (!variant.image) continue;
+      const at = await addImage(variant.image, `規格「${variant.name}」的縮圖`);
+      // 一張圖只能代表一個規格（後台也是這樣）
+      if (!images[at].variantId) images[at] = { ...images[at], variantId: variantIds[index] };
     }
     const imageFields = { images, image: images[0]?.url };
+    // 照後台商品編輯的規格表（collectProductEditVariants）的格式
+    const variants = item.variants?.map((variant, index) => ({
+      id: variantIds[index], spec: variant.name, price: variant.twd, costPrice: variant.cost ?? 0,
+      // 預購規格不限名額＝null（unlimitedQuota），跟後台「不限名額」一樣
+      quantity: publish.productType === "preorder" ? null : variant.quantity ?? 0,
+      link: variant.link, visible: true,
+    }));
     const payload: BackendProductPayload = publish.productType === "preorder" ? {
       // 照後台「批量新增預購商品」(savePreorderBatchRows) 的寫法
       id: item.legacyId, name: item.name, description: item.description,
       costPrice: item.cost ?? 0, listPrice: item.twd, quota: 0, active: true, tagIds: [],
       seriesId: publish.seriesId, originalPriceJpy: item.jpy ?? undefined,
       exchangeRateAtSave: publish.exchangeRate ?? undefined,
-      preorderLimitQuantity: item.limit ?? undefined, unlimitedQuota: true, ...imageFields, variants: [],
+      preorderLimitQuantity: item.limit ?? undefined, unlimitedQuota: true, ...imageFields, variants: variants ?? [],
     } : {
       // 照後台「批量新增商品」(saveProductBatchRows) 的寫法：一個「預設款」規格
       id: item.legacyId, name: item.name, description: item.description,
       costPrice: item.cost ?? 0, listPrice: item.twd, quantity: item.quantity ?? 0, active: true,
       tagIds: [...item.ipTagIds, ...item.categoryTagIds], ...imageFields,
-      variants: [{ id: `${item.legacyId}-1`, spec: "預設款", price: item.twd, costPrice: item.cost ?? 0,
+      variants: variants ?? [{ id: `${item.legacyId}-1`, spec: "預設款", price: item.twd, costPrice: item.cost ?? 0,
         quantity: item.quantity ?? 0, link: product?.sourceUrl ?? "" }],
     };
     const saved = await saveBackendProduct(publish.productType, payload);
@@ -585,6 +717,10 @@ export async function POST(request: NextRequest) {
         return ok(await savePlan(await getBatch(id), body.plan));
       case "series-cover":
         return ok(await uploadSeriesCover(await getBatch(id), body));
+      case "merge":
+        return ok(await mergeProducts(await getBatch(id), body));
+      case "split":
+        return ok(await splitVariantsOf(await getBatch(id), clean(body.productId, 40)));
       case "publish-start":
         return ok(await startPublish(await getBatch(id), body));
       case "publish-item":

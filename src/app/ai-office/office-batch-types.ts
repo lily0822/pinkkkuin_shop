@@ -48,7 +48,88 @@ export type OfficeProduct = {
   seriesName?: string;
   // 價格有疑慮的原因（例如網站回的不是日圓），糯糯的表格標黃色
   priceNote?: string;
+  // 規格（同一個商品的尺寸、盲盒單抽／整盒）：有值就上架成一個商品＋多個規格
+  variants?: OfficeVariant[];
+  // 從有規格的商品「拆開」出來的：原本那筆的 sourceKey（查「已上架過」時也要比對）
+  parentKey?: string;
 };
+
+export type OfficeVariant = {
+  // 在這個商品裡唯一（官網的款式名稱，或合併前那一列的 sourceKey）
+  key: string;
+  // 規格名稱（預設值，糯糯表格可以改）
+  name: string;
+  jpy: number | null;
+  // 這個規格自己的圖（官網款式圖，或合併前那一列的主圖）
+  image?: string;
+  // 盲盒整盒：定價留空，請使用者自己填
+  box?: boolean;
+  // 在糯糯「合併成規格」合起來的：合併前那一列，按「拆開」時原樣還原
+  origin?: OfficeProduct;
+};
+
+export const BOX_PRICE_NOTE = "整盒定價請自己填";
+
+/** 規格的預設定價：整盒留空，其他照日幣 × 0.3。 */
+export function variantTwd(variant: Pick<OfficeVariant, "jpy" | "box">) {
+  return variant.box ? null : twdFromYen(variant.jpy);
+}
+
+/** 有規格的商品按「拆開」：每個規格回到各自一筆商品。 */
+export function splitProduct(product: OfficeProduct): OfficeProduct[] {
+  return (product.variants ?? []).map((variant, index) => {
+    if (variant.origin) return variant.origin;
+    const images = variant.image ? [variant.image, ...product.images.filter((image) => image !== variant.image)] : product.images;
+    return {
+      id: `${product.id}-${index + 1}`,
+      // 跟以前「款式拆成各自一筆」用一樣的 sourceKey（網址#官網款式名稱）
+      sourceKey: `${product.sourceUrl}#${variant.key}`,
+      sourceUrl: product.sourceUrl,
+      originalName: `${product.originalName}（${product.variantLabel ? variant.name : variant.key}）`,
+      name: product.name ? `${product.name} ${variant.name}` : "",
+      translated: product.translated,
+      jpy: variant.jpy,
+      twd: variantTwd(variant),
+      images,
+      coverImage: variant.image || product.coverImage || images[0],
+      description: product.description,
+      variantLabel: variant.key,
+      seriesName: product.seriesName,
+      parentKey: product.sourceKey,
+      ...(product.priceNote ? { priceNote: product.priceNote } : {}),
+    };
+  });
+}
+
+/** 這筆商品（含合併前的每一列）對應到的所有來源 sourceKey。 */
+export function productSourceKeys(product: OfficeProduct): string[] {
+  const merged = (product.variants ?? []).flatMap((variant) => variant.origin ? productSourceKeys(variant.origin) : []);
+  return merged.length ? merged : [product.sourceKey];
+}
+
+/**
+ * 合併時的預設名稱：拿掉共同的前後文字，剩下不一樣的部分當規格名稱。
+ * 「T 恤 S」「T 恤 M」→ 商品「T 恤」、規格「S」「M」。沒有共同部分就用第一列的名稱。
+ */
+export function mergedNames(names: string[]) {
+  const list = names.map((name) => name.trim());
+  const first = list[0] ?? "";
+  let prefix = 0;
+  while (prefix < first.length && list.every((name) => name[prefix] === first[prefix])) prefix += 1;
+  let suffix = 0;
+  const shortest = Math.min(...list.map((name) => name.length));
+  while (suffix < shortest - prefix && list.every((name) => name[name.length - 1 - suffix] === first[first.length - 1 - suffix])) suffix += 1;
+  const trimEdge = (value: string) => value.replace(/^[\s　・／/\-_（(【「]+|[\s　・／/\-_（(【「]+$/g, "");
+  const parts = list.map((name) => trimEdge(name.slice(prefix, name.length - suffix)).replace(/^[）)】」]+|[）)】」]+$/g, "").trim());
+  // 商品名稱＝共同的開頭＋共同的結尾，只修掉跟規格相接的那一邊（開頭的「不能拿掉）
+  const head = first.slice(0, prefix).replace(/[\s　・／/\-_（(【「]+$/, "");
+  const tail = suffix ? first.slice(first.length - suffix).replace(/^[\s　・／/\-_）)】」]+/, "") : "";
+  const product = [head, tail].filter(Boolean).join(" ").replace(/[\s　]+/g, " ").replace(/（\s*）|\(\s*\)/g, "").trim();
+  if (!prefix || !product || parts.some((part) => !part) || new Set(parts).size !== parts.length) {
+    return { name: first, variants: list };
+  }
+  return { name: product, variants: parts };
+}
 
 // 吉伊卡哇等網站把「【予約・数量限定】」「【キャンペーン対象外】」這類說明寫在品名裡：
 // 翻成中文品名前拿掉，改放進商品描述。
@@ -98,6 +179,19 @@ export type OfficePublishItem = {
   categoryTagIds: string[];
   description: string;
   images: string[];
+  // 有規格時：每個規格一列（商品層級的 jpy／cost／twd／quantity 是代表值）
+  variants?: OfficePublishVariant[];
+};
+
+export type OfficePublishVariant = {
+  key: string;
+  name: string;
+  jpy: number | null;
+  cost: number | null;
+  twd: number;
+  quantity: number | null;
+  image: string;
+  link: string;
 };
 
 export type OfficePublishResult = { ok: boolean; error?: string; savedId?: string; images?: number };
