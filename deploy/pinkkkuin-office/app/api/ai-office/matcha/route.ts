@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { officeGuard } from "@/lib/office/guard";
 import { notifyOffice } from "@/lib/office/notify";
-import { checkSession, credentials, openCaptcha, submitLogin, WarehouseError, type StorageState, type Timings } from "./howgowin";
+import { checkSession, credentials, openCaptcha, redactSecrets, submitLogin, WarehouseError, WarehouseStepError, type StorageState, type Timings } from "./howgowin";
 import { assertEncryptionKey, openState, readSession, sealState, SessionConfigError, writeSession, type WarehouseRow } from "./session-store";
 
 // 📦 箱箱 第 1 步：雲端瀏覽器登入好購運（只登入，不填任何包裹資料）。
@@ -148,10 +148,16 @@ export async function POST(request: NextRequest) {
 
     return fail("不支援的操作。");
   } catch (error) {
-    if (error instanceof SessionConfigError || error instanceof WarehouseError) return fail(error.message, 502);
-    // 錯誤訊息可能帶網址或欄位內容，這裡只記類型，不記內容
-    console.error("matcha action failed", action, error instanceof Error ? error.name : "unknown");
+    const step = error instanceof WarehouseError || error instanceof WarehouseStepError ? error.step : undefined;
+    const where = step ? `（失敗步驟：${step}）` : "";
+    // 記下哪一步、錯誤類型和訊息；帳號、密碼、金鑰、cookie、權杖先遮掉
+    console.error("matcha action failed", JSON.stringify({
+      action, step: step ?? "伺服器處理",
+      name: error instanceof Error ? error.name : "unknown",
+      message: redactSecrets(error instanceof Error ? error.message : String(error)),
+    }));
+    if (error instanceof SessionConfigError || error instanceof WarehouseError) return fail(`${error.message}${where}`, 502);
     const timeout = error instanceof Error && /timeout/i.test(error.name + error.message);
-    return fail(timeout ? "好購運太久沒有回應，請再試一次。" : "箱箱這次沒有操作成功，請再試一次。", 500);
+    return fail(`${timeout ? "好購運太久沒有回應，請再試一次。" : "箱箱這次沒有操作成功，請再試一次。"}${where}`, 500);
   }
 }

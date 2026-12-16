@@ -22,7 +22,37 @@ const BLANK_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAD
 export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 export type Timings = { launchMs: number; totalMs: number };
 
-export class WarehouseError extends Error {}
+/** 箱箱的操作步驟（記錄和畫面都用這個名字，方便回報卡在哪裡）。 */
+export type WarehouseStep = "開瀏覽器" | "打開登入頁" | "截驗證碼" | "填登入資料" | "送出登入" | "換驗證碼" | "打開我的包裹" | "保存登入狀態";
+
+/** 已經整理成中文、可以直接給使用者看的錯誤。 */
+export class WarehouseError extends Error {
+  step?: WarehouseStep;
+}
+
+/** 非預期的錯誤：記下卡在哪一步，原本的錯誤放在 cause。 */
+export class WarehouseStepError extends Error {
+  constructor(readonly step: WarehouseStep, readonly original: unknown) {
+    super(original instanceof Error ? original.message : String(original));
+    this.name = original instanceof Error ? original.name : "Error";
+  }
+}
+
+const REDACTED = "***";
+
+/** 把錯誤訊息裡的帳號、密碼、金鑰、cookie、權杖遮掉，才能寫進紀錄。 */
+export function redactSecrets(text: string) {
+  let out = text;
+  for (const value of [process.env.HOWGOWIN_USERNAME?.trim(), process.env.HOWGOWIN_PASSWORD, process.env.OFFICE_SESSION_ENCRYPTION_KEY]) {
+    if (value && value.length >= 3) out = out.split(value).join(REDACTED);
+  }
+  return out
+    .replace(/eyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/g, REDACTED)
+    .replace(/((?:set-)?cookie|authorization|token|_acctoken|session|password|passwd|captcha\w*)(["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)/gi, `$1$2${REDACTED}`)
+    .replace(/\?[^\s"'<>]+/g, `?${REDACTED}`)
+    .replace(/[A-Za-z0-9+_-]{32,}={0,2}/g, REDACTED)
+    .slice(0, 600);
+}
 
 export function credentials() {
   const username = process.env.HOWGOWIN_USERNAME?.trim() || "";
@@ -39,9 +69,25 @@ async function launch(): Promise<Browser> {
   return chromium.launch({ executablePath: await serverless.executablePath(), args: serverless.args, headless: true });
 }
 
-async function withBrowser<T>(state: StorageState | undefined, run: (page: Page, context: BrowserContext) => Promise<T>) {
+type StepMark = (step: WarehouseStep) => void;
+
+async function withBrowser<T>(state: StorageState | undefined, run: (page: Page, context: BrowserContext, at: StepMark) => Promise<T>) {
   const started = Date.now();
-  const browser = await launch();
+  let step: WarehouseStep = "開瀏覽器";
+  const at: StepMark = (next) => { step = next; };
+  const tagged = (error: unknown) => {
+    if (error instanceof WarehouseError) {
+      error.step ??= step;
+      return error;
+    }
+    return new WarehouseStepError(step, error);
+  };
+  let browser: Browser;
+  try {
+    browser = await launch();
+  } catch (error) {
+    throw tagged(error);
+  }
   const launchMs = Date.now() - started;
   try {
     const context = await browser.newContext({
@@ -49,8 +95,10 @@ async function withBrowser<T>(state: StorageState | undefined, run: (page: Page,
     });
     context.setDefaultTimeout(20_000);
     const page = await context.newPage();
-    const result = await run(page, context);
+    const result = await run(page, context, at);
     return { result, timings: { launchMs, totalMs: Date.now() - started } satisfies Timings };
+  } catch (error) {
+    throw tagged(error);
   } finally {
     await browser.close().catch(() => undefined);
   }
@@ -90,12 +138,15 @@ async function blockedHint(page: Page) {
 
 /** 打開登入頁、截驗證碼。回傳驗證碼圖片和要保存的瀏覽器狀態。 */
 export async function openCaptcha() {
-  return withBrowser(undefined, async (page, context) => {
+  return withBrowser(undefined, async (page, context, at) => {
+    at("打開登入頁");
     const response = await page.goto(SIGNIN_URL, { waitUntil: "domcontentloaded", timeout: 30_000 });
     if (response && response.status() >= 400) throw new WarehouseError(`好購運登入頁打不開（HTTP ${response.status()}）。`);
+    at("截驗證碼");
     const image = await captchaImage(page).catch(async () => {
       throw new WarehouseError((await blockedHint(page)) || "登入頁沒有出現驗證碼圖片，可能好購運改版了。");
     });
+    at("保存登入狀態");
     return { image, state: await context.storageState() };
   });
 }
@@ -106,13 +157,16 @@ export type LoginOutcome =
 
 /** 用使用者輸入的驗證碼登入；成功就進「我的包裹」截圖。失敗就換一張新的驗證碼回傳。 */
 export async function submitLogin(pending: StorageState, code: string, account: { username: string; password: string }) {
-  return withBrowser(pending, async (page, context): Promise<LoginOutcome> => {
+  return withBrowser(pending, async (page, context, at): Promise<LoginOutcome> => {
     await context.route(CAPTCHA_PATTERN, (route) => route.fulfill({ status: 200, contentType: "image/png", body: BLANK_PNG }));
+    at("打開登入頁");
     await page.goto(SIGNIN_URL, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    at("填登入資料");
     await page.locator("#userCode").waitFor({ state: "visible" });
     await page.locator("#userCode").fill(account.username);
     await page.locator("#password").fill(account.password);
     await page.locator("#captchaCode").fill(code);
+    at("送出登入");
     const answer = page.waitForResponse((response) => /\/api\/Login\/DoAccLogin/i.test(response.url()) && response.request().method() === "POST", { timeout: 20_000 });
     await page.locator('form button[type="submit"]').click();
     const response = await answer.catch(() => null);
@@ -123,6 +177,7 @@ export async function submitLogin(pending: StorageState, code: string, account: 
       const message = (typeof body?.message === "string" && body.message.trim().slice(0, 120))
         || (await blockedHint(page)) || (response ? `好購運沒有讓我登入（HTTP ${response.status()}）。` : "按下登入後好購運沒有回應。");
       // 驗證碼用過就作廢：換一張新的，讓使用者直接再試
+      at("換驗證碼");
       await context.unroute(CAPTCHA_PATTERN);
       await page.locator('img[src*="GetCaptcha"]').click().catch(() => undefined);
       await page.waitForTimeout(300);
@@ -130,7 +185,9 @@ export async function submitLogin(pending: StorageState, code: string, account: 
       return { ok: false, message, image, state: image ? await context.storageState() : null };
     }
     const tokenExpiresAt = tokenExpiry(token);
+    at("打開我的包裹");
     const parcels = await visitParcels(page);
+    at("保存登入狀態");
     return { ok: true, state: await context.storageState(), tokenExpiresAt, screenshot: parcels.screenshot, parcelsReachable: parcels.valid };
   });
 }
@@ -153,8 +210,10 @@ async function visitParcels(page: Page) {
 
 /** 用保存的登入狀態進「我的包裹」，確認還有效。 */
 export async function checkSession(state: StorageState) {
-  return withBrowser(state, async (page, context) => {
+  return withBrowser(state, async (page, context, at) => {
+    at("打開我的包裹");
     const parcels = await visitParcels(page);
+    at("保存登入狀態");
     return {
       valid: parcels.valid,
       screenshot: parcels.screenshot,
