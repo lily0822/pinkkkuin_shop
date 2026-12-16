@@ -585,3 +585,33 @@
 }
 /* 標籤選單裡的勾選框不要吃到輸入框的寬度和高度 */
 .office-field .office-tags-list input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; padding: 0; accent-color: #be5673; }
+
+/* 📦 箱箱：好購運登入 */
+.office-matcha { display: grid; gap: 8px; margin: 8px 12px; padding: 10px 12px; border: 1px solid #c9dbb8; border-radius: 12px; background: #f7fbf2; }
+.office-matcha-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.office-matcha-note { margin: 0; font-size: 14px; color: #4f5a45; }
+.office-matcha-note.is-warn { padding: 6px 10px; border: 1px solid #e8c547; border-radius: 8px; background: #fff6c9; color: #6c5110; font-weight: 700; }
+.office-matcha-note.is-ok { color: #2f6b2a; font-weight: 700; }
+.office-matcha-meta { margin: 0; font-size: 12px; color: #6a7461; overflow-wrap: anywhere; }
+.office-matcha-captcha { display: grid; gap: 8px; }
+.office-matcha-captcha img { width: 100%; max-width: 280px; height: auto; border: 1px solid #c9dbb8; border-radius: 8px; background: #fff; image-rendering: auto; }
+.office-matcha-row { display: flex; gap: 8px; }
+.office-matcha-row input { flex: 1; min-width: 0; min-height: 44px; padding: 6px 12px; border: 1px solid #a9c590; border-radius: 10px; background: #fff; font-size: 20px; letter-spacing: .2em; }
+.office-matcha-row button, .office-matcha-actions button { flex: none; min-height: 44px; padding: 0 18px; border: 0; border-radius: 10px; background: #5d8a3e; color: #fff; font-size: 15px; font-weight: 800; cursor: pointer; }
+.office-matcha-row button:disabled, .office-matcha-actions button:disabled { opacity: .5; cursor: default; }
+.office-matcha-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.office-matcha-actions button.is-quiet { border: 1px solid #c9a3ac; background: #fff; color: #7d2343; }
+.office-matcha-link { justify-self: start; min-height: 36px; padding: 0; border: 0; background: none; color: #4b7a2c; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.office-matcha-shot { display: grid; gap: 4px; max-height: 260px; padding: 0; overflow: hidden; border: 1px solid #c9dbb8; border-radius: 8px; background: #fff; text-align: center; cursor: zoom-in; }
+.office-matcha-shot img { width: 100%; height: auto; }
+.office-matcha-shot small { padding: 4px; color: #6a7461; }
+.office-matcha-shot.is-zoomed { max-height: none; overflow-x: auto; cursor: zoom-out; }
+.office-matcha-shot.is-zoomed img { width: 1200px; max-width: none; }
+@media (max-width: 720px) {
+  .office-matcha { margin: 8px; }
+  .office-matcha-captcha img { max-width: none; }
+  .office-matcha-row input { min-height: 48px; font-size: 22px; }
+  .office-matcha-row button { min-height: 48px; }
+  .office-matcha-actions button { flex: 1 1 100%; min-height: 48px; }
+  .office-matcha-link { min-height: 44px; }
+}

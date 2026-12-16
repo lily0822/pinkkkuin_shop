@@ -1,0 +1,159 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+// 📦 箱箱 第 1 步：登入好購運測試。雲端瀏覽器截驗證碼 → 使用者輸入 → 登入
+// → 進「我的包裹」截圖。帳號密碼只在伺服器，這裡看不到也不送。
+// API 只在辦公室獨立站（pinkkkuin-office）有，主站的 /ai-office 會顯示說明。
+
+type Status = "none" | "captcha" | "active" | "expired";
+type View = {
+  configured: boolean;
+  status: Status;
+  captchaExpiresAt: string | null;
+  tokenExpiresAt: string | null;
+  loggedInAt: string | null;
+  lastCheckedAt: string | null;
+  lastValidAt: string | null;
+  expiredAt: string | null;
+  lastError: string;
+};
+type Reply = Partial<View> & { ok: boolean; error?: string; captcha?: string | null; screenshot?: string | null; timings?: { launchMs: number; totalMs: number } };
+
+const API = "/api/ai-office/matcha";
+
+function when(value: string | null | undefined) {
+  if (!value) return "";
+  return new Date(value).toLocaleString("zh-TW", { timeZone: "Asia/Taipei", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function seconds(ms: number) {
+  return (ms / 1000).toFixed(1);
+}
+
+export default function MatchaLogin() {
+  const [view, setView] = useState<View | null>(null);
+  const [unavailable, setUnavailable] = useState("");
+  const [captcha, setCaptcha] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
+  const [screenshot, setScreenshot] = useState<string | null>(null);
+  const [timing, setTiming] = useState("");
+  const [zoomed, setZoomed] = useState(false);
+  const codeBox = useRef<HTMLInputElement>(null);
+
+  const apply = useCallback((reply: Reply) => {
+    if (reply.status) setView((prior) => ({ ...(prior ?? {} as View), ...reply } as View));
+    if (reply.captcha !== undefined) setCaptcha(reply.captcha);
+    if (reply.timings) setTiming(`這次花 ${seconds(reply.timings.totalMs)} 秒（開瀏覽器 ${seconds(reply.timings.launchMs)} 秒）`);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(API, { cache: "no-store" }).then(async (response) => {
+      const reply = await response.json().catch(() => ({ ok: false })) as Reply;
+      if (cancelled) return;
+      if (response.status === 404) setUnavailable("箱箱的好購運登入只在辦公室網站（pinkkkuin-office.vercel.app）可以用。");
+      else if (!reply.ok) setUnavailable(reply.error || "箱箱的登入紀錄讀不到。");
+      else apply(reply);
+    }).catch(() => { if (!cancelled) setUnavailable("連不上辦公室伺服器。"); });
+    return () => { cancelled = true; };
+  }, [apply]);
+
+  async function act(action: "start" | "login" | "check" | "forget", label: string) {
+    if (busy) return;
+    setBusy(label);
+    setMessage(null);
+    try {
+      const response = await fetch(API, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(action === "login" ? { action, code } : { action }),
+      });
+      const reply = await response.json().catch(() => ({ ok: false, error: "伺服器沒有正常回應。" })) as Reply;
+      apply(reply);
+      if (action === "start" || action === "login") setCode("");
+      if (reply.screenshot !== undefined) setScreenshot(reply.screenshot ?? null);
+      if (!reply.ok) {
+        setMessage({ tone: "warn", text: reply.error || "這次沒有成功，請再試一次。" });
+        if (reply.captcha) codeBox.current?.focus();
+        return;
+      }
+      if (action === "start") { setScreenshot(null); requestAnimationFrame(() => codeBox.current?.focus()); }
+      if (action === "login") { setCaptcha(null); setMessage({ tone: "ok", text: reply.screenshot ? "登入成功！下面是「我的包裹」的畫面。" : "登入成功，但「我的包裹」沒有打開。" }); }
+      if (action === "check") setMessage({ tone: "ok", text: "登入還有效，下面是「我的包裹」現在的畫面。" });
+      if (action === "forget") { setCaptcha(null); setScreenshot(null); setMessage({ tone: "ok", text: "已經刪掉保存的登入狀態。" }); }
+    } catch {
+      setMessage({ tone: "warn", text: "連不上辦公室伺服器，請再試一次。" });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  if (unavailable) return <section className="office-matcha" aria-label="好購運登入"><p className="office-matcha-note">{unavailable}</p></section>;
+  if (!view) return <section className="office-matcha" aria-label="好購運登入"><p className="office-matcha-note">讀取登入狀態…</p></section>;
+
+  const waitingCode = view.status === "captcha" && captcha;
+  const statusText = view.status === "active" ? "已登入" : view.status === "expired" ? "登入已失效" : waitingCode ? "等你輸入驗證碼" : "還沒登入";
+
+  return (
+    <section className="office-matcha" aria-label="好購運登入">
+      <header className="office-matcha-head">
+        <strong>好購運登入</strong>
+        <span className={`office-pill office-pill--${view.status === "active" ? "done" : view.status === "expired" ? "failed" : "ready"}`}>{statusText}</span>
+      </header>
+
+      {!view.configured && <p className="office-matcha-note is-warn">伺服器還沒設定好購運帳號密碼（HOWGOWIN_USERNAME／HOWGOWIN_PASSWORD）。</p>}
+      {view.status === "expired" && !waitingCode && <p className="office-matcha-note is-warn">好購運的登入失效了，請重新輸入驗證碼。</p>}
+
+      {view.status === "active" && (
+        <p className="office-matcha-meta">
+          登入時間 {when(view.loggedInAt) || "—"}
+          {view.tokenExpiresAt && <>｜好購運寫的有效期限 {when(view.tokenExpiresAt)}</>}
+          {view.lastValidAt && <>｜最後確認 {when(view.lastValidAt)}</>}
+        </p>
+      )}
+
+      {waitingCode ? (
+        <form className="office-matcha-captcha" onSubmit={(event) => { event.preventDefault(); void act("login", "登入中…"); }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={captcha} alt="好購運驗證碼" />
+          <div className="office-matcha-row">
+            <input
+              ref={codeBox} value={code} inputMode="numeric" autoComplete="one-time-code" enterKeyHint="go" maxLength={8}
+              placeholder="輸入圖片上的數字" aria-label="驗證碼" disabled={Boolean(busy)}
+              onChange={(event) => setCode(event.target.value.replace(/[^A-Za-z0-9]/g, ""))}
+            />
+            <button type="submit" disabled={Boolean(busy) || code.length < 3}>登入</button>
+          </div>
+          <button type="button" className="office-matcha-link" disabled={Boolean(busy)} onClick={() => void act("start", "換一張驗證碼…")}>看不清楚，換一張</button>
+        </form>
+      ) : (
+        <div className="office-matcha-actions">
+          {view.status === "active" ? (
+            <>
+              <button type="button" disabled={Boolean(busy)} onClick={() => void act("check", "開「我的包裹」確認中…")}>確認登入（看我的包裹）</button>
+              <button type="button" className="is-quiet" disabled={Boolean(busy)} onClick={() => void act("forget", "刪除中…")}>登出並刪除保存的登入</button>
+            </>
+          ) : (
+            <button type="button" disabled={Boolean(busy) || !view.configured} onClick={() => void act("start", "打開好購運登入頁…")}>
+              {view.status === "expired" ? "重新登入好購運" : "開始登入好購運"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {busy && <p className="office-matcha-note" role="status">{busy}（雲端瀏覽器大約要 5～20 秒）</p>}
+      {message && <p className={`office-matcha-note${message.tone === "warn" ? " is-warn" : " is-ok"}`} role="status">{message.text}</p>}
+      {timing && !busy && <p className="office-matcha-meta">{timing}</p>}
+      {screenshot && (
+        // 瀏覽器不讓 data: 圖片開新分頁，所以用點一下放大／縮小
+        <button type="button" className={`office-matcha-shot${zoomed ? " is-zoomed" : ""}`} onClick={() => setZoomed((value) => !value)}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={screenshot} alt="好購運「我的包裹」截圖" />
+          <small>{zoomed ? "點一下縮小" : "點一下放大（可左右滑）"}</small>
+        </button>
+      )}
+    </section>
+  );
+}

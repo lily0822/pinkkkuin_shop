@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { ProductDraftTool, WorkSettings } from "./work-tools";
 import StrawberryCollect, { type CollectHandle } from "./strawberry-collect";
 import GlassesPublish from "./glasses-publish";
+import MatchaLogin from "./matcha-login";
 import { OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
 import { containsCardNumber } from "./chat-input";
 import { resumeOfficeTask, taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-tasks";
@@ -282,6 +283,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       </div>
       {id === "strawberry" && <StrawberryCollect ref={collector} onTask={panelTask} />}
       {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={taskRequest} />}
+      {id === "matcha" && <MatchaLogin />}
       <div ref={feed} className="office-skill-feed" role="log" aria-label="聊天紀錄">
         {!panelOwnsTasks && !!tasks.length && <details className="office-task-history">
           <summary>任務紀錄</summary>

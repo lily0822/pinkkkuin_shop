@@ -565,6 +565,18 @@
 - 舊的 `product-url-import.tsx`／`chiikawa-collection-preview.ts`／`mogu-collection-preview.ts`／`download-product-images.ts`／`catalog-connection.ts` 已經沒有畫面在用，也沒有 commit，確認新流程 OK 再決定刪掉。
 - **沒人實際點過**：整個流程（含手機版）都還沒在瀏覽器實測，等 SQL 套用＋部署到 pinkkkuin-office 之後驗收。
 
+
+## 七之六、AI 辦公室：📦 箱箱 好購運登入測試（第 1 步，2026-12-16，commit 在 official-next，**沒有部署、SQL 沒有套用**）
+
+- 目的：確認雲端無頭瀏覽器能不能在 Vercel Hobby 登入好購運（member.howgowin.com.tw），可行才做第 2 步「自動填集運單」。這一步只登入，不填任何包裹資料、不按送出／Ok。
+- 程式只在辦公室獨立站：`deploy/pinkkkuin-office/app/api/ai-office/matcha/`（`route.ts`、`howgowin.ts` 瀏覽器操作、`session-store.ts` 加密＋資料庫）。主站 `/ai-office` 沒有這支 API，面板會顯示「只在辦公室網站可以用」。面板 `src/app/ai-office/matcha-login.tsx`。
+- 套件（只加在 `deploy/pinkkkuin-office/package.json`）：`playwright-core` 1.66.0、`@sparticuz/chromium` 158.0.1；`next.config.ts` 設 `serverExternalPackages`＋把 chromium `bin/**` 帶進 `/api/ai-office/matcha`。函式本機量約 91 MB（上限 250 MB）。
+- 流程：「開始登入」→ 開瀏覽器到 `/auth/signin` 截驗證碼，當下瀏覽器狀態（含 `GlobalCargoHub.Session`）加密存 `pending_state` → 使用者輸入驗證碼 → 第二次開瀏覽器接回同一連線（擋掉再要驗證碼的請求）填帳密＋驗證碼送出 → 讀 localStorage `_acctoken` 判斷成功 → 進 `/member/entrust`（我的包裹）截圖 → 瀏覽器狀態加密存 `session_state`。驗證碼打錯會自動換一張新的。
+- 失效判斷：權杖（JWT）的 exp 存在 `token_expires_at`；打開面板時過期、或「確認登入」時 API 回 401／被導回登入頁 → 狀態改「已失效」＋推播一次（`notifyOffice` penguin `matcha`）。沒有排程定時檢查。
+- 資料表 `office_warehouse_sessions`（migration `supabase/migrations/202612170003_office_warehouse_sessions.sql`，RLS 開、只給 service_role、沒有新函式）。**待套用到 Staging。**
+- 環境變數（辦公室 Vercel 專案，只列名稱）：`HOWGOWIN_USERNAME`、`HOWGOWIN_PASSWORD`、`OFFICE_SESSION_ENCRYPTION_KEY`（32 bytes，base64 或 64 位 hex）。`HOWGOWIN_LOCAL_BROWSER` 只給本機測試（指到電腦上的 Chrome／Edge），雲端不用設。
+- 已測：本機用 Edge 跑 `openCaptcha()` 兩次（截驗證碼 1～1.8 秒）、加密解密來回正確、辦公室打包檔建置通過。**沒測**：真的登入（要使用者輸入驗證碼）、Vercel 上的實際秒數與 Chromium 能不能啟動、權杖多久失效、好購運有沒有擋機器人。
+
 ---
 
 ## 八、網站效能優化（TTFB）
