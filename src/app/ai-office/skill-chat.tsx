@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ProductDraftTool, WorkSettings } from "./work-tools";
 import StrawberryCollect, { type CollectHandle } from "./strawberry-collect";
-import GlassesPublish from "./glasses-publish";
+import GlassesPublish, { GlassesWizard } from "./glasses-publish";
 import MatchaLogin from "./matcha-login";
 import { OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
 import { containsCardNumber } from "./chat-input";
@@ -293,13 +293,14 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
           </li>)}</ul>
         </details>}
         {session.messages.length === 0 && <p>{id === "strawberry" ? `嗨，我是${name}。把商品網址貼給我（一次 3 個以內最順），我抓好會整理成批次單交給糯糯。`
-          : id === "glasses" ? `嗨，我是${name}。莓莓交來的批次單會排在上面，點開就能核對後上架。` : `嗨，我是${name}。想聊聊，或一起處理什麼工作？`}</p>}
+          : id === "glasses" ? `嗨，我是${name}。莓莓交來的批次單會排在上面，點一張，我會在這裡一題一題問系列設定，問完再打開商品表。` : `嗨，我是${name}。想聊聊，或一起處理什麼工作？`}</p>}
         {session.messages.map((message, index) => (
           <article className={`office-chat-message ${message.role}`} key={`${session.messages.length < 40 ? index : index - 40}:${message.text}`}>
             <p className="office-preserve-lines">{message.text}</p>
             {message.draft && <DraftResult draft={message.draft} />}
           </article>
         ))}
+        {id === "glasses" && <GlassesWizard />}
         {chatPending && <p className="office-chat-message assistant" role="status">正在回覆…</p>}
         {inputNotice && <p className="office-chat-message assistant" role="alert">{inputNotice}</p>}
         {teaching?.review && (

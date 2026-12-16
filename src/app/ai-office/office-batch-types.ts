@@ -45,6 +45,7 @@ export type OfficeProduct = {
   coverImage?: string;
   description: string;
   variantLabel?: string;
+  seriesName?: string;
 };
 
 export type OfficeSeriesDraft =
@@ -79,8 +80,63 @@ export type OfficePublishItem = {
 
 export type OfficePublishResult = { ok: boolean; error?: string; savedId?: string; images?: number };
 
+// 糯糯在聊天框一題一題問的系列設定（預購）。每答一題就存回批次單，
+// 重新整理或換電腦都能從還沒回答的那一題接著問。
+export const SERIES_PLAN_STEPS = ["type", "series", "name", "ip", "deadline", "ship", "term", "discount", "active", "summary", "done"] as const;
+export type SeriesPlanStep = (typeof SERIES_PLAN_STEPS)[number];
+
+export type OfficeSeriesPlan = {
+  step: SeriesPlanStep;
+  productType: OfficeProductType | "";
+  mode: "" | "existing" | "new";
+  existingId: string;
+  name: string;
+  ipTagIds: string[];
+  deadline: string;
+  // next 下個月／next2 下下個月／custom 自己填／unknown 還不知道
+  shipChoice: "" | "next" | "next2" | "custom" | "unknown";
+  shipYear: number | null;
+  shipMonth: number | null;
+  preorderType: "" | "short_term" | "long_term";
+  discountChoice: "" | "none" | "custom";
+  discountRate: number | null;
+  isActive: boolean | null;
+};
+
+export const emptySeriesPlan: OfficeSeriesPlan = {
+  step: "type", productType: "", mode: "", existingId: "", name: "", ipTagIds: [], deadline: "",
+  shipChoice: "", shipYear: null, shipMonth: null, preorderType: "", discountChoice: "", discountRate: null, isActive: null,
+};
+
+/** 這一題對目前的答案適不適用（選既有系列、現貨時，新系列的題目都跳過）。 */
+export function planStepApplies(plan: OfficeSeriesPlan, step: SeriesPlanStep) {
+  if (step === "type" || step === "done") return true;
+  if (plan.productType !== "preorder") return false;
+  if (step === "series") return true;
+  return plan.mode === "new";
+}
+
+export function nextPlanStep(plan: OfficeSeriesPlan, from: SeriesPlanStep): SeriesPlanStep {
+  for (let index = SERIES_PLAN_STEPS.indexOf(from) + 1; index < SERIES_PLAN_STEPS.length; index += 1) {
+    const step = SERIES_PLAN_STEPS[index];
+    if (planStepApplies(plan, step)) return step;
+  }
+  return "done";
+}
+
+export function previousPlanStep(plan: OfficeSeriesPlan, from: SeriesPlanStep): SeriesPlanStep {
+  for (let index = SERIES_PLAN_STEPS.indexOf(from) - 1; index >= 0; index -= 1) {
+    const step = SERIES_PLAN_STEPS[index];
+    if (planStepApplies(plan, step)) return step;
+  }
+  return "type";
+}
+
 export type OfficePublishState = {
   productType: OfficeProductType;
+  // 糯糯問答的系列設定；suggestedSeriesName 是莓莓翻譯品名時順便請 AI 想的系列名
+  plan?: OfficeSeriesPlan;
+  suggestedSeriesName?: string;
   series?: OfficeSeriesDraft;
   seriesId?: string;
   seriesName?: string;

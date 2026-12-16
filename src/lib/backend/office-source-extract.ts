@@ -26,6 +26,8 @@ export type ExtractedProduct = {
   coverImage?: string;
   description: string;
   variantLabel?: string;
+  // 來源頁面上的系列名（三麗鷗新聞頁標題），糯糯問系列名稱時 AI 不能用就拿這個
+  seriesName?: string;
 };
 
 export type ExtractResult =
@@ -232,7 +234,7 @@ function parseSanrioNews(html: string, base: URL): ExtractedProduct[] {
     const images = image ? [image, ...allImages.filter((src) => src !== image)] : allImages;
     products.push({
       sourceKey: `${sourceUrl}#${products.length + 1}-${label}`,
-      sourceUrl, variantLabel: label,
+      sourceUrl, variantLabel: label, seriesName: series || undefined,
       originalName: (series && !label.includes(series) ? `${series} ${label}` : label).slice(0, 240),
       jpy: yen(price), images, coverImage: image || images[0], description: description.slice(0, 1500),
     });

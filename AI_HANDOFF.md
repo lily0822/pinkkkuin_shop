@@ -555,7 +555,7 @@
 
 - 辦公室程式在 `src/app/ai-office/`，獨立 Vercel 專案 `pinkkkuin-office` 用 `deploy/pinkkkuin-office/prepare.ps1` 打包（新增檔案要同步加進複製清單）。只接 Staging。
 - 🍓 莓莓（`strawberry-collect.tsx`）：聊天貼網址 → `POST /api/ai-office/batches` `create` → 一個網址一次 `extract` → `finish`（品名一次整批 AI 翻譯、推播）→ 批次單變「待上架」。採集程式 `src/lib/backend/office-source-extract.ts`（6 個網站各一套讀法；款式拆成各自一筆；台幣＝日幣×0.3 四捨五入到十位）。抓不到時卡片上有「上傳另存的網頁」。
-- 👓 糯糯（`glasses-publish.tsx`）：批次單清單 → 上架確認表（預購照後台 preorderBatchModal：系列既有／新開＋初始價格、成本價自動算、定價、限購；現貨照 productBatchModal：成本價、定價、庫存、IP、類別）→ 確認後才 `publish-start`／逐筆 `publish-item`（圖片才上傳 Cloudinary `products/office-xxx/`，用 `saveBackendProduct()` 寫入）→ `publish-finish`（推播）。浮水印：後台手動上架不加工圖片，這裡也不加。
+- 👓 糯糯（`glasses-publish.tsx`）：點批次單 → 糯糯在聊天框一題一題問（固定流程不用 AI，`GlassesWizard` 畫在 skill-chat 的聊天區）：預購／現貨 → 系列（既有下拉／新開）→ 新開才問：名稱（預設用莓莓翻譯時 AI 順便想的 `publish.suggestedSeriesName`，沒有就用來源頁系列名／第一個商品名）、IP（依來源網站猜三麗鷗／迪士尼／吉伊卡哇，對不上就列標籤選）、收單、日本出貨（下個月／下下個月／自己填／還不知道）、短期長期、折數、啟用（預設不要）→ 摘要確定。不問排序（trigger 一律排第 1）也不問匯率。每答一題 `action: "plan"` 存到 `publish.plan`（`publish.items` 空的＝還沒按確認上架），重新整理會從 `plan.step` 接著問。問完打開商品表：預購是一列一商品的表格（勾選｜主圖｜名稱｜初始價格｜成本價｜定價｜限購，描述／原文／來源收在展開區，點主圖跳選圖視窗勾圖＋設主圖，圖片照勾選順序送、第一張是主圖；手機變卡片）；現貨維持卡片。確認後 `publish-start`／逐筆 `publish-item`（圖片才上傳 Cloudinary `products/office-xxx/`，`saveBackendProduct()`）→ `publish-finish`（推播）。浮水印：後台手動上架不加工圖片，這裡也不加。
 - 預購匯率只用來算成本價（日幣×系列折數×匯率），預設 0.215；下一批預設帶「上一批有成功上架的預購批次」用的匯率（從 `office_import_batches.publish.exchangeRate` 讀，`lastPreorderRate()`）。定價另外固定日幣×0.3。
 - 新開預購系列有「啟用」開關，預設關（不送 isActive，資料庫預設不啟用）；打開才送 `isActive: true`。
 - 批次單存 `office_import_batches`（migration `supabase/migrations/202612170002_office_import_batches.sql`，RLS 開、只給 service_role、沒有新函式）。已套用到 Staging（2026-12-16）。

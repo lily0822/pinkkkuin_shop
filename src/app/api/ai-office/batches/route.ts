@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { backendRateLimit } from "@/lib/backend-security";
 import { officeGuard } from "@/lib/office/guard";
-import { gatewayToken, translateProductNames } from "@/lib/office/ai";
+import { gatewayToken, translateBatch } from "@/lib/office/ai";
 import { BatchStateError, createBatch, deleteBatch, getBatch, lastPreorderRate, listBatches, updateBatch } from "@/lib/office/batches";
 import { notifyOffice } from "@/lib/office/notify";
 import { extractOfficeSource, isSupportedOfficeHost, SourceBlockedError } from "@/lib/backend/office-source-extract";
@@ -14,8 +14,8 @@ import { listBackendCategories } from "@/lib/backend/category-sync";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { containsCardNumber } from "@/app/ai-office/chat-input";
 import {
-  OFFICE_BATCH_PRODUCT_LIMIT, OFFICE_BATCH_URL_LIMIT, twdFromYen,
-  type OfficeBatch, type OfficeProduct, type OfficePublishItem, type OfficePublishState, type OfficeSeriesDraft, type OfficeSource,
+  emptySeriesPlan, OFFICE_BATCH_PRODUCT_LIMIT, OFFICE_BATCH_URL_LIMIT, SERIES_PLAN_STEPS, twdFromYen,
+  type OfficeBatch, type OfficeSeriesPlan, type OfficeProduct, type OfficePublishItem, type OfficePublishState, type OfficeSeriesDraft, type OfficeSource,
 } from "@/app/ai-office/office-batch-types";
 
 export const runtime = "nodejs";
@@ -102,10 +102,10 @@ function parseUrls(value: unknown) {
   return urls;
 }
 
-async function translateMissing(request: NextRequest, products: OfficeProduct[]) {
+async function translateMissing(request: NextRequest, products: OfficeProduct[], withSeries = false) {
   const pending = products.filter((product) => !product.translated && !product.name);
-  if (!pending.length) return { products, failed: 0 };
-  const names = await translateProductNames(gatewayToken(request), pending.map((product) => product.originalName));
+  if (!pending.length) return { products, failed: 0, seriesName: "" };
+  const { names, seriesName } = await translateBatch(gatewayToken(request), pending.map((product) => product.originalName), withSeries);
   const translated = new Map(pending.map((product, index) => [product.id, names[index]]));
   let failed = 0;
   const next = products.map((product) => {
@@ -114,7 +114,7 @@ async function translateMissing(request: NextRequest, products: OfficeProduct[])
     if (!name) failed += 1;
     return name ? { ...product, name, translated: true } : product;
   });
-  return { products: next, failed };
+  return { products: next, failed, seriesName };
 }
 
 async function extract(request: NextRequest, batch: OfficeBatch, sourceUrl: string, html?: string) {
@@ -148,6 +148,7 @@ async function extract(request: NextRequest, batch: OfficeBatch, sourceUrl: stri
         coverImage: item.coverImage,
         description: item.description,
         variantLabel: item.variantLabel,
+        seriesName: item.seriesName,
       }));
       products = [...products, ...added];
       const missing = added.filter((item) => item.jpy === null).length;
@@ -169,11 +170,13 @@ async function extract(request: NextRequest, batch: OfficeBatch, sourceUrl: stri
 }
 
 async function finishCollect(request: NextRequest, batch: OfficeBatch) {
-  const { products, failed } = await translateMissing(request, batch.products);
+  // 翻譯品名時順便請 AI 想一個系列名稱，存在批次單裡給糯糯問答用
+  const { products, failed, seriesName } = await translateMissing(request, batch.products, true);
   const failedSources = batch.sources.filter((source) => source.status === "failed").length;
   const status = products.length ? "ready" : "failed";
   const saved = await updateBatch(batch.id, {
     status, products, error: products.length ? "" : "這批網址都沒有抓到商品。",
+    ...(seriesName && !batch.publish ? { publish: planHolder({ suggestedSeriesName: seriesName }) } : {}),
   }, ["collecting"]);
   if (status === "ready") {
     await notifyOffice({
@@ -188,6 +191,50 @@ async function finishCollect(request: NextRequest, batch: OfficeBatch) {
 }
 
 // ---------- 糯糯：上架 ----------
+
+/** 還沒開始上架、只存問答內容時的 publish 欄位（items 是空的）。 */
+function planHolder(extra: Partial<OfficePublishState>): OfficePublishState {
+  return { productType: "preorder", exchangeRate: null, items: [], results: {}, ...extra };
+}
+
+/** 批次單是不是已經按過「確認上架」（有上架項目）。 */
+function publishStarted(batch: OfficeBatch) {
+  return Boolean(batch.publish?.items.length);
+}
+
+function parsePlan(value: unknown): OfficeSeriesPlan {
+  const input = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const pick = <T extends string>(raw: unknown, allowed: readonly T[], fallback: T) => allowed.includes(raw as T) ? raw as T : fallback;
+  const number = (raw: unknown, min: number, max: number) => {
+    const amount = integer(raw, min, max);
+    return amount === null || Number.isNaN(amount) ? null : amount;
+  };
+  const deadline = clean(input.deadline, 24);
+  return {
+    step: pick(input.step, SERIES_PLAN_STEPS, "type"),
+    productType: pick(input.productType, ["", "preorder", "stock"] as const, ""),
+    mode: pick(input.mode, ["", "existing", "new"] as const, ""),
+    existingId: clean(input.existingId, 100),
+    name: clean(input.name, 100),
+    ipTagIds: tagIds(input.ipTagIds),
+    deadline: /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(deadline) ? deadline : "",
+    shipChoice: pick(input.shipChoice, ["", "next", "next2", "custom", "unknown"] as const, ""),
+    shipYear: number(input.shipYear, 2020, 2100),
+    shipMonth: number(input.shipMonth, 1, 12),
+    preorderType: pick(input.preorderType, ["", "short_term", "long_term"] as const, ""),
+    discountChoice: pick(input.discountChoice, ["", "none", "custom"] as const, ""),
+    discountRate: number(input.discountRate, 1, 100),
+    isActive: typeof input.isActive === "boolean" ? input.isActive : null,
+  };
+}
+
+async function savePlan(batch: OfficeBatch, value: unknown) {
+  if (batch.status !== "ready" && batch.status !== "failed") throw new BatchStateError("這張批次單目前不能修改系列設定。");
+  if (publishStarted(batch) && batch.publish?.seriesId) throw new BatchStateError("這批的系列已經建立了，不能再改系列設定。");
+  const plan = parsePlan(value);
+  const publish = batch.publish ?? planHolder({});
+  return updateBatch(batch.id, { publish: { ...publish, plan } }, ["ready", "failed"]);
+}
 
 type ItemInput = {
   productId?: unknown; name?: unknown; jpy?: unknown; cost?: unknown; twd?: unknown; limit?: unknown; quantity?: unknown;
@@ -231,7 +278,7 @@ async function startPublish(batch: OfficeBatch, body: Record<string, unknown>) {
   const productType = body.productType === "preorder" ? "preorder" : body.productType === "stock" ? "stock" : null;
   if (!productType) throw new BatchStateError("請先選「預購」或「現貨」。");
   const previous = batch.publish;
-  if (previous && previous.productType !== productType && Object.values(previous.results).some((result) => result.ok)) {
+  if (previous && publishStarted(batch) && previous.productType !== productType && Object.values(previous.results).some((result) => result.ok)) {
     throw new BatchStateError("這張批次單已經有商品以其他類型上架，不能改類型。");
   }
   const rawItems = Array.isArray(body.items) ? body.items as ItemInput[] : [];
@@ -309,7 +356,10 @@ async function startPublish(batch: OfficeBatch, body: Record<string, unknown>) {
   const keptItems = (previous?.items ?? []).filter((item) => results[item.productId]);
   const newItems = items.filter((item) => !results[item.productId]);
   if (!newItems.length) throw new BatchStateError("勾選的商品都已經上架成功了。");
-  const publish: OfficePublishState = { productType, series, seriesId, seriesName, exchangeRate, items: [...keptItems, ...newItems], results };
+  const publish: OfficePublishState = {
+    productType, series, seriesId, seriesName, exchangeRate, items: [...keptItems, ...newItems], results,
+    plan: previous?.plan ?? { ...emptySeriesPlan, productType, step: "done" }, suggestedSeriesName: previous?.suggestedSeriesName,
+  };
   return updateBatch(batch.id, { status: "publishing", productType, publish, error: "" }, ["ready", "failed"]);
 }
 
@@ -419,7 +469,7 @@ export async function POST(request: NextRequest) {
       }
       case "extract": {
         const batch = await getBatch(id);
-        if (!["collecting", "ready", "failed"].includes(batch.status) || batch.publish) return fail("這張批次單已經在上架流程，不能再補抓。", 409);
+        if (!["collecting", "ready", "failed"].includes(batch.status) || publishStarted(batch)) return fail("這張批次單已經在上架流程，不能再補抓。", 409);
         const html = typeof body.html === "string" ? body.html : undefined;
         if (html && html.length > 3_000_000) return fail("網頁檔不能超過 3 MB。", 413);
         const { sources, products } = await extract(request, batch, clean(body.url, 2048), html);
@@ -456,6 +506,8 @@ export async function POST(request: NextRequest) {
           categories: categories.filter((tag) => tag.enabled).map(({ id: tagId, name, type }) => ({ id: tagId, name, type })),
         });
       }
+      case "plan":
+        return ok(await savePlan(await getBatch(id), body.plan));
       case "publish-start":
         return ok(await startPublish(await getBatch(id), body));
       case "publish-item":

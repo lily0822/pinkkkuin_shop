@@ -34,14 +34,18 @@ const glossary = [
   "トレーディング→盲抽", "（全N種）→（全N款）",
 ];
 
-// 一次送一整批品名，只打一次 AI。AI 額度用完或失敗時回傳 null（品名保留
-// 日文、畫面標黃色），其他功能照常。
-export async function translateProductNames(token: string, names: string[]): Promise<(string | null)[]> {
-  const fallback = names.map(() => null);
+// 一次送一整批品名，只打一次 AI（超過 40 個才分段）。withSeries 時第一段
+// 順便請 AI 依這批品名想一個預購系列名稱（糯糯問系列名稱時當預設值）。
+// AI 額度用完或失敗時品名回傳 null（保留日文、畫面標黃色）、系列名回傳
+// 空字串，其他功能照常。
+export async function translateBatch(token: string, names: string[], withSeries = false): Promise<{ names: (string | null)[]; seriesName: string }> {
+  const fallback = { names: names.map(() => null), seriesName: "" };
   if (!token || !names.length) return fallback;
   const results: (string | null)[] = [];
+  let seriesName = "";
   for (let start = 0; start < names.length; start += 40) {
     const chunk = names.slice(start, start + 40);
+    const askSeries = withSeries && start === 0;
     try {
       const response = await callGateway(token, {
         max_completion_tokens: 2400,
@@ -52,7 +56,9 @@ export async function translateProductNames(token: string, names: string[]): Pro
             content: [
               "你是日本周邊商品的翻譯。把每個日文商品名翻成台灣繁體中文商品名，簡潔自然，保留角色名、尺寸、「（全N款）」這類資訊。",
               `常用譯名：${glossary.join("、")}。`,
-              "只輸出 JSON 字串陣列，順序、數量和輸入完全一樣，不要任何說明。",
+              askSeries
+                ? "另外依這批商品想一個台灣繁體中文的預購系列名稱（例如「三麗鷗冬日天使設計系列」），不超過 30 字，不可以有「｜」。只輸出 JSON 物件：{\"series\":\"系列名稱\",\"names\":[翻好的品名…]}，names 的順序、數量和輸入完全一樣，不要任何說明。"
+                : "只輸出 JSON 字串陣列，順序、數量和輸入完全一樣，不要任何說明。",
             ].join("\n"),
           },
           { role: "user", content: JSON.stringify(chunk) },
@@ -60,14 +66,25 @@ export async function translateProductNames(token: string, names: string[]): Pro
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const content = String((await response.json()).choices?.[0]?.message?.content ?? "");
-      const parsed = JSON.parse(content.slice(content.indexOf("["), content.lastIndexOf("]") + 1));
-      if (!Array.isArray(parsed) || parsed.length !== chunk.length) throw new Error("數量不符");
-      results.push(...parsed.map((item) => typeof item === "string" && item.trim() ? item.trim().slice(0, 200) : null));
+      let list: unknown;
+      if (askSeries) {
+        const parsed = JSON.parse(content.slice(content.indexOf("{"), content.lastIndexOf("}") + 1)) as { series?: unknown; names?: unknown };
+        list = parsed.names;
+        if (typeof parsed.series === "string") seriesName = parsed.series.replace(/｜/g, " ").trim().slice(0, 60);
+      } else {
+        list = JSON.parse(content.slice(content.indexOf("["), content.lastIndexOf("]") + 1));
+      }
+      if (!Array.isArray(list) || list.length !== chunk.length) throw new Error("數量不符");
+      results.push(...list.map((item) => typeof item === "string" && item.trim() ? item.trim().slice(0, 200) : null));
     } catch (error) {
       console.error("office translate failed", error instanceof Error ? error.message : "unknown");
       // 這一段失敗就整批剩下的都保留日文，不再重打 AI。
-      return [...results, ...names.slice(start).map(() => null)];
+      return { names: [...results, ...names.slice(start).map(() => null)], seriesName };
     }
   }
-  return results;
+  return { names: results, seriesName };
+}
+
+export async function translateProductNames(token: string, names: string[]) {
+  return (await translateBatch(token, names)).names;
 }
