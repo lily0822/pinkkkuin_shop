@@ -590,6 +590,39 @@
 - 雲端環境模擬：在 WSL（Ubuntu，沒裝 libnss3）用 Linux Node 22、設 `VERCEL=1`、只放追蹤清單裡的檔案，修正前重現 browsers.json 錯誤，修正後 Chromium 158 可啟動、登入頁 200、驗證碼出現。
 - 已測：本機用 Edge 跑 `openCaptcha()` 兩次（截驗證碼 1～1.8 秒）、加密解密來回正確、辦公室打包檔建置通過。**沒測**：真的登入（要使用者輸入驗證碼）、Vercel 上實際跑（要部署修正後的 commit）、權杖多久失效、好購運有沒有擋機器人。
 
+
+## 七之七、AI 辦公室：📦 箱箱 自動填集運單（第 2 步，2026-12-17，commit 在 official-next，**沒有部署、沒有用真實好購運測過**）
+
+- 流程：聊天框貼上訂單文字，或用「上傳廠商表格」上傳 .xlsx／.csv／.tsv／.txt → 用固定規則（不用 AI，不送聊天 API）整理成「集運單確認表」→ 使用者核對、修改 → 按「確認送出」→ 雲端機器人一個包裹一個請求去好購運填寫。按確認送出之前，機器人什麼都不做。
+- 解析：`src/app/ai-office/matcha-parsers.ts`，`PARSERS` 依序是樂天注文詳細、吉伊卡哇注文、廠商條碼表、範本表格。要支援新來源就加一個 `{ id, label, detect, parse }`。規則從 `Desktop\warehouse-fill-helper\panel.js` 搬來（那個資料夾只讀、沒有改）。`checkParcel()` 判斷黃色：沒單號、沒快遞公司、條碼找不到商品、缺名稱／單價／數量這些會擋送出；沒網址只是提醒，不擋送出。Excel 在瀏覽器裡用 fflate 讀第一個分頁（`matcha-files.ts`），檔案不會上傳。
+- 卡號檢查：箱箱的聊天框和上傳的表格會先用 `withoutBarcodes()` 拿掉合法的日本 JAN 條碼（45／49 開頭、檢查碼正確），再跑 `containsCardNumber`，真的卡號照樣擋。
+- 確認表：`matcha-fill.tsx`，放在箱箱面板，上方是好購運登入卡（`matcha-login.tsx`）。確認表存 localStorage `pinkkkuin_office_matcha_parcels_v1`（只存包裹欄位，不存截圖）。版面用 container query：表格寬度 ≤640px 時商品列改成上下排（桌機的企鵝面板也很窄）。「試填」預設是勾的（`pinkkkuin_office_matcha_try_only_v1`）：填好、截圖，不按 Ok，關掉瀏覽器就不會存。使用者同意後取消勾選才會真的按 Ok。已經填成功的包裹不會再送。
+- 迴圈：`matcha-fill-runner.ts`，放在模組層級，縮小視窗也會繼續跑，工位徽章會顯示進度（skill-chat 的 `panelOwnsTasks` 已加 matcha）。登入失效時會停下來、剩下的包裹留著，畫面請使用者輸入驗證碼；`MatchaLogin` 登入成功時呼叫 `onLoggedIn` → `resumeFill()` 接著填。全部跑完會呼叫 notify 發一次推播，內容只有各狀態的包裹數。
+- API：`deploy/pinkkkuin-office/app/api/ai-office/matcha/fill/route.ts`（只在辦公室獨立站）。
+  - `fill`：參數 `parcel`、`tryOnly`，`tryOnly` 沒傳就當作試填。
+  - `lookup`：參數 `jans`（最多 12 個）、`skus`（最多 20 個）。
+  - `notify`：發完成推播。
+  - 包裹內容不寫資料庫、不寫紀錄。截圖只回給畫面，不存 DB 或 Cloudinary。
+  - 每次填完會把新的瀏覽器狀態加密寫回 `office_warehouse_sessions`。
+- 機器人（`fill.ts`）：
+  1. 進「我的包裹」。
+  2. 用 `OPEN_PARCEL` 依文字找單號那一列，在同一列最右邊的鉛筆做記號，再用 Playwright 點。當前頁面找不到時，用搜尋框（placeholder 含單號／搜尋等字）搜一次。
+  3. 用 `FILL_DIALOG` 填寫，有兩道安全檢查：
+     - 視窗裡的單號必須完全相同，否則一個字都不填，狀態標「跳過」。
+     - 已經有商品列也跳過。
+  4. 任何欄位沒填到（表頭讀不全、找不到 +、列數不對等）就不按 Ok，狀態標「失敗」。
+  5. 按 Ok 後等視窗關閉；沒關掉就讀錯誤文字、標失敗。
+  - 找不到的單號放在「找不到的單號」區，每個都有「再試一次」按鈕。頁內程式在 `fill-page-scripts.ts`，用純 JS 字串、`data-pk-*` 做記號。
+- 條碼查詢（`lookup.ts`）：只用官方 API。樂天商品搜尋（`RAKUTEN_APP_ID`，每秒 1 次）和 Yahoo!ショッピング V3（`YAHOO_SHOPPING_APP_ID`），兩個都是選填，沒設定就標黃色讓使用者自己補。樂天和 Yahoo 的搜尋頁都會擋自動讀取，所以不爬搜尋頁。吉伊卡哇的商品編號用 `chiikawamarket.jp/search/suggest.json` 找網址，handle 開頭要對得上才用。**兩個 API 都沒有金鑰可以測。**
+- 共用：`session-actions.ts`（`markExpired`、`refreshStatus`、`now`，從 route.ts 搬出來）；`howgowin.ts` 改成 export `withBrowser`、`visitParcels`、`tokenExpiry`、`blockedHint`；`office-batch-list.tsx` 的 `TrashIcon` 改成 export，刪除按鈕用統一的垃圾桶。
+- 沒有新資料表、沒有新 SQL。
+- 已測：
+  - 解析：用 jiti 測吉伊卡哇、樂天、廠商表、範本（多包裹）、實際的 `集運倉填寫範本.xlsx`、CSV、卡號檢查。
+  - 頁內程式：用 Edge 在本機假頁面跑過：試填不存、按 Ok 正確存、已有商品列跳過、要搜尋才找得到、找不到、單號不符不填。
+  - 主站 dev 畫面：桌機和手機都跑過（貼上、上傳、修改、新增／刪除列、取消勾選、送出、結果、徽章）。
+  - `npm run build` 和辦公室打包建置都通過。
+- **沒測**：真實好購運的「我的包裹」和編輯視窗（要使用者輸入驗證碼）、真實的吉伊卡哇注文頁（吉伊卡哇的解析目前是照擴充功能搬的，同一包裹多件商品時要用真頁確認）、真實廠商表格、樂天／Yahoo API。
+
 ---
 
 ## 八、網站效能優化（TTFB）

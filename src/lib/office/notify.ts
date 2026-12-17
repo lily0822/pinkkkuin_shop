@@ -3,7 +3,7 @@ import "server-only";
 import { sendAdminPush } from "@/lib/push/send";
 
 // 辦公室手機推播。內容只放：哪隻企鵝、批次編號、商品數量、成功或失敗
-// （箱箱：只放「登入失效，請重新輸入驗證碼」），
+// （箱箱：只放「登入失效，請重新輸入驗證碼」，或集運單成功／跳過／失敗的包裹數），
 // 不放任何客人個資，也不放商品名稱以外的資料（這裡連商品名稱都不放）。
 const OFFICE_URL = "https://pinkkkuin-office.vercel.app/";
 

@@ -5,7 +5,8 @@ import { ProductDraftTool, WorkSettings } from "./work-tools";
 import StrawberryCollect, { type CollectHandle } from "./strawberry-collect";
 import GlassesPublish, { GlassesWizard } from "./glasses-publish";
 import { listenChat, type ChatPost } from "./office-chat-bus";
-import MatchaLogin from "./matcha-login";
+import MatchaFill, { type MatchaFillHandle } from "./matcha-fill";
+import { detectSource, withoutBarcodes } from "./matcha-parsers";
 import { OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
 import { containsCardNumber } from "./chat-input";
 import { resumeOfficeTask, taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-tasks";
@@ -77,8 +78,9 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
   const atBottom = useRef(true);
   const [unseen, setUnseen] = useState(false);
   const collector = useRef<CollectHandle>(null);
-  // 莓莓、糯糯的工位徽章由各自的面板依批次單狀態決定
-  const panelOwnsTasks = id === "strawberry" || id === "glasses";
+  const fillTable = useRef<MatchaFillHandle>(null);
+  // 莓莓、糯糯的工位徽章由各自的面板依批次單狀態決定；箱箱由集運單確認表決定
+  const panelOwnsTasks = id === "strawberry" || id === "glasses" || id === "matcha";
   const panelTask = useCallback((task?: OfficeTask) => onTaskChange(id, task), [id, onTaskChange]);
   const openedRequest = useRef(0);
   const teaching = session.teaching;
@@ -245,7 +247,8 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     event.preventDefault();
     const text = input.trim();
     if (!text || !loaded || chatPending) return;
-    if (containsCardNumber(text)) {
+    // 箱箱收的訂單／廠商表格有日本商品條碼（13 碼），先拿掉條碼再檢查卡號
+    if (containsCardNumber(id === "matcha" ? withoutBarcodes(text) : text)) {
       setInputNotice("請移除信用卡號，再送出訊息。");
       return;
     }
@@ -254,6 +257,13 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     // 自己送出的訊息一定要看得到：捲回最下面
     atBottom.current = true;
     setUnseen(false);
+    // 箱箱：看得懂的訂單文字用固定規則整理成集運單，不送給 AI；聊天紀錄只留一行摘要
+    const source = id === "matcha" ? detectSource(text) : null;
+    if (source) {
+      const answer = fillTable.current?.load(text);
+      append([{ role: "user", text: `（貼上${source.label}，${text.split(/\r?\n/).length} 行）` }, reply(answer ?? "這段文字的格式我讀不出包裹，請確認是完整的注文頁或範本表格。")]);
+      return;
+    }
     const messages: Message[] = [{ role: "user", text }];
     const start = text.match(/^現在教你一個新技能\s*[:：]\s*([^\n]+)(?:\n([\s\S]*))?$/);
     const edit = text.match(/^修改(?:技能)?\s*[:：]?\s*(.+)$/);
@@ -344,7 +354,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       </div>
       {id === "strawberry" && <StrawberryCollect ref={collector} onTask={panelTask} />}
       {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={taskRequest} />}
-      {id === "matcha" && <MatchaLogin />}
+      {id === "matcha" && <MatchaFill ref={fillTable} onTask={panelTask} />}
       <div className="office-feed-wrap">
       <div ref={feed} className="office-skill-feed" role="log" aria-label="聊天紀錄" onScroll={onFeedScroll}>
       <div ref={feedContent} className="office-feed-content">
@@ -356,7 +366,9 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
           </li>)}</ul>
         </details>}
         {session.messages.length === 0 && <p>{id === "strawberry" ? `嗨，我是${name}。把商品網址貼給我（一次 3 個以內最順），我抓好會整理成批次單交給糯糯。`
-          : id === "glasses" ? `嗨，我是${name}。莓莓交來的批次單會排在上面，點一張，我會在這裡給你一張上架設定卡，填好就打開商品表。` : `嗨，我是${name}。想聊聊，或一起處理什麼工作？`}</p>}
+          : id === "glasses" ? `嗨，我是${name}。莓莓交來的批次單會排在上面，點一張，我會在這裡給你一張上架設定卡，填好就打開商品表。`
+            : id === "matcha" ? `嗨，我是${name}。把吉伊卡哇「注文」頁、樂天「注文詳細」頁或範本表格的文字整頁複製貼給我，我整理成集運單給你核對；廠商的 Excel 用上面的「上傳廠商表格」。`
+              : `嗨，我是${name}。想聊聊，或一起處理什麼工作？`}</p>}
         {session.messages.map((message, index) => {
           const key = `${message.at ?? 0}:${index}:${message.kind ?? ""}${message.batchId ?? ""}`;
           // 最新的一張設定卡可以操作；更早的只留一行文字
@@ -408,7 +420,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       {unseen && <button type="button" className="office-new-messages" onClick={scrollToBottom}>有新訊息 ↓</button>}
       </div>
       <form className="office-skill-composer" onSubmit={send}>
-        <textarea aria-label="聊天訊息" placeholder="跟我聊聊，或告訴我想做什麼…" rows={2} maxLength={12000}
+        <textarea aria-label="聊天訊息" placeholder={id === "matcha" ? "貼上注文頁文字，或跟我聊聊…" : "跟我聊聊，或告訴我想做什麼…"} rows={2} maxLength={id === "matcha" ? 60000 : 12000}
           value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();

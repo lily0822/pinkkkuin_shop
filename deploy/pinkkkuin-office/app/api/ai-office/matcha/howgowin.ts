@@ -3,9 +3,9 @@ import "server-only";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 
 // 箱箱用雲端無頭瀏覽器操作好購運（member.howgowin.com.tw，Angular 網頁）。
-// 第 1 步只做登入：截驗證碼給使用者看、用使用者打的驗證碼登入、進「我的包裹」
-// 截圖確認。驗證碼一律由使用者輸入，這裡不做任何辨識或繞過；也不填任何
-// 包裹資料、不按任何送出或 Ok。
+// 這個檔案只做登入：截驗證碼給使用者看、用使用者打的驗證碼登入、進「我的包裹」
+// 截圖確認。驗證碼一律由使用者輸入，這裡不做任何辨識或繞過。
+// 填包裹（第 2 步）在 fill.ts，只在使用者按「確認送出」後才做。
 //
 // 好購運的驗證碼綁在伺服器連線（GlobalCargoHub.Session cookie）上，所以截圖
 // 那一刻的瀏覽器狀態要保存下來，登入時接回同一個連線；登入頁重新打開時會
@@ -14,7 +14,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 
 const ORIGIN = "https://member.howgowin.com.tw";
 const SIGNIN_URL = `${ORIGIN}/auth/signin`;
-const PARCELS_URL = `${ORIGIN}/member/entrust`;
+export const PARCELS_URL = `${ORIGIN}/member/entrust`;
 const CAPTCHA_PATTERN = "**/api/Login/GetCaptcha**";
 // 1×1 透明 PNG：登入時代替「再要一張驗證碼」的請求
 const BLANK_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
@@ -23,7 +23,8 @@ export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 export type Timings = { launchMs: number; totalMs: number };
 
 /** 箱箱的操作步驟（記錄和畫面都用這個名字，方便回報卡在哪裡）。 */
-export type WarehouseStep = "開瀏覽器" | "打開登入頁" | "截驗證碼" | "填登入資料" | "送出登入" | "換驗證碼" | "打開我的包裹" | "保存登入狀態";
+export type WarehouseStep = "開瀏覽器" | "打開登入頁" | "截驗證碼" | "填登入資料" | "送出登入" | "換驗證碼" | "打開我的包裹" | "保存登入狀態"
+  | "找包裹" | "打開編輯視窗" | "填寫包裹" | "按 Ok" | "截圖";
 
 /** 已經整理成中文、可以直接給使用者看的錯誤。 */
 export class WarehouseError extends Error {
@@ -69,9 +70,9 @@ async function launch(): Promise<Browser> {
   return chromium.launch({ executablePath: await serverless.executablePath(), args: serverless.args, headless: true });
 }
 
-type StepMark = (step: WarehouseStep) => void;
+export type StepMark = (step: WarehouseStep) => void;
 
-async function withBrowser<T>(state: StorageState | undefined, run: (page: Page, context: BrowserContext, at: StepMark) => Promise<T>) {
+export async function withBrowser<T>(state: StorageState | undefined, run: (page: Page, context: BrowserContext, at: StepMark) => Promise<T>) {
   const started = Date.now();
   let step: WarehouseStep = "開瀏覽器";
   const at: StepMark = (next) => { step = next; };
@@ -115,7 +116,7 @@ async function captchaImage(page: Page) {
 }
 
 /** 好購運登入權杖（JWT）上寫的到期時間；讀不到就回 null。不驗簽、不回傳權杖本身。 */
-function tokenExpiry(token: string | null) {
+export function tokenExpiry(token: string | null) {
   const payload = token?.split(".")[1];
   if (!payload) return null;
   try {
@@ -130,7 +131,7 @@ async function readToken(page: Page) {
   return page.evaluate(() => localStorage.getItem("_acctoken")).catch(() => null);
 }
 
-async function blockedHint(page: Page) {
+export async function blockedHint(page: Page) {
   const text = (await page.locator("body").innerText().catch(() => "")).slice(0, 2000);
   if (/cloudflare|access denied|forbidden|請確認您不是機器人|機器人|recaptcha|hcaptcha/i.test(text)) return "好購運跳出其他驗證或擋住了自動瀏覽器。";
   return "";
@@ -192,7 +193,7 @@ export async function submitLogin(pending: StorageState, code: string, account: 
   });
 }
 
-async function visitParcels(page: Page) {
+export async function visitParcels(page: Page) {
   let unauthorized = false;
   const listener = (response: { url(): string; status(): number }) => {
     if (response.url().startsWith(`${ORIGIN}/api/`) && response.status() === 401) unauthorized = true;

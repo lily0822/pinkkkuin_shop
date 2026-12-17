@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-// 📦 箱箱 第 1 步：登入好購運測試。雲端瀏覽器截驗證碼 → 使用者輸入 → 登入
+// 📦 箱箱：登入好購運（填集運單前要先登入）。雲端瀏覽器截驗證碼 → 使用者輸入 → 登入
 // → 進「我的包裹」截圖。帳號密碼只在伺服器，這裡看不到也不送。
 // API 只在辦公室獨立站（pinkkkuin-office）有，主站的 /ai-office 會顯示說明。
 
@@ -31,7 +31,8 @@ function seconds(ms: number) {
   return (ms / 1000).toFixed(1);
 }
 
-export default function MatchaLogin() {
+/** refreshKey 變了就重新讀登入狀態（箱箱填寫時發現登入失效）；登入成功呼叫 onLoggedIn。 */
+export default function MatchaLogin({ refreshKey = 0, onLoggedIn }: { refreshKey?: number; onLoggedIn?: () => void } = {}) {
   const [view, setView] = useState<View | null>(null);
   const [unavailable, setUnavailable] = useState("");
   const [captcha, setCaptcha] = useState<string | null>(null);
@@ -59,7 +60,7 @@ export default function MatchaLogin() {
       else apply(reply);
     }).catch(() => { if (!cancelled) setUnavailable("連不上辦公室伺服器。"); });
     return () => { cancelled = true; };
-  }, [apply]);
+  }, [apply, refreshKey]);
 
   async function act(action: "start" | "login" | "check" | "forget", label: string) {
     if (busy) return;
@@ -80,7 +81,11 @@ export default function MatchaLogin() {
         return;
       }
       if (action === "start") { setScreenshot(null); requestAnimationFrame(() => codeBox.current?.focus()); }
-      if (action === "login") { setCaptcha(null); setMessage({ tone: "ok", text: reply.screenshot ? "登入成功！下面是「我的包裹」的畫面。" : "登入成功，但「我的包裹」沒有打開。" }); }
+      if (action === "login") {
+        setCaptcha(null);
+        setMessage({ tone: "ok", text: reply.screenshot ? "登入成功！下面是「我的包裹」的畫面。" : "登入成功，但「我的包裹」沒有打開。" });
+        onLoggedIn?.();
+      }
       if (action === "check") setMessage({ tone: "ok", text: "登入還有效，下面是「我的包裹」現在的畫面。" });
       if (action === "forget") { setCaptcha(null); setScreenshot(null); setMessage({ tone: "ok", text: "已經刪掉保存的登入狀態。" }); }
     } catch {

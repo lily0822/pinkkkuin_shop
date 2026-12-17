@@ -616,6 +616,59 @@
   .office-matcha-link { min-height: 44px; }
 }
 
+/* 📦 箱箱：集運單確認表（文字預設 #4f5a45 系；黃色＝讀不到要補） */
+.office-fill { max-height: 70vh; overflow-y: auto; container: office-fill / inline-size; }
+.office-fill-card { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid #c9dbb8; border-radius: 10px; background: #fff; }
+.office-fill-card.is-warn { border-color: #e8c547; background: #fffdf0; }
+.office-fill-card.is-off { opacity: .55; }
+.office-fill-top { display: flex; align-items: center; gap: 8px; }
+.office-fill-top .office-trash { margin: 0 0 0 auto; }
+.office-fill-check { display: inline-flex; align-items: center; gap: 6px; font-weight: 800; color: #3f4a36; cursor: pointer; }
+.office-fill-check input { width: 16px; height: 16px; accent-color: #5d8a3e; }
+.office-fill-source { font-size: 12px; color: #6a7461; white-space: nowrap; }
+.office-fill-fields { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(150px, 1.2fr) minmax(160px, 2fr); gap: 6px; }
+.office-fill-fields label { display: grid; gap: 2px; font-size: 12px; font-weight: 700; color: #4f5a45; }
+.office-fill input:not([type="checkbox"]), .office-fill select { min-width: 0; min-height: 34px; padding: 4px 8px; border: 1px solid #b9cfa6; border-radius: 8px; background: #fff; font-size: 14px; color: #3f4a36; }
+.office-fill-items { display: grid; gap: 4px; }
+.office-fill-row { display: grid; grid-template-columns: minmax(160px, 2fr) minmax(160px, 2fr) 84px 64px 32px; gap: 6px; align-items: center; }
+.office-fill-row.is-head { font-size: 12px; font-weight: 800; color: #4f5a45; text-align: center; white-space: nowrap; }
+.office-fill-row.is-warn input { border-color: #e8c547; background: #fff6c9; }
+.office-fill-cell { display: grid; min-width: 0; }
+.office-fill-cell > span { display: none; font-size: 12px; font-weight: 700; color: #4f5a45; }
+.office-fill-row .office-trash { margin: 0; }
+.office-fill-rownote { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: #6a7461; }
+.office-fill-rownote b { color: #6c5110; }
+.office-fill-rownote select { max-width: 100%; min-height: 30px; font-size: 12px; }
+.office-fill-rownote a { color: #4b7a2c; font-weight: 700; }
+.office-fill-result { display: grid; gap: 6px; padding-top: 6px; border-top: 1px dashed #c9dbb8; }
+.office-fill-result pre { margin: 4px 0 0; padding: 6px 8px; border-radius: 8px; background: #f3f7ee; font-size: 12px; white-space: pre-wrap; color: #4f5a45; }
+.office-fill-result summary { font-size: 12px; font-weight: 700; color: #4b7a2c; cursor: pointer; }
+.office-fill-notfound { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid #e3b0b8; border-radius: 10px; background: #fff4f5; }
+.office-fill-notfound ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.office-fill-notfound li { display: flex; align-items: center; gap: 10px; font-family: ui-monospace, Consolas, monospace; color: #4f5a45; }
+.office-fill-foot { position: sticky; bottom: -10px; display: grid; gap: 6px; margin: 0 -12px -10px; padding: 8px 12px 10px; border-top: 1px solid #c9dbb8; background: #f7fbf2; }
+/* 版面看確認表本身的寬度（桌機的企鵝面板也很窄），窄的時候商品列改成上下排 */
+@container office-fill (max-width: 640px) {
+  .office-fill-fields { grid-template-columns: 1fr 1fr; }
+  .office-fill-fields .is-wide { grid-column: 1 / -1; }
+  .office-fill-row.is-head { display: none; }
+  .office-fill-row { grid-template-columns: 1fr 1fr 44px; grid-template-areas: "name name del" "url url url" "price qty qty" "note note note"; padding: 6px 0; border-bottom: 1px dashed #dbe6cf; }
+  .office-fill-row > .is-name { grid-area: name; }
+  .office-fill-row > .is-url { grid-area: url; }
+  .office-fill-row > .is-price { grid-area: price; }
+  .office-fill-row > .is-qty { grid-area: qty; }
+  .office-fill-row > .office-trash { grid-area: del; }
+  .office-fill-rownote { grid-area: note; }
+  .office-fill-cell > span { display: block; }
+  .office-fill-row > .office-trash { align-self: end; }
+}
+@media (max-width: 720px) {
+  .office-fill { max-height: none; }
+  .office-fill input:not([type="checkbox"]), .office-fill select { min-height: 44px; font-size: 16px; }
+  .office-fill-check input { width: 20px; height: 20px; }
+  .office-fill-foot { position: static; margin: 0; padding: 8px 0 0; }
+}
+
 /* 👓 糯糯：聊天框問答 */
 .office-wizard { display: grid; gap: 8px; }
 .office-wizard-pair { display: grid; gap: 6px; }
