@@ -31,14 +31,17 @@ type RemittanceRow = {
   account_last5: string;
   reported_amount: number;
   expected_amount_at_submit: number;
+  status: string;
   reviewed_at: string | null;
   created_at: string;
 };
 
-// 預購匯款核對——列出 preorder_remittances（照抄連線下單匯款紀錄頁的
-// reviewed_at 概念：null＝核對中，有值＝已核對）。涵蓋的商品項目用
-// order_item_ids 另外查 order_items 補上名稱/數量，方便後台核對金額
-// 對不對。
+// 預購匯款核對——列出 preorder_remittances。改成「後台核對完才算已
+// 付款」規則之後，這裡只列 status='pending'（核對中、還沒處理過）的
+// 申報，核對完成／退回之後就會自然從這份清單消失，不用再靠
+// reviewed_at 是否為 null 判斷（status 才是真正的狀態來源，reviewed_at
+// 只是「處理時間」的旁註）。涵蓋的商品項目用 order_item_ids 另外查
+// order_items 補上名稱/數量，方便後台核對金額對不對。
 export async function GET(request: NextRequest) {
   const guard = await guardBackendRequest(request);
   if (guard) return guard;
@@ -54,7 +57,7 @@ export async function GET(request: NextRequest) {
   try {
     const supabase = createSupabaseServiceClient();
     let query = supabase.from("preorder_remittances").select("*").order("created_at", { ascending: false }).limit(200);
-    if (onlyUnreviewed) query = query.is("reviewed_at", null);
+    if (onlyUnreviewed) query = query.eq("status", "pending");
     const { data } = await query;
     const rows = (data as RemittanceRow[] | null) || [];
 
@@ -84,6 +87,7 @@ export async function GET(request: NextRequest) {
         accountLast5: row.account_last5,
         reportedAmount: Number(row.reported_amount || 0),
         expectedAmount: Number(row.expected_amount_at_submit || 0),
+        status: row.status,
         reviewedAt: row.reviewed_at,
         createdAt: row.created_at,
         items: (row.order_item_ids || []).map((id) => itemSummaryById.get(id) || { productName: "（商品已不存在）", quantity: 0 }),
@@ -106,7 +110,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "操作太頻繁，請稍後再試。" }, { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } });
   }
 
-  let body: { id?: unknown };
+  let body: { id?: unknown; action?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -116,11 +120,21 @@ export async function POST(request: NextRequest) {
   if (!id) {
     return NextResponse.json({ ok: false, error: "缺少匯款紀錄編號。" }, { status: 400 });
   }
+  const action = body.action === "approve" || body.action === "reject" ? body.action : "";
+  if (!action) {
+    return NextResponse.json({ ok: false, error: "請提供正確的操作（核對完成或退回）。" }, { status: 400 });
+  }
 
   try {
     const supabase = createSupabaseServiceClient();
-    const { error } = await supabase.from("preorder_remittances").update({ reviewed_at: new Date().toISOString() }).eq("id", id);
-    if (error) throw error;
+    const { error } = await supabase.rpc("review_preorder_remittance", { p_remittance_id: id, p_action: action });
+    if (error) {
+      console.error("review_preorder_remittance RPC failed:", error.code, error.message);
+      if (error.message?.includes("already_reviewed")) {
+        return NextResponse.json({ ok: false, error: "這筆已經處理過了。" }, { status: 409 });
+      }
+      throw error;
+    }
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error("backend preorder-window-remittances POST failed", error);
