@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { batchAction, useOfficeBatches } from "./office-batches-client";
 import { batchLabel, batchStatusLabels, type OfficeBatch, type OfficeSource } from "./office-batch-types";
-import type { OfficeTask } from "./office-tasks";
-import OfficeBatchList from "./office-batch-list";
+import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
+import OfficeBatchList, { revealBatch } from "./office-batch-list";
 import { postToChat } from "./office-chat-bus";
 import { handOver, runCollect, skipRest, useCollectRun } from "./strawberry-runner";
 import { askBeforeNewWork, requestStop, scheduleWork, useWork } from "./office-work";
@@ -46,13 +46,22 @@ export function summarize(batch: OfficeBatch) {
   return lines.filter(Boolean).join("\n");
 }
 
-export default function StrawberryCollect({ onTask }: { onTask: (task?: OfficeTask) => void }) {
+export default function StrawberryCollect({ onTask, taskRequest }: { onTask: (task?: OfficeTask) => void; taskRequest?: OfficeTaskRequest }) {
   const { batches } = useOfficeBatches();
   const collect = useCollectRun();
   const work = useWork("strawberry");
   const [uploading, setUploading] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
+  // 工作框或工位徽章點進來：展開並捲到那張批次單
+  const seenRequest = useRef(0);
+  useEffect(() => {
+    if (taskRequest?.workstation !== "strawberry" || taskRequest.sequence === seenRequest.current) return;
+    seenRequest.current = taskRequest.sequence;
+    revealBatch(taskRequest.id);
+  }, [taskRequest]);
   const running: Record<string, string> = { ...collect.running, ...uploading };
+  // 排在別的批次後面、還沒開始抓的批次單
+  const queuedIds = new Set(work.queue.map((item) => item.id).filter(Boolean));
 
   // 還沒處理完的（採集中／待上架／上架中／失敗）列在清單；已完成的收進「已完成」
   const pending = batches.filter((batch) => batch.status !== "done");
@@ -113,7 +122,7 @@ export default function StrawberryCollect({ onTask }: { onTask: (task?: OfficeTa
 
   // 工位上的小徽章：這個分頁正在採集時顯示進度；停下來（或上次中斷）、有網址等你補 HTML 時顯示「需要處理」
   const collecting = batches.find((batch) => batch.status === "collecting" && collect.running[batch.id]);
-  const paused = batches.find((batch) => batch.status === "collecting" && !running[batch.id]);
+  const paused = batches.find((batch) => batch.status === "collecting" && !running[batch.id] && !queuedIds.has(batch.id));
   const stuck = batches.find((batch) => !batch.publish && batch.sources.some((source) => source.status === "failed" && source.needsHtml));
   const badgeKey = collecting ? `w:${collecting.id}:${doneOf(collecting)}:${collecting.sources.length}`
     : paused ? `p:${paused.id}:${doneOf(paused)}` : stuck ? `i:${stuck.id}` : "";
@@ -135,17 +144,20 @@ export default function StrawberryCollect({ onTask }: { onTask: (task?: OfficeTa
 
   return (
     <OfficeBatchList station="strawberry" className="office-collect" label="莓莓的批次單" pending={pending} done={finished}
-      empty="目前沒有批次單。在下面貼商品網址就會開一張。" renderItem={(batch) => {
+      empty="目前沒有批次單。在下面貼商品網址就會開一張。"
+      status={collecting ? `採集中 ${batchLabel(collecting)} ${doneOf(collecting)}／${collecting.sources.length}` : paused ? `已停止 ${batchLabel(paused)}・待處理 ${pending.length} 張` : undefined}
+      renderItem={(batch) => {
         const active = running[batch.id];
         const mine = Boolean(collect.running[batch.id]);
         const done = doneOf(batch);
         const left = batch.sources.length - done;
-        const isPaused = batch.status === "collecting" && !active;
+        const queued = batch.status === "collecting" && !active && queuedIds.has(batch.id);
+        const isPaused = batch.status === "collecting" && !active && !queued;
         return (
           <details key={batch.id} className="office-collect-card" open={batch.status === "collecting" || batch.sources.some((s) => s.status === "failed" && s.needsHtml) || undefined}>
             <summary>
               <strong>{batchLabel(batch)}</strong>
-              <span className={`office-pill office-pill--${isPaused ? "failed" : batch.status}`}>{batch.status === "collecting" ? `${isPaused ? "已停止" : "採集中"} ${done}／${batch.sources.length}` : batch.publish ? batchStatusLabels[batch.status] : batch.status === "ready" ? "已交給糯糯" : batchStatusLabels[batch.status]}</span>
+              <span className={`office-pill office-pill--${isPaused ? "failed" : batch.status}`}>{batch.status === "collecting" ? `${queued ? "排隊中" : isPaused ? "已停止" : "採集中"} ${done}／${batch.sources.length}` : batch.publish ? batchStatusLabels[batch.status] : batch.status === "ready" ? "已交給糯糯" : batchStatusLabels[batch.status]}</span>
               <small>{batch.products.length} 件商品</small>
             </summary>
             <ul className="office-collect-sources">

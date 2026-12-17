@@ -95,31 +95,51 @@ export default function MatchaLogin({ refreshKey = 0, onLoggedIn }: { refreshKey
     }
   }
 
-  if (unavailable) return <section className="office-matcha" aria-label="好購運登入"><p className="office-matcha-note">{unavailable}</p></section>;
-  if (!view) return <section className="office-matcha" aria-label="好購運登入"><p className="office-matcha-note">讀取登入狀態…</p></section>;
+  if (unavailable) return (
+    <section className="office-line" aria-label="好購運登入">
+      <div className="office-line-row"><strong>好購運</strong><span className="office-line-text">{unavailable}</span></div>
+    </section>
+  );
+  if (!view) return (
+    <section className="office-line" aria-label="好購運登入">
+      <div className="office-line-row"><strong>好購運</strong><span className="office-line-text">讀取登入狀態…</span></div>
+    </section>
+  );
 
   const waitingCode = view.status === "captcha" && captcha;
-  const statusText = view.status === "active" ? "已登入" : view.status === "expired" ? "登入已失效" : waitingCode ? "等你輸入驗證碼" : "還沒登入";
+  const until = view.tokenExpiresAt ? new Date(view.tokenExpiresAt) : null;
+  const statusText = view.status === "active" ? `已登入${until ? `・到 ${until.getMonth() + 1}/${until.getDate()}` : ""}`
+    : view.status === "expired" ? "登入已失效" : waitingCode ? "等你輸入驗證碼" : "還沒登入";
+  const tone = view.status === "active" ? "ok" : view.status === "expired" ? "warn" : "";
 
+  // 平常只有一行：「好購運 已登入・到 12/24」＋小按鈕；要輸入驗證碼、失效、有訊息或截圖時才展開
   return (
-    <section className="office-matcha" aria-label="好購運登入">
-      <header className="office-matcha-head">
-        <strong>好購運登入</strong>
-        <span className={`office-pill office-pill--${view.status === "active" ? "done" : view.status === "expired" ? "failed" : "ready"}`}>{statusText}</span>
-      </header>
+    <section className={`office-line${waitingCode || view.status === "expired" ? " is-open" : ""}`} aria-label="好購運登入">
+      <div className="office-line-row">
+        <strong>好購運</strong>
+        <span className={`office-line-text${tone ? ` is-${tone}` : ""}`}
+          title={view.status === "active" ? `登入時間 ${when(view.loggedInAt) || "—"}${view.lastValidAt ? `｜最後確認 ${when(view.lastValidAt)}` : ""}` : undefined}>
+          {statusText}
+        </span>
+        {!waitingCode && (
+          <span className="office-line-actions">
+            {view.status === "active" ? <>
+              <button type="button" className="office-line-button" disabled={Boolean(busy)} onClick={() => void act("check", "開「我的包裹」確認中…")}>確認登入</button>
+              <button type="button" className="office-line-button is-quiet" disabled={Boolean(busy)} title="登出並刪除保存的登入"
+                onClick={() => void act("forget", "刪除中…")}>登出</button>
+            </> : (
+              <button type="button" className="office-line-button" disabled={Boolean(busy) || !view.configured} onClick={() => void act("start", "打開好購運登入頁…")}>
+                {view.status === "expired" ? "重新登入" : "登入"}
+              </button>
+            )}
+          </span>
+        )}
+      </div>
 
       {!view.configured && <p className="office-matcha-note is-warn">伺服器還沒設定好購運帳號密碼（HOWGOWIN_USERNAME／HOWGOWIN_PASSWORD）。</p>}
-      {view.status === "expired" && !waitingCode && <p className="office-matcha-note is-warn">好購運的登入失效了，請重新輸入驗證碼。</p>}
+      {view.status === "expired" && !waitingCode && <p className="office-matcha-note is-warn">好購運的登入失效了，請按「重新登入」輸入驗證碼。</p>}
 
-      {view.status === "active" && (
-        <p className="office-matcha-meta">
-          登入時間 {when(view.loggedInAt) || "—"}
-          {view.tokenExpiresAt && <>｜好購運寫的有效期限 {when(view.tokenExpiresAt)}</>}
-          {view.lastValidAt && <>｜最後確認 {when(view.lastValidAt)}</>}
-        </p>
-      )}
-
-      {waitingCode ? (
+      {waitingCode && (
         <form className="office-matcha-captcha" onSubmit={(event) => { event.preventDefault(); void act("login", "登入中…"); }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={captcha} alt="好購運驗證碼" />
@@ -133,24 +153,15 @@ export default function MatchaLogin({ refreshKey = 0, onLoggedIn }: { refreshKey
           </div>
           <button type="button" className="office-matcha-link" disabled={Boolean(busy)} onClick={() => void act("start", "換一張驗證碼…")}>看不清楚，換一張</button>
         </form>
-      ) : (
-        <div className="office-matcha-actions">
-          {view.status === "active" ? (
-            <>
-              <button type="button" disabled={Boolean(busy)} onClick={() => void act("check", "開「我的包裹」確認中…")}>確認登入（看我的包裹）</button>
-              <button type="button" className="is-quiet" disabled={Boolean(busy)} onClick={() => void act("forget", "刪除中…")}>登出並刪除保存的登入</button>
-            </>
-          ) : (
-            <button type="button" disabled={Boolean(busy) || !view.configured} onClick={() => void act("start", "打開好購運登入頁…")}>
-              {view.status === "expired" ? "重新登入好購運" : "開始登入好購運"}
-            </button>
-          )}
-        </div>
       )}
 
       {busy && <p className="office-matcha-note" role="status">{busy}（雲端瀏覽器大約要 5～20 秒）</p>}
-      {message && <p className={`office-matcha-note${message.tone === "warn" ? " is-warn" : " is-ok"}`} role="status">{message.text}</p>}
-      {timing && !busy && <p className="office-matcha-meta">{timing}</p>}
+      {message && (
+        <p className={`office-matcha-note${message.tone === "warn" ? " is-warn" : " is-ok"}`} role="status">
+          {message.text}{timing && !busy ? ` ${timing}` : ""}
+          {!busy && <button type="button" className="office-line-close" aria-label="收起訊息" onClick={() => { setMessage(null); setScreenshot(null); setTiming(""); }}>✕</button>}
+        </p>
+      )}
       {screenshot && (
         // 瀏覽器不讓 data: 圖片開新分頁，所以用點一下放大／縮小
         <button type="button" className={`office-matcha-shot${zoomed ? " is-zoomed" : ""}`} onClick={() => setZoomed((value) => !value)}>

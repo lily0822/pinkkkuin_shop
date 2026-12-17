@@ -16,7 +16,8 @@ export type WorkStatus = {
   summary: string;
 };
 
-export type QueuedWork = { summary: string; start: () => void | Promise<unknown> };
+// id：排隊的是哪一張批次單（莓莓、糯糯），畫面用來顯示「排隊中」
+export type QueuedWork = { summary: string; start: () => void | Promise<unknown>; id?: string; at?: number };
 
 export type StationWork = WorkStatus & {
   queue: QueuedWork[];
@@ -123,9 +124,9 @@ export function scheduleWork(station: string, choice: NewWorkChoice, work: Queue
   const current = getWork(station);
   if (choice === "replace") {
     requestStop(station, false);
-    patch(station, { queue: [work, ...current.queue], held: false });
+    patch(station, { queue: [{ at: Date.now(), ...work }, ...current.queue], held: false });
   } else {
-    patch(station, { queue: [...current.queue, work] });
+    patch(station, { queue: [...current.queue, { at: Date.now(), ...work }] });
   }
   pump(station);
 }

@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 import { postToChat } from "./office-chat-bus";
 import type { Parcel } from "./matcha-parsers";
 import { listLeft, registerStopper, releaseQueue, reportWork } from "./office-work";
+import { startFillJob, updateFillJob, type FillCounts, type FillJob } from "./matcha-jobs";
 
 // 📦 箱箱的填集運單迴圈（一個包裹一個請求）。放在模組層級：箱箱的視窗縮小、
 // 切到其他企鵝都會繼續跑；只有整個辦公室分頁關掉或重新整理才會停。
@@ -39,12 +40,18 @@ export type FillRun = {
   finishedAt: number;
   // 每次需要重新登入就加 1，讓登入卡片重新讀狀態
   loginRequest: number;
+  // 這次「確認送出」的工作紀錄（存資料庫給工作框用）：紀錄 id、標題、包含的包裹
+  jobId: string | null;
+  jobTitle: string;
+  jobParcelIds: string[];
+  jobStartedAt: number;
 };
 
 const API = "/api/ai-office/matcha/fill";
 
 let run: FillRun = {
   running: false, needLogin: false, stopping: false, stopped: false, tryOnly: true, label: "", done: 0, total: 0, queue: [], results: [], finishedAt: 0, loginRequest: 0,
+  jobId: null, jobTitle: "", jobParcelIds: [], jobStartedAt: 0,
 };
 const listeners = new Set<() => void>();
 
@@ -109,6 +116,37 @@ function record(result: FillResult) {
   set({ results: [...run.results.filter((item) => item.parcelId !== result.parcelId), result] });
 }
 
+// 工作紀錄的更新照順序送（紀錄 id 要等「開紀錄」回來才知道）
+let jobChain: Promise<string | null> = Promise.resolve(null);
+
+function jobCounts(): FillCounts {
+  const ids = new Set(run.jobParcelIds);
+  const mine = run.results.filter((result) => ids.has(result.parcelId));
+  const count = (status: FillStatus) => mine.filter((result) => result.status === status).length;
+  return { success: count("success"), tried: count("tried"), skipped: count("skipped"), notfound: count("notfound"), failed: count("failed") };
+}
+
+function syncJob(status: FillJob["status"]) {
+  const counts = jobCounts();
+  jobChain = jobChain.then(async (id) => {
+    if (id) await updateFillJob(id, status, counts);
+    return id;
+  });
+}
+
+/** 工作框用的標題：訂單編號（讀得到的話），否則訂單來源。 */
+export function fillTitle(parcels: Parcel[]) {
+  const orderNos = orderNosOf(parcels);
+  const items = parcels.reduce((total, parcel) => total + parcel.items.length, 0);
+  const name = orderNos.length ? orderNos.slice(0, 2).join("、") + (orderNos.length > 2 ? ` 等 ${orderNos.length} 張` : "") : parcels[0]?.source || "集運單";
+  return `${name}（${parcels.length} 包裹 ${items} 件）`;
+}
+
+export function orderNosOf(parcels: Parcel[]) {
+  return [...new Set(parcels.map((parcel) => parcel.orderNo || (/^CHIIKAWA-\d+$/i.test(parcel.note.trim()) ? parcel.note.trim().toUpperCase() : ""))
+    .filter((value) => /^[A-Za-z0-9-]{3,40}$/.test(value)))];
+}
+
 async function loop() {
   set({ running: true, needLogin: false, stopping: false, stopped: false });
   releaseQueue("matcha");
@@ -120,6 +158,7 @@ async function loop() {
       if (run.stopping) {
         const left = run.queue.map((parcel) => parcel.tracking || "（沒有單號）");
         set({ stopped: true, label: "" });
+        syncJob("stopped");
         postToChat("matcha", {
           kind: "fill",
           text: `集運單${run.tryOnly ? "試填" : "填寫"}已停止：這次做完 ${doneThisTime} 個包裹，還有 ${left.length} 個沒填：\n${listLeft(left)}\n在確認表裡按「繼續」接著填，或按「不做了」丟掉剩下的。`,
@@ -137,12 +176,14 @@ async function loop() {
       if (outcome.status === "expired") {
         // 這個包裹還沒填：留在佇列最前面，等重新登入
         set({ needLogin: true, label: "", loginRequest: run.loginRequest + 1 });
+        syncJob("waiting");
         postToChat("matcha", { text: `好購運的登入失效了。請在上面的「好購運登入」輸入驗證碼，登入後我會接著填剩下的 ${run.queue.length} 個包裹。` });
         return;
       }
       record({ parcelId: parcel.id, tracking: parcel.tracking, status: outcome.status, reason: outcome.reason, log: outcome.log, screenshot: outcome.screenshot, at: Date.now() });
       doneThisTime += 1;
       set({ queue: rest, done: run.done + 1 });
+      syncJob("running");
     }
     const counts = summary(run.results);
     const text = [
@@ -150,6 +191,7 @@ async function loop() {
       counts.notfound && `找不到單號 ${counts.notfound}`, counts.failed && `失敗 ${counts.failed}`,
     ].filter(Boolean).join("、");
     postToChat("matcha", { kind: "fill", text: `集運單${run.tryOnly ? "試填" : "填寫"}完成：${text || "沒有包裹"}。結果和截圖在確認表裡。` });
+    syncJob("done");
     await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "notify", ...counts }) }).catch(() => undefined);
     set({ finishedAt: Date.now() });
   } finally {
@@ -170,13 +212,20 @@ export function startFill(parcels: Parcel[], tryOnly: boolean) {
   set({
     tryOnly, queue: ordered, done: 0, total: ordered.length, needLogin: false, stopped: false,
     results: run.results.filter((result) => !ids.has(result.parcelId)),
+    jobId: null, jobTitle: fillTitle(ordered), jobParcelIds: ordered.map((parcel) => parcel.id), jobStartedAt: Date.now(),
   });
+  // 工作紀錄存不進去也照常填（例如資料庫還沒套用 migration）
+  jobChain = startFillJob({
+    orderNos: orderNosOf(ordered), source: ordered[0]?.source ?? "", parcels: ordered.length,
+    items: ordered.reduce((total, parcel) => total + parcel.items.length, 0), tryOnly,
+  }).then((id) => { set({ jobId: id }); return id; });
   void loop();
 }
 
 /** 停下來（或重新登入好購運）之後，接著填剩下的包裹。 */
 export function resumeFill() {
   if (run.running || !(run.needLogin || run.stopped) || !run.queue.length) return;
+  syncJob("running");
   void loop();
 }
 
@@ -186,6 +235,7 @@ export function cancelQueue() {
   const dropped = run.queue.length;
   const wasStopped = run.stopped;
   set({ queue: [], needLogin: false, stopped: false, total: run.done });
+  syncJob("done");
   if (wasStopped && dropped) postToChat("matcha", { text: `剩下的 ${dropped} 個包裹不填了（確認表裡的資料還在，之後可以再按「確認送出」）。` });
   releaseQueue("matcha");
 }

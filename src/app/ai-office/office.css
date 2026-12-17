@@ -715,6 +715,7 @@
 .office-pcell { display: grid; min-width: 0; }
 .office-pcell input { width: 100%; min-width: 0; min-height: 38px; padding: 4px 8px; border: 1px solid #d6a6ad; border-radius: 8px; background: #fff; font-size: 15px; }
 .office-pcell.is-yellow input { border-color: #e2b93b; background: #fff6c9; }
+.office-fill-fields .is-yellow input { border-color: #e2b93b; background: #fff6c9; }
 .office-pcell-label { display: none; font-size: 12px; font-weight: 700; color: #7a5a66; }
 .office-pcell--check { display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 12px; font-weight: 800; }
 .office-pcell--check input { width: 20px; height: 20px; min-height: 0; accent-color: #943454; }
@@ -952,4 +953,115 @@
 .office-ask-button.is-quiet { border: 1px solid #d9c3c9; background: #fff; color: #6d4a56; }
 @media (max-width: 720px) {
   .office-stop-button, .office-work-stop button { min-height: 44px; }
+}
+
+/* ---------- 右側面板：一行一條的工作列（好購運、集運單、批次單共用，三隻長得一樣） ---------- */
+.office-work-toolbar { padding: 6px 12px; }
+.office-work-toolbar button, .office-work-toolbar summary { min-height: 32px; }
+.office-line { flex: none; margin: 0; padding: 0 12px; border: 0; border-bottom: 1px solid #f0c9d0; border-radius: 0; background: #fffaf6; }
+.office-line-row { display: flex; align-items: center; gap: 8px; min-height: 44px; list-style: none; }
+.office-line-row::-webkit-details-marker { display: none; }
+summary.office-line-row { cursor: pointer; }
+.office-line-row > strong { flex: none; font-size: 14px; font-weight: 800; color: #5b3041; }
+.office-line-text { flex: 1; min-width: 0; overflow: hidden; color: #7a5a66; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.office-line-text.is-ok { color: #3e6240; font-weight: 700; }
+.office-line-text.is-warn { color: #a3392f; font-weight: 700; }
+.office-line-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+.office-line-button { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px; border: 1px solid #be5673; border-radius: 8px; background: #be5673; color: #fff; font-size: 13px; font-weight: 800; white-space: nowrap; cursor: pointer; }
+.office-line-button.is-quiet { border-color: #d89aab; background: #fff; color: #7d2343; }
+.office-line-button:disabled { opacity: .5; cursor: default; }
+.office-line-button.office-stop-button { min-height: 32px; padding: 0 10px; border-color: #e0a3ad; background: #fff; color: #b3263f; font-size: 13px; }
+.office-matcha-actions button.office-stop-button.office-line-button { min-height: 44px; padding: 0 16px; font-size: 15px; }
+.office-line > .office-matcha-note, .office-line > .office-matcha-captcha, .office-line > .office-matcha-shot, .office-line > .office-work-stop { margin: 0 0 8px; }
+.office-line > .office-work-stop { margin-top: 0; }
+.office-line-close { margin-left: 6px; padding: 0 6px; border: 0; background: none; color: inherit; font-size: 13px; cursor: pointer; }
+.office-batches.office-line { max-height: none; padding: 0 12px; overflow: visible; }
+.office-batches.office-line > details[open] { max-height: min(30vh, 260px); overflow: auto; padding-bottom: 8px; }
+.office-batches .office-batches-toggle .office-batches-arrow { margin-left: 2px; }
+.office-batches > details[open] > .office-batches-head .office-batches-arrow { transform: rotate(90deg); }
+.office-batches.office-line > .office-collect-notice, .office-batches.office-line > .office-resume, .office-batches.office-line > .office-import-warning { margin: 0 0 8px; }
+.office-batch-item.is-flash { animation: office-flash 1.2s steps(4, end); }
+@keyframes office-flash { 0%, 50% { background: #ffe1ea; } 100% { background: transparent; } }
+.office-fill-summary.office-line { margin: 0; }
+@media (max-width: 720px) {
+  .office-line-row { min-height: 52px; flex-wrap: wrap; padding: 4px 0; }
+  /* 字太擠時按鈕換到下一行（靠右），狀態文字不會被擠成「…」 */
+  .office-line-text { flex: 1 1 7em; }
+  .office-line-actions { margin-left: auto; }
+  .office-line-button, .office-line-button.office-stop-button { min-height: 44px; padding: 0 12px; font-size: 14px; }
+  .office-work-toolbar button, .office-work-toolbar summary { min-height: 44px; }
+}
+
+/* ---------- 版面：左邊＝辦公室插圖＋三個工作框，右邊聊天面板跟左邊一樣高 ---------- */
+.ai-office-main { min-width: 0; display: flex; flex-direction: column; }
+@media (min-width: 721px) {
+  /* 聊天面板不撐高整列：高度跟左邊（插圖＋工作框）一樣，聊天紀錄佔剩下全部 */
+  .ai-office-chat { contain: size; min-height: 0; }
+  .office-skill-feed { max-height: none; min-height: 0; }
+}
+/* 訊息少的時候也貼在最下面（新訊息在最下面），上面不會空一大片 */
+.office-feed-content { min-height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
+.office-feed-content > * { flex: none; }
+
+/* ---------- 辦公室插圖下面：三個像素風工作框 ---------- */
+.office-frames { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding: 14px; border-top: 3px solid #845669; background: #fdeee6; }
+.office-frame {
+  --px: #845669;
+  position: relative; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 10px 12px;
+  background: #fffaf3; color: #5b3041;
+  /* 像素邊框：四個角缺一格 */
+  border: 3px solid var(--px);
+  clip-path: polygon(0 6px, 6px 6px, 6px 0, calc(100% - 6px) 0, calc(100% - 6px) 6px, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 6px calc(100% - 6px), 0 calc(100% - 6px));
+  box-shadow: inset 0 0 0 2px #ffe3ea, inset 4px 4px 0 #fff, inset -4px -4px 0 #f6d3dc;
+}
+.office-frame-head { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 3px dashed #e9b6c3; }
+.office-frame-head strong { font-size: 17px; font-weight: 900; letter-spacing: .12em; }
+.office-frame-head small { margin-left: auto; padding: 2px 8px; border: 2px solid var(--px); background: #ffe5ed; font-size: 12px; font-weight: 800; }
+.office-frame-avatar { flex: none; width: 48px; height: 48px; border: 3px solid var(--px); background-color: #fff3f6; background-image: url('/ai-office/penguin-sprites.png'); background-repeat: no-repeat; image-rendering: pixelated; }
+.office-frame-avatar--strawberry { background-size: 242.5px 80.8px; background-position: -25.7px -8.9px; }
+.office-frame-avatar--glasses { background-size: 248.2px 82.7px; background-position: -100px -21.1px; }
+.office-frame-avatar--matcha { background-size: 248.2px 82.7px; background-position: -176.6px -17.1px; }
+.office-frame-section h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: 13px; font-weight: 900; letter-spacing: .1em; }
+.office-frame-section h3::before { content: ""; width: 8px; height: 8px; background: #c9b4bb; box-shadow: 2px 2px 0 #84566933; }
+.office-frame-section.is-working h3::before { background: #e0577c; animation: office-blink 1s steps(2, end) infinite; }
+.office-frame-section.is-waiting h3::before { background: #e2b93b; }
+.office-frame-section.is-done h3::before { background: #6c9c4c; }
+@keyframes office-blink { 50% { opacity: .25; } }
+.office-frame-section > p { margin: 0; padding: 4px 6px; color: #a48a93; font-size: 12px; }
+.office-frame-section ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.office-frame-item { display: flex; align-items: stretch; gap: 4px; }
+.office-frame-open { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; align-items: center; padding: 5px 7px; border: 2px solid #ecc6d0; background: #fff; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.office-frame-open:hover:not(:disabled), .office-frame-open:focus-visible { border-color: var(--px); background: #fff3f6; outline: none; }
+.office-frame-open:disabled { cursor: default; }
+.office-frame-title { overflow: hidden; font-size: 13px; font-weight: 700; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.office-frame-meta { display: flex; align-items: center; gap: 6px; min-width: 0; color: #8a6370; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.office-frame-meta small { font-size: 12px; }
+.office-frame-meta time { margin-left: auto; font-weight: 700; }
+.office-frame-progress { padding: 0 4px; border: 2px solid var(--px); background: #ffe5ed; color: #a3304f; font-size: 12px; }
+.office-frame-item.is-ok .office-frame-meta small { color: #3e6240; font-weight: 700; }
+.office-frame-item.is-warn .office-frame-open { border-color: #ecd28a; background: #fffbea; }
+.office-frame-item.is-warn .office-frame-meta small { color: #a3392f; font-weight: 700; }
+.office-frame-bar { grid-column: 1 / -1; height: 6px; border: 2px solid var(--px); background: #fff; }
+.office-frame-bar i { display: block; height: 100%; background: repeating-linear-gradient(90deg, #e0577c 0 6px, #f08aa6 6px 12px); animation: office-bar 0.8s steps(2, end) infinite; }
+@keyframes office-bar { 50% { filter: brightness(1.12); } }
+.office-frame-stop { flex: none; min-width: 44px; padding: 0 8px; border: 2px solid var(--px); background: #fff; color: #b3263f; font-size: 13px; font-weight: 900; cursor: pointer; box-shadow: 2px 2px 0 #62374833; }
+.office-frame-stop:disabled { color: #9b7f88; cursor: default; }
+.office-frame-more { align-self: flex-start; min-height: 32px; margin-top: 4px; padding: 0 10px; border: 2px solid var(--px); background: #ffe5ed; color: #7d2343; font-size: 12px; font-weight: 800; cursor: pointer; }
+.office-frame-result dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 12px; }
+.office-frame-result-row { display: contents; }
+.office-frame-result dt { color: #8a6370; }
+.office-frame-result dd { margin: 0; font-weight: 700; }
+.office-frame-result-note { font-size: 12px; color: #8a6370; }
+@media (prefers-reduced-motion: reduce) {
+  .office-frame-section.is-working h3::before, .office-frame-bar i, .office-batch-item.is-flash { animation: none; }
+}
+@media (max-width: 1100px) and (min-width: 721px) {
+  .office-frames { gap: 8px; padding: 8px; }
+}
+@media (max-width: 720px) {
+  /* 手機：三個框左右滑 */
+  .office-frames { display: flex; gap: 10px; margin-top: 12px; padding: 4px 2px 8px; overflow-x: auto; scroll-snap-type: x mandatory; border: 0; background: transparent; }
+  .office-frame { flex: 0 0 86%; scroll-snap-align: center; }
+  .office-frame-open { min-height: 44px; }
+  .office-frame-more { min-height: 44px; }
 }

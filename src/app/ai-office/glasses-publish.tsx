@@ -1329,7 +1329,7 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
   const { batches, loaded, error } = useOfficeBatches();
   const { tableId, seen } = useUi();
   const runs = usePublishRuns();
-  const [seenRequest, setSeenRequest] = useState(0);
+  const seenRequest = useRef(0);
   // 已完成的批次單只留最近 3 天；now 每 10 秒更新，用來判斷上架是不是中斷了
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -1347,12 +1347,15 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
     && (Boolean(runs[batch.id]?.stopped) || now - new Date(batch.updatedAt).getTime() > STALE_MS);
 
   // 點工位上的徽章時，直接打開那張批次單
-  const requested = taskRequest?.workstation === "glasses" && taskRequest.sequence !== seenRequest ? batches.find((batch) => batch.id === taskRequest.id) : undefined;
-  if (requested && taskRequest) {
-    setSeenRequest(taskRequest.sequence);
-    if (requested.completedAt) setUi({ seen: [...seen, resultKey(requested)].slice(-50) });
+  // 工作框或工位徽章點進來：打開那張批次單（在 effect 裡做，不在畫面計算時改別的元件）
+  useEffect(() => {
+    if (taskRequest?.workstation !== "glasses" || taskRequest.sequence === seenRequest.current) return;
+    const requested = batches.find((batch) => batch.id === taskRequest.id);
+    if (!requested) return;
+    seenRequest.current = taskRequest.sequence;
+    if (requested.completedAt) setUi({ seen: [...ui.seen, resultKey(requested)].slice(-50) });
     openBatch(requested);
-  }
+  }, [taskRequest, batches]);
 
   const waiting = queue.filter((batch) => batch.status === "ready");
   // 這個分頁正在跑的優先；排在後面還沒開始的不算上架中
@@ -1399,6 +1402,7 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
     <>
       <OfficeBatchList station="glasses" className="office-queue" label="糯糯的批次單" pending={pendingList} done={doneList}
         empty={loaded ? "目前沒有批次單。莓莓採集完會自動交到這裡。" : "讀取中…"} onDeleted={forgetBatch}
+        status={publishing && progress ? `上架中 ${batchLabel(publishing)} ${progress.done}／${progress.total}` : undefined}
         renderItem={(batch) => {
           const { done, total } = progressOf(batch);
           const plan = planOf(batch);

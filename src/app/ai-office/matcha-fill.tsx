@@ -4,8 +4,9 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import MatchaLogin from "./matcha-login";
 import { containsCardNumber } from "./chat-input";
 import { readSpreadsheet } from "./matcha-files";
-import { checkParcel, newId, parseOrderText, readyToSend, withoutBarcodes, type Parcel, type ParcelItem } from "./matcha-parsers";
-import { cancelQueue, clearResults, resumeFill, startFill, statusLabels, useFillRun, type FillResult } from "./matcha-fill-runner";
+import { CHIIKAWA_LABEL, checkParcel, newId, parseOrderText, readyToSend, withoutBarcodes, type Parcel, type ParcelItem } from "./matcha-parsers";
+import { cancelQueue, clearResults, fillTitle, resumeFill, startFill, statusLabels, useFillRun, type FillResult } from "./matcha-fill-runner";
+import { setPendingTable } from "./matcha-jobs";
 import { TrashIcon } from "./office-batch-list";
 import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
 import { askBeforeNewWork, requestStop, scheduleWork, useWork } from "./office-work";
@@ -58,7 +59,7 @@ function Shot({ src, alt }: { src: string; alt: string }) {
 /** 停止鍵：手上這個包裹填完（或試填完）就停。 */
 function StopButton({ stopping }: { stopping: boolean }) {
   return (
-    <button type="button" className="office-stop-button" disabled={stopping} onClick={() => requestStop("matcha")}>
+    <button type="button" className="office-stop-button office-line-button" disabled={stopping} onClick={() => requestStop("matcha")}>
       {stopping ? "做完這一件就停…" : "停止"}
     </button>
   );
@@ -106,6 +107,19 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
       localStorage.setItem(TRY_KEY, tryOnly ? "on" : "off");
     } catch {}
   }, [parcels, tryOnly, loaded]);
+
+  // 工作框的「等待中」：確認表裡還沒送出過、也不在填寫佇列裡的包裹
+  const sentIds = new Set([...run.results.map((result) => result.parcelId), ...run.queue.map((parcel) => parcel.id)]);
+  const unsent = parcels.filter((parcel) => parcel.include && !sentIds.has(parcel.id));
+  const unsentKey = unsent.map((parcel) => `${parcel.id}:${parcel.items.length}:${parcel.note}`).join("|");
+  useEffect(() => {
+    if (!loaded) return;
+    // 包裹 id 裡有建立時間（newId）
+    const at = Math.min(...unsent.map((parcel) => parseInt(parcel.id.split("-")[1] ?? "", 36) || Date.now()));
+    setPendingTable(unsent.length ? { title: fillTitle(unsent), parcels: unsent.length, items: unsent.reduce((total, parcel) => total + parcel.items.length, 0), at } : null);
+    // unsentKey 已經涵蓋 unsent 的變化
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unsentKey, loaded]);
 
   // 工位徽章：填寫中／等驗證碼／有失敗
   const parcelCount = parcels.length;
@@ -286,19 +300,19 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
       {!(open && run.needLogin) && <MatchaLogin refreshKey={run.loginRequest} onLoggedIn={resumeFill} />}
       <input ref={fileBox} type="file" hidden accept=".xlsx,.csv,.tsv,.txt" onChange={(event) => void onFile(event.target.files?.[0])} />
       {/* 聊天框上方只留一行摘要；確認表本身在下面的大視窗 */}
-      <section className="office-matcha office-fill-summary" aria-label="集運單">
-        <header className="office-matcha-head">
+      <section className={`office-line office-fill-summary${run.stopped && !run.running && run.queue.length > 0 ? " is-open" : ""}`} aria-label="集運單">
+        <div className="office-line-row">
           <strong>集運單</strong>
-          {status}
-        </header>
-        <p className="office-matcha-meta">
-          {parcels.length ? `${parcels.length} 個包裹，共 ${items} 件商品${yellowCount ? `，${yellowCount} 個要補資料` : ""}。`
-            : "把吉伊卡哇「注文」頁、樂天「注文詳細」頁或範本表格的文字貼到下面的聊天框；廠商的 Excel／CSV 用上傳。只用固定規則整理，不用 AI。"}
-        </p>
-        <div className="office-matcha-actions">
-          {!!parcels.length && <button type="button" onClick={() => setOpen(true)}>打開確認表</button>}
-          {run.running && <StopButton stopping={work.stopping} />}
-          <button type="button" className="is-quiet" onClick={() => fileBox.current?.click()}>上傳廠商表格</button>
+          <span className={`office-line-text${yellowCount && !run.running ? " is-warn" : ""}`}
+            title={parcels.length ? undefined : "把吉伊卡哇「注文」頁、樂天「注文詳細」頁或範本表格的文字貼到下面的聊天框；廠商的 Excel／CSV 用上傳。只用固定規則整理，不用 AI。"}>
+            {run.running ? run.label || "處理中…" : run.needLogin ? "等你輸入驗證碼"
+              : parcels.length ? `${parcels.length} 包裹・${items} 件${yellowCount ? `・${yellowCount} 個要補` : ""}` : "把訂單貼到下面的聊天框"}
+          </span>
+          <span className="office-line-actions">
+            {run.running && <StopButton stopping={work.stopping} />}
+            {!!parcels.length && <button type="button" className="office-line-button" onClick={() => setOpen(true)}>打開確認表</button>}
+            <button type="button" className="office-line-button is-quiet" onClick={() => fileBox.current?.click()}>上傳廠商表格</button>
+          </span>
         </div>
         {run.stopped && !run.running && run.queue.length > 0 && <StoppedActions count={run.queue.length} />}
       </section>
@@ -346,7 +360,7 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
                   onChange={(event) => updateParcel(parcel.id, (current) => ({ ...current, company: event.target.value }))} /></label>
                 <label>單號<input value={parcel.tracking} disabled={run.running} maxLength={40} inputMode="text"
                   onChange={(event) => updateParcel(parcel.id, (current) => ({ ...current, tracking: event.target.value.trim() }))} /></label>
-                <label className="is-wide">備註<input value={parcel.note} disabled={run.running} maxLength={200}
+                <label className={`is-wide${parcel.source === CHIIKAWA_LABEL && !parcel.note.trim() ? " is-yellow" : ""}`}>備註<input value={parcel.note} disabled={run.running} maxLength={200}
                   onChange={(event) => updateParcel(parcel.id, (current) => ({ ...current, note: event.target.value }))} /></label>
               </div>
               {parcel.include && !!parcel.warns.length && <p className="office-matcha-note is-warn">{parcel.warns.join(" ")}</p>}

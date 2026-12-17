@@ -17,6 +17,7 @@ type CatalogProduct = {
 
 type Fulfillment = {
   status: string;
+  paid_amount: number;
   catalog_snapshot: { seriesName?: string | null; imageUrl?: string | null } | null;
   remittance_id: string | null;
   preorder_remittances: { status: string } | { status: string }[] | null;
@@ -33,12 +34,14 @@ type ItemRow = {
   products: CatalogProduct | CatalogProduct[] | null;
 };
 
+// 客人端只用這四個字，不分「已確認購買」跟「已到貨」（改版定案：兩個
+// 都顯示成「搶購成功」，狀態篩選／標籤都只看得到這四種）。
 const STATUS_LABELS: Record<string, string> = {
-  pending: "預購中",
-  confirmed: "已確認購買",
-  arrived: "已到貨",
-  cancelled: "已取消",
-  unavailable: "未買到",
+  pending: "搶購中",
+  confirmed: "搶購成功",
+  arrived: "搶購成功",
+  cancelled: "取消",
+  unavailable: "搶購失敗",
 };
 const STATUS_TONES: Record<string, string> = {
   pending: "pending",
@@ -85,7 +88,7 @@ export async function GET(request: NextRequest) {
     const { data, error } = await supabase
       .from("order_items")
       .select(
-        "id,product_name,variant_spec,quantity,unit_price,orders!inner(status,user_id,order_type),preorder_item_fulfillments(status,catalog_snapshot,remittance_id,preorder_remittances(status)),products(deadline,image_url,product_series(name),product_variants(count))",
+        "id,product_name,variant_spec,quantity,unit_price,orders!inner(status,user_id,order_type),preorder_item_fulfillments(status,paid_amount,catalog_snapshot,remittance_id,preorder_remittances(status)),products(deadline,image_url,product_series(name),product_variants(count))",
       )
       .eq("orders.user_id", memberLink.user_id)
       .eq("orders.order_type", "preorder")
@@ -104,18 +107,25 @@ export async function GET(request: NextRequest) {
       const status = order?.status === "cancelled" ? "cancelled" : fulfillment?.status || "pending";
       const cancellable = status === "pending" && !isPreorderDeadlinePassed(product?.deadline);
       const remittance = fulfillment ? firstOf(fulfillment.preorder_remittances) : null;
-      // 核對中：這個商品項目掛著一筆還沒核對完成的匯款申報——跟匯款
-      // 分頁「核對中」區塊同一個判斷依據（remittance_id 指到的申報還是
-      // pending），不是另外發明一套狀態。只在列表上加標籤，不影響
-      // status/statusLabel 本身（篩選下拉選單還是照「已確認購買／
-      // 已到貨」那組既有狀態做）。
-      const paymentPending = !!fulfillment?.remittance_id && remittance?.status === "pending";
+      // 匯款狀態只在「搶購成功」的商品上才有意義——跟匯款分頁同一套
+      // owed/paid_amount 判斷依據：owed<=0 算已匯款；owed>0 且掛著一筆
+      // 還是 pending 的申報算核對中；其餘是尚未匯款。搶購中/失敗/取消
+      // 的商品沒有匯款這回事，payStatus 是 null，前端「尚未匯款」不顯示
+      // 任何小標籤的規則由 null 自然滿足。
+      let payStatus: "unpaid" | "review" | "paid" | null = null;
+      if (status === "confirmed" || status === "arrived") {
+        const paidAmount = Number(fulfillment?.paid_amount || 0);
+        const owed = Math.max(0, Number(row.unit_price || 0) * Number(row.quantity || 0) - paidAmount);
+        if (owed <= 0) payStatus = "paid";
+        else if (fulfillment?.remittance_id && remittance?.status === "pending") payStatus = "review";
+        else payStatus = "unpaid";
+      }
       return {
         id: row.id,
         status,
-        statusLabel: STATUS_LABELS[status] || "預購中",
+        statusLabel: STATUS_LABELS[status] || "搶購中",
         statusTone: STATUS_TONES[status] || "pending",
-        paymentPending,
+        payStatus,
         productName: row.product_name,
         variantSpec: variantCount > 1 ? row.variant_spec?.trim() || null : null,
         seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",

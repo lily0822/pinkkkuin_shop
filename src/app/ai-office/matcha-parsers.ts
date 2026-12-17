@@ -33,6 +33,8 @@ export type Parcel = {
   // 讀取時的提醒（沒單號、沒快遞公司…）
   warns: string[];
   source: string;
+  // 訂單編號（吉伊卡哇 CHIIKAWA-…、樂天注文番号）：工作紀錄用；吉伊卡哇也預設填進備註
+  orderNo?: string;
 };
 
 export type ParsedOrder = { source: string; label: string; parcels: Parcel[] };
@@ -63,6 +65,7 @@ function cells(line: string) {
 }
 
 // ---------- 吉伊卡哇「注文」頁：依單號分成一個個包裹 ----------
+export const CHIIKAWA_LABEL = "吉伊卡哇注文頁";
 const SKU_LINE = /^\S+\t¥?\s*[\d,]+\t\d+\t¥?\s*[\d,]+$/;
 
 function unglueChiikawa(text: string) {
@@ -70,17 +73,22 @@ function unglueChiikawa(text: string) {
   return text.replace(/(#[A-Za-z0-9-]+)[ \t]*\t[ \t]*(?=\S+\t¥?\s*[\d,]+\t\d+\t)/g, "$1\n");
 }
 
+export function chiikawaOrderNo(raw: string) {
+  return raw.match(/CHIIKAWA-\d+/i)?.[0].toUpperCase() ?? raw.match(/注文\s*[（(]?\s*#\s*([A-Za-z0-9-]+)/)?.[1] ?? "";
+}
+
 const chiikawa: Parser = {
   id: "chiikawa",
-  label: "吉伊卡哇注文頁",
+  label: CHIIKAWA_LABEL,
   detect: (raw) => {
     const text = unglueChiikawa(raw);
     return /荷物を追跡する|発送日|注文\s*\(#/.test(text) && text.split(/\r?\n/).some((line) => SKU_LINE.test(line.trim()));
   },
   parse: (raw) => {
     const lines = unglueChiikawa(raw).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    // 訂單編號（「注文 (#CHIIKAWA-5004439)」）放進每個包裹的備註
-    const orderNo = raw.match(/注文\s*[（(]?\s*#\s*([A-Za-z0-9-]+)/)?.[1] ?? "";
+    // 訂單編號放進每個包裹的備註：整頁任何地方出現 CHIIKAWA-數字 就用它；
+    // 找不到才退回「注文 (#…)」的寫法；都沒有時備註留空、標黃色
+    const orderNo = chiikawaOrderNo(raw);
     const groups = new Map<string, Omit<Parcel, "id" | "include" | "source">>();
     // 商品名稱前後會夾雜「商品に関する注意事項への同意」「同意します」之類的行，不能當成名稱
     const NOT_NAME = /^(商品に関する|同意|発送日|荷物を追跡|注文|小計|配送|税|合計|商品\t|ご注文|お支払い|送料)/;
@@ -90,7 +98,7 @@ const chiikawa: Parser = {
       if (SKU_LINE.test(line)) {
         const parts = line.split("\t");
         const key = tracking;
-        if (!groups.has(key)) groups.set(key, { company: carrier, tracking, note: orderNo, items: [], warns: [] });
+        if (!groups.has(key)) groups.set(key, { company: carrier, tracking, note: orderNo, orderNo, items: [], warns: [] });
         const sku = parts[0];
         groups.get(key)!.items.push(item({
           name: candidate || name || prev, qty: cleanNum(parts[2]), price: cleanNum(parts[1]), sku,
@@ -144,7 +152,8 @@ const rakuten: Parser = {
       }
       items.push(item({ name, qty: qty[1], price }));
     });
-    return [{ company, tracking, note: "", items, warns: items.length ? [] : ["沒有讀到商品，請確認是樂天的「注文詳細」頁。"] }];
+    const orderNo = labelValue("注文番号").match(/[A-Za-z0-9-]{6,}/)?.[0] ?? "";
+    return [{ company, tracking, note: "", orderNo, items, warns: items.length ? [] : ["沒有讀到商品，請確認是樂天的「注文詳細」頁。"] }];
   },
 };
 
@@ -234,6 +243,8 @@ export function checkParcel(parcel: Parcel): Parcel {
   else if (!/^[A-Za-z0-9-]{6,40}$/.test(parcel.tracking.trim())) warns.push("單號格式看起來不對（只能有英數字和 -）。");
   if (!parcel.company.trim()) warns.push("沒有快遞公司，請補上。");
   if (!parcel.items.length) warns.push("沒有商品列。");
+  // 吉伊卡哇的包裹備註要放訂單編號；整頁都沒讀到時請使用者自己填
+  if (parcel.source === CHIIKAWA_LABEL && !parcel.note.trim()) warns.push("沒讀到訂單編號，請在備註填上訂單編號（例如 CHIIKAWA-5004439）。");
   const items = parcel.items.map((row) => {
     let warn = row.jan && !row.url.trim() ? "條碼找不到商品，請補商品網址和單價。"
       : row.sku && !row.url.trim() && row.lookup === "missing" ? "找不到商品連結，請自己貼上商品網址。" : "";

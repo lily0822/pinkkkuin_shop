@@ -113,6 +113,11 @@ export async function runCollect(start: OfficeBatch): Promise<CollectOutcome> {
   }
 }
 
+/** 先開好批次單但不抓（排在後面時用：重新整理後批次單還在，可以按「繼續」）。 */
+export async function createCollect(urls: string[]) {
+  return (await batchAction({ action: "create", urls })).batch;
+}
+
 /** 聊天貼網址：開一張新的批次單開始抓。 */
 export async function startCollect(urls: string[]): Promise<CollectOutcome> {
   // 開批次單也算在工作中，才不會同時開始兩件

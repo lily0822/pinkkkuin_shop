@@ -9,6 +9,7 @@ import { emptyProfile, type WorkProfile } from "./work-profile";
 import { taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-tasks";
 import { OfficeEnvironmentContext, type OfficeEnvironment } from "./office-environment";
 import OfficeAsk from "./office-ask";
+import OfficeWorkFrames from "./office-work-frames";
 import { requestStop, useWork } from "./office-work";
 
 const profileKey = "pinkkkuin_ai_office_work_profiles_v1";
@@ -248,6 +249,13 @@ export default function Office({ environment }: { environment: OfficeEnvironment
     }, 2300);
   }
 
+  /** 工作框點一件事：打開那隻企鵝的面板和那件事的視窗。 */
+  function openWork(workstation: string, id: string) {
+    setSelectedId(workstation);
+    setChatOpen(true);
+    setTaskRequest({ workstation, id, sequence: ++sequence.current });
+  }
+
   function openTask(workstation: string, task: OfficeTask) {
     setSelectedId(workstation);
     setChatOpen(true);
@@ -268,6 +276,7 @@ export default function Office({ environment }: { environment: OfficeEnvironment
       {environment === "staging" && <div className="office-staging-badge" role="note" aria-label="目前連線測試站（Staging）">STAGING</div>}
       <header><h1>Pinkkkuin AI 辦公室</h1></header>
       <div className={`ai-office-shell${chatOpen ? " mobile-chat-open" : ""}`}>
+        <div className="ai-office-main">
         <div className="ai-office-scene" ref={sceneRef}>
           <Image
             className="ai-office-scene-image"
@@ -293,6 +302,10 @@ export default function Office({ environment }: { environment: OfficeEnvironment
             );
           })}
           <TodoBoard />
+        </div>
+        <OfficeWorkFrames onOpen={openWork} names={{
+          strawberry: namedWorkstations[0].name, glasses: namedWorkstations[1].name, matcha: namedWorkstations[2].name,
+        }} />
         </div>
         <OfficeAsk />
         <ConversationPanel workstation={selected} stations={namedWorkstations} profiles={profiles}

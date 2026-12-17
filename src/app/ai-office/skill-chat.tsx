@@ -3,13 +3,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ProductDraftTool, WorkSettings } from "./work-tools";
 import StrawberryCollect, { summarize } from "./strawberry-collect";
-import { startCollect } from "./strawberry-runner";
+import { createCollect, runCollect, startCollect } from "./strawberry-runner";
 import { askBeforeNewWork, askChoice, getWork, isStopWords, requestStop, scheduleWork } from "./office-work";
 import GlassesPublish, { GlassesWizard } from "./glasses-publish";
 import { listenChat, postToChat, type ChatPost } from "./office-chat-bus";
 import MatchaFill, { type MatchaFillHandle } from "./matcha-fill";
 import { detectSource, withoutBarcodes } from "./matcha-parsers";
-import { OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
+import { batchLabel, OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
 import { containsCardNumber } from "./chat-input";
 import { resumeOfficeTask, taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-tasks";
 import type { ProductDraft, WorkProfile } from "./work-profile";
@@ -201,17 +201,27 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       append([reply("好，這次的網址先不交代，手上的工作照常做。")]);
       return;
     }
-    append([reply(choice === "now"
-      ? `收到 ${urls.length} 個網址，開一張新的批次單開始採集。進度在上面的卡片，抓完會自動交給糯糯。`
-      : choice === "replace"
-        ? `好，手上這個網址抓完就停，接著開新的批次單抓這 ${urls.length} 個網址。舊的批次單留著，之後可以按「繼續」。`
-        : `好，排在後面：手上的批次抓完，會自動開新的批次單抓這 ${urls.length} 個網址。`)]);
-    scheduleWork("strawberry", choice, {
-      summary: `新批次單，${urls.length} 個網址`,
-      start: () => startCollect(urls)
-        .then((result) => { if (!result.stopped) postToChat(id, { text: summarize(result.batch) }); })
-        .catch((error) => postToChat(id, { text: error instanceof Error ? error.message : "採集中斷了，請再貼一次網址。" })),
-    });
+    const report = (promise: ReturnType<typeof startCollect>) => promise
+      .then((result) => { if (!result.stopped) postToChat(id, { text: summarize(result.batch) }); })
+      .catch((error) => postToChat(id, { text: error instanceof Error ? error.message : "採集中斷了，請再貼一次網址。" }));
+    if (choice === "now") {
+      append([reply(`收到 ${urls.length} 個網址，開一張新的批次單開始採集。進度在上面的卡片，抓完會自動交給糯糯。`)]);
+      scheduleWork("strawberry", "now", { summary: `新批次單，${urls.length} 個網址`, start: () => report(startCollect(urls)) });
+      return;
+    }
+    // 排在後面／停掉舊的：先把批次單開好（重新整理也不會不見），輪到時才開始抓
+    let batch;
+    try {
+      batch = await createCollect(urls);
+    } catch (error) {
+      append([reply(error instanceof Error ? error.message : "批次單開不起來，請再貼一次網址。")]);
+      return;
+    }
+    append([reply(choice === "replace"
+      ? `好，手上這個網址抓完就停，接著抓 ${batchLabel(batch)} 的 ${urls.length} 個網址。舊的批次單留著，之後可以按「繼續」。`
+      : `好，開了 ${batchLabel(batch)} 排在後面：手上的批次抓完，會自動接著抓這 ${urls.length} 個網址。`)]);
+    const queued = batch;
+    scheduleWork("strawberry", choice, { id: queued.id, summary: `${batchLabel(queued)}，${urls.length} 個網址`, start: () => report(runCollect(queued)) });
   }
 
   /** 箱箱：貼上訂單文字。正在填別的包裹時先問要停掉、排在後面還是取消。 */
@@ -406,7 +416,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
           </details>}
         </div>
       </div>
-      {id === "strawberry" && <StrawberryCollect onTask={panelTask} />}
+      {id === "strawberry" && <StrawberryCollect onTask={panelTask} taskRequest={taskRequest} />}
       {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={taskRequest} />}
       {id === "matcha" && <MatchaFill ref={fillTable} onTask={panelTask} taskRequest={taskRequest} />}
       <div className="office-feed-wrap">
