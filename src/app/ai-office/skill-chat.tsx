@@ -12,7 +12,7 @@ import { detectSource, withoutBarcodes } from "./matcha-parsers";
 import { batchLabel, OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
 import { containsCardNumber } from "./chat-input";
 import { refreshLogin } from "./matcha-fill-runner";
-import { useOfficeBatches } from "./office-batches-client";
+import { batchAction, useOfficeBatches } from "./office-batches-client";
 import { addTodo, completeTodo, OWNER_LABELS, PRIORITY_LABELS, todosForAi, type TodoOwner, type TodoPriority } from "./todo-store";
 import { resumeOfficeTask, taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-tasks";
 import type { ProductDraft, WorkProfile } from "./work-profile";
@@ -28,7 +28,9 @@ type Teaching = { draft: OfficeSkill; original?: OfficeSkill; review: boolean };
 type Proposal =
   | { kind: "todo"; title: string; priority: TodoPriority; due: string; owner: TodoOwner; note: string }
   | { kind: "todo-done"; id: string; title: string }
-  | { kind: "collect"; urls: string[] };
+  | { kind: "collect"; urls: string[]; pid?: string; counting?: boolean; previews?: CollectPreview[] };
+// 採集前先數件數：分類頁共幾件、這批從第幾件起抓幾件（不是分類頁就只有 url）
+type CollectPreview = { url: string; total?: number; take?: number; from?: number; capped?: boolean };
 type Message = {
   role: "user" | "assistant"; text: string; draft?: ProductDraft; taskId?: string;
   at?: number; kind?: "wizard" | "fill" | "proposal"; batchId?: string;
@@ -101,6 +103,30 @@ async function runClientTool(name: string) {
   }
 }
 
+function CollectSummary({ proposal }: { proposal: Extract<Proposal, { kind: "collect" }> }) {
+  const previews = new Map((proposal.previews ?? []).map((item) => [item.url, item]));
+  const counted = (proposal.previews ?? []).filter((item) => typeof item.total === "number");
+  const take = counted.reduce((sum, item) => sum + (item.take ?? 0), 0);
+  const others = proposal.urls.length - counted.length;
+  return (
+    <>
+      <p className="office-proposal-title">開始採集 {proposal.urls.length} 個網址{proposal.counting ? "（正在數件數…）"
+        : counted.length ? `，預估 ${take + others} 件${others ? "以上" : ""}` : ""}</p>
+      <ul>{proposal.urls.map((url) => {
+        const item = previews.get(url);
+        const over = item?.total !== undefined && item.take !== undefined && (item.from ?? 1) - 1 + item.take < item.total;
+        return <li key={url}>
+          {url}
+          {item?.total !== undefined && <strong className="office-proposal-count">
+            {(item.from ?? 1) > 1 ? `分類頁共 ${item.total} 件${item.capped ? "以上" : ""}，這批抓第 ${item.from}～${(item.from ?? 1) + (item.take ?? 0) - 1} 件` : `分類頁共 ${item.total} 件${item.capped ? "以上" : ""}`}
+            {over ? `（一批最多 80 件，先抓 ${item.take} 件，剩下的抓完會問你要不要再開一批）` : ""}
+          </strong>}
+        </li>;
+      })}</ul>
+    </>
+  );
+}
+
 function ProposalCard({ proposal, decided, onDecide }: { proposal: Proposal; decided?: Message["decided"]; onDecide: (ok: boolean) => void }) {
   const [label, cancel] = proposal.kind === "todo" ? ["新增到白板", "不用了"]
     : proposal.kind === "todo-done" ? ["標記完成", "不用了"] : ["開始採集", "不用了"];
@@ -114,7 +140,7 @@ function ProposalCard({ proposal, decided, onDecide }: { proposal: Proposal; dec
         {proposal.note && <><dt>備註</dt><dd>{proposal.note}</dd></>}
       </dl>}
       {proposal.kind === "todo-done" && <p>把「{proposal.title}」標記完成</p>}
-      {proposal.kind === "collect" && <ul>{proposal.urls.map((url) => <li key={url}>{url}</li>)}</ul>}
+      {proposal.kind === "collect" && <CollectSummary proposal={proposal} />}
       {decided ? <p className="office-proposal-state">{decided === "done" ? "✓ 已完成" : "已取消"}</p> : (
         <div className="office-proposal-buttons">
           <button type="button" className="is-primary" onClick={() => onDecide(true)}>{label}</button>
@@ -217,6 +243,9 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
         // 同一張批次單的設定卡已經在最下面，就不用再放一張
         if (post.kind === "wizard" && last?.kind === "wizard" && last.batchId === post.batchId) continue;
         messages = [...messages, { role: "assistant", text: post.text, kind: post.kind, batchId: post.batchId, at: Date.now() }];
+        if (post.collectUrls?.length) {
+          messages = [...messages, { role: "assistant", text: "", kind: "proposal", at: Date.now(), proposal: { kind: "collect", urls: post.collectUrls } }];
+        }
       }
       return messages === current.messages ? current : { ...current, messages: messages.slice(-40) };
     }));
@@ -365,6 +394,24 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     else append([reply(getWork(id).stopping ? "已經在停了：做完手上這一件就停。" : "手上的工作剛好做完了，不用停。")]);
   }
 
+  /** 莓莓的「開始採集」確認卡：先放卡片，再去數分類頁有幾件，數好補上。 */
+  function proposeCollect(urls: string[]) {
+    if (urls.length > OFFICE_BATCH_URL_LIMIT) {
+      append([reply(`我一次最多讀 ${OFFICE_BATCH_URL_LIMIT} 個網址，請分批貼給我。`)]);
+      return;
+    }
+    const pid = `${urls.join("|")}:${Math.random().toString(36).slice(2)}`;
+    append([{ role: "assistant", kind: "proposal", text: "", proposal: { kind: "collect", urls, pid, counting: true } }]);
+    const update = (change: Partial<Extract<Proposal, { kind: "collect" }>>) => setSession((current) => ({
+      ...current,
+      messages: current.messages.map((message) => message.proposal?.kind === "collect" && message.proposal.pid === pid
+        ? { ...message, proposal: { ...message.proposal, ...change } } : message),
+    }));
+    batchAction<{ previews: CollectPreview[] }>({ action: "preview", urls })
+      .then((result) => update({ counting: false, previews: result.previews }))
+      .catch(() => update({ counting: false }));
+  }
+
   function decide(index: number, ok: boolean) {
     const message = session.messages[index];
     const proposal = message?.proposal;
@@ -433,7 +480,8 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
           else if (event.type === "proposal") {
             const { type: _type, ...proposal } = event;
             void _type;
-            append([{ role: "assistant", kind: "proposal", text: "", proposal: proposal as Proposal }]);
+            if (proposal.kind === "collect") proposeCollect(proposal.urls);
+            else append([{ role: "assistant", kind: "proposal", text: "", proposal: proposal as Proposal }]);
           } else if (event.type === "action") doAction(event);
           else if (event.type === "client") next = event;
           else if (event.type === "done") { append([reply(event.text)]); finished = true; }
@@ -526,8 +574,10 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       append([...messages, reply(nextQuestion(draft))], { teaching: { ...teaching, draft, review: missingFields(draft).length === 0 } });
       return;
     }
-    if (id === "strawberry" && urls.length && !text.replace(/https:\/\/\S+/gi, "").trim()) {
-      void collectFromChat(messages, urls);
+    // 莓莓：訊息裡有網址就由程式處理（不交給 AI 決定）：出「開始採集」確認卡，按了才開批次單
+    if (id === "strawberry" && urls.length) {
+      append(messages);
+      proposeCollect(urls);
       return;
     }
     void respond(messages[0]);

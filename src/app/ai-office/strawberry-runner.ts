@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { batchAction } from "./office-batches-client";
-import { batchLabel, OFFICE_BATCH_URL_LIMIT, type OfficeBatch } from "./office-batch-types";
+import { batchLabel, OFFICE_BATCH_PRODUCT_LIMIT, OFFICE_BATCH_URL_LIMIT, type OfficeBatch } from "./office-batch-types";
 import { postToChat } from "./office-chat-bus";
 import { listLeft, registerStopper, releaseQueue, reportWork } from "./office-work";
 
@@ -84,7 +84,7 @@ export async function runCollect(start: OfficeBatch): Promise<CollectOutcome> {
   setRunning(batch.id, "start");
   releaseQueue("strawberry");
   try {
-    for (let step = 0; step < OFFICE_BATCH_URL_LIMIT + 4; step += 1) {
+    for (let step = 0; step < OFFICE_BATCH_URL_LIMIT + OFFICE_BATCH_PRODUCT_LIMIT + 4; step += 1) {
       const next = batch.sources.find((source) => source.status === "pending");
       if (!next) break;
       // 按了停止：上一個網址已經抓完，剩下的不抓
@@ -106,6 +106,16 @@ export async function runCollect(start: OfficeBatch): Promise<CollectOutcome> {
     if (batch.status === "collecting") {
       batch = (await batchAction({ action: "finish", id: batch.id })).batch;
       if (batch.status === "ready") handOver(batch);
+    }
+    // 分類頁超過一批上限：問要不要再開一批抓剩下的（出確認卡，她按了才開）
+    // 等「採集完成」那則先出現，再問（完成訊息是呼叫的地方在抓完後才發）
+    for (const source of batch.sources) {
+      if (!source.more) continue;
+      const more = source.more;
+      window.setTimeout(() => postToChat("strawberry", {
+        text: `這個分類頁還有 ${more.count} 件${more.atLeast ? "以上" : ""}沒抓（一批最多 ${OFFICE_BATCH_PRODUCT_LIMIT} 件）。要再開一批抓剩下的嗎？`,
+        collectUrls: [more.nextUrl],
+      }), 400);
     }
     return { batch, stopped: false };
   } finally {

@@ -161,7 +161,7 @@ export async function POST(request: NextRequest) {
           const calls: NonNullable<ApiMessage["tool_calls"]> = Array.isArray(message.tool_calls) ? message.tool_calls.slice(0, 8) : [];
           const text = aiText(message);
           if (!calls.length || last) {
-            send({ type: "done", text: await finalText(text, convo, token, (extra) => { cost += extra; }), cost, model: usedModel });
+            send({ type: "done", text: await finalText(text, convo, token, (extra) => { cost += extra; }, foundData(turn)), cost, model: usedModel });
             return;
           }
           const assistant: ApiMessage = { role: "assistant", content: text || null, tool_calls: calls.map((call) => ({ id: call.id, type: "function", function: { name: call.function?.name, arguments: call.function?.arguments || "{}" } })) };
@@ -260,24 +260,52 @@ async function runTool(name: string, args: Record<string, unknown>, context: Too
   }
 }
 
-/** 最後的文字：轉繁體、遮卡號；模型回空白時再要一次，還是空就給固定的說明，絕不回空白。 */
-async function finalText(text: string, convo: ApiMessage[], token: string, addCost: (value: number) => void) {
-  let out = text.trim();
-  if (!out) {
-    try {
-      const response = await callGateway(token, {
-        max_completion_tokens: 1_000,
-        reasoning: { effort: "low" },
-        messages: [...convo, { role: "user", content: "（系統提示：請直接用文字回覆她剛才的問題，根據上面已經查到的資料整理；資料不夠就說明缺什麼並問她。）" }],
-      }, 30_000);
-      if (response.ok) {
-        const json = await response.json();
-        addCost(await estimateCost(typeof json.model === "string" ? json.model : officeModel(), json.usage as Usage));
-        out = aiText(json.choices?.[0]?.message).trim();
-      }
-    } catch {}
+// 查資料的工具：這一輪有成功查到東西，AI 才可以描述批次、狀態
+const DATA_TOOLS = new Set(["query_data", "read_todos", "web_search", "read_webpage", "list_warehouse_parcels"]);
+
+/** 這一輪有沒有成功查到資料（工具結果不是 error）。 */
+function foundData(turn: ApiMessage[]) {
+  const names = new Map<string, string>();
+  for (const message of turn) for (const call of message.tool_calls ?? []) names.set(call.id, call.function.name);
+  return turn.some((message) => message.role === "tool" && DATA_TOOLS.has(names.get(message.tool_call_id ?? "") ?? "")
+    && !/^\{"error"/.test(message.content ?? ""));
+}
+
+// AI 自己不會做任何寫入（都要她按確認卡），所以「正在採集」「已新增」「批次 #16」這類話，
+// 沒有查到資料時一定是編的
+const FAKE_WORK = /批次\s*[#＃]\s*\d+|正在(採集|抓取?|上架|新增|寫入|填寫|建立)|(採集|上架|填寫)中|(我|幫你|馬上)(已經?|先)?開始(採集|抓|上架)|已(經)?(幫你)?(採集|抓(取|好|下來)|新增|加入白板|加到白板|上架|寫入|送出|建立|開(了|好)(一張)?批次|標記完成)|進度會自動/;
+
+async function askAgain(convo: ApiMessage[], token: string, addCost: (value: number) => void, hint: string) {
+  try {
+    const response = await callGateway(token, {
+      max_completion_tokens: 1_000,
+      reasoning: { effort: "low" },
+      messages: [...convo, { role: "user", content: `（系統提示：${hint}）` }],
+    }, 30_000);
+    if (!response.ok) return "";
+    const json = await response.json();
+    addCost(await estimateCost(typeof json.model === "string" ? json.model : officeModel(), json.usage as Usage));
+    return aiText(json.choices?.[0]?.message).trim();
+  } catch {
+    return "";
   }
+}
+
+/**
+ * 最後的文字：轉繁體、遮卡號。
+ * - 模型回空白：再要一次，還是空就給固定的說明，絕不回空白。
+ * - 沒查到資料卻說「正在採集／已新增／批次 #數字」：重問一次，還是這樣就換成固定說明。
+ */
+async function finalText(text: string, convo: ApiMessage[], token: string, addCost: (value: number) => void, hasData: boolean) {
+  let out = text.trim();
+  if (!out) out = await askAgain(convo, token, addCost, "請直接用文字回覆她剛才的問題，根據上面已經查到的資料整理；資料不夠就說明缺什麼並問她。");
   if (!out) out = "我這次沒整理出回覆（AI 回了空白）。可以換個說法再問我一次，或告訴我要查哪一種資料嗎？";
+  if (!hasData && FAKE_WORK.test(out)) {
+    const retry = await askAgain([...convo, { role: "assistant", content: out }], token, addCost,
+      "你這一輪沒有執行任何動作，也沒有查到資料，剛才的回覆說了沒發生的事。不可以說正在採集、已新增、已上架、已完成，也不可以提批次編號。請重新回覆：只說明你能怎麼幫忙；要做的事需要她按畫面上的確認卡才會開始。");
+    out = retry && !FAKE_WORK.test(retry) ? retry
+      : "這件事我還沒有做。要採集請直接把網址貼給我，我會出「開始採集」確認卡；其他要新增或修改的事，也會先出確認卡讓你按了才做。";
+  }
   return redactCardNumbers(plainText(out)).slice(0, 6_000);
 }
 

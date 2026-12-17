@@ -139,7 +139,7 @@ const COMMON_TOOLS = [
 const STATION_TOOLS: Record<Station, ReturnType<typeof tool>[]> = {
   strawberry: [
     tool("propose_collect", "提議開一張批次單，採集（抓商品名、價格、圖片）這些商品網址。她按確認才會開始。", {
-      urls: { type: "array", items: { type: "string" }, description: "https 商品網址，最多 6 個" },
+      urls: { type: "array", items: { type: "string" }, description: "https 網址，一次最多 24 個；分類頁貼一個網址就會抓整頁（一批最多 80 件商品）" },
     }, ["urls"]),
   ],
   glasses: [

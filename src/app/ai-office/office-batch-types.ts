@@ -27,6 +27,8 @@ export type OfficeSource = {
   needsHtml?: boolean;
   // 從清單頁展開出來的網址，記下是哪一頁
   from?: string;
+  // 分類頁超過一批上限：剩下的件數、下一批要用的網址（pk_from=第幾件起）
+  more?: { count: number; nextUrl: string; atLeast?: boolean };
 };
 
 export type OfficeProduct = {

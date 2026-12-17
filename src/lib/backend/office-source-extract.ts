@@ -20,7 +20,7 @@ import "server-only";
 import { load, type CheerioAPI } from "cheerio";
 import { publicImportUrl, readPublicImportFile } from "./import-public-file";
 import { canonicalProductUrl, parseSourceProduct } from "./product-url-extract";
-import { OFFICE_BATCH_URL_LIMIT } from "@/app/ai-office/office-batch-types";
+import { OFFICE_BATCH_PRODUCT_LIMIT } from "@/app/ai-office/office-batch-types";
 
 export type ExtractedProduct = {
   sourceKey: string;
@@ -41,9 +41,11 @@ export type ExtractedProduct = {
 
 export type ExtractedVariant = { key: string; name: string; jpy: number | null; image?: string; box?: boolean };
 
+// note／more：分類頁一次讀進來時的說明（共幾件、超過一批上限還剩幾件）
 export type ExtractResult =
-  | { kind: "products"; products: ExtractedProduct[] }
-  | { kind: "links"; urls: string[]; note: string };
+  | { kind: "products"; products: ExtractedProduct[]; note?: string; more?: { count: number; nextUrl: string; atLeast?: boolean } }
+  // more：分類頁超過一批上限時，剩下幾件、下一批要用的網址
+  | { kind: "links"; urls: string[]; note: string; total?: number; more?: { count: number; nextUrl: string; atLeast?: boolean } };
 
 export class SourceBlockedError extends Error {}
 
@@ -303,17 +305,86 @@ function shopifyFromHtml(html: string, base: URL): ExtractResult {
   }
 }
 
+// 分類頁一頁讀 50 件（一次讀太多 JSON 會太大），最多讀 10 頁＝500 件（夠算總數）
+const COLLECTION_PAGE_SIZE = 50;
+const COLLECTION_MAX_PAGES = 10;
+// 網址加上 pk_from=81 代表從第 81 件開始（分類頁超過一批上限時，下一批用）
+const COLLECTION_FROM = "pk_from";
+
+/**
+ * Shopify 分類頁的全部商品（自動讀下一頁，直到沒有商品）。分類頁的 JSON 已經有
+ * 品名、價格、圖片、款式，不用再一個一個打開商品頁（一次打 70 頁會被網站限流）。
+ */
+async function shopifyCollectionItems(url: URL, collection: string) {
+  const items: { url: string; data: Fields }[] = [];
+  let capped = false;
+  for (let page = 1; page <= COLLECTION_MAX_PAGES; page += 1) {
+    const data = record(await readJson(`${url.origin}/collections/${collection}/products.json?limit=${COLLECTION_PAGE_SIZE}&page=${page}&${SHOPIFY_JAPAN}`));
+    const rows = array(data.products).map((item) => record(item));
+    for (const row of rows) {
+      const handle = text(row.handle);
+      const link = handle ? `${url.origin}/products/${handle}` : "";
+      if (link && !items.some((item) => item.url === link)) items.push({ url: link, data: row });
+    }
+    if (rows.length < COLLECTION_PAGE_SIZE) break;
+    // 讀到上限頁數還是滿的：實際件數比算到的多
+    if (page === COLLECTION_MAX_PAGES) capped = true;
+  }
+  return Object.assign(items, { capped });
+}
+
+
+/** 分類頁 JSON 的一件商品 → 跟商品頁 .json 一樣的格式。這幾家都是日本店，價格是日圓。 */
+function collectionProduct(row: Fields) {
+  return {
+    product: {
+      ...row,
+      variants: array(row.variants).map((item) => {
+        const variant = record(item);
+        return { ...variant, price_currency: text(variant.price_currency) || "JPY", image_id: variant.image_id ?? record(variant.featured_image).id };
+      }),
+    },
+  };
+}
+
+function collectionStart(url: URL) {
+  return Math.max(1, Math.floor(Number(url.searchParams.get(COLLECTION_FROM)) || 1));
+}
+
+/** 採集前先數一下：分類頁共幾件、這批會抓幾件（給確認卡顯示）。不是分類頁回 null。 */
+export async function previewOfficeSource(input: string): Promise<{ total: number; take: number; from: number; capped: boolean } | null> {
+  const url = publicImportUrl(input);
+  const collection = SHOPIFY_HOSTS.has(url.hostname) ? shopifyCollection(url) : null;
+  if (!collection) return null;
+  const items = await shopifyCollectionItems(url, collection);
+  const from = collectionStart(url);
+  return { total: items.length, capped: items.capped, from, take: Math.max(0, Math.min(OFFICE_BATCH_PRODUCT_LIMIT, items.length - from + 1)) };
+}
+
 async function extractShopify(url: URL): Promise<ExtractResult> {
   const collection = shopifyCollection(url);
   if (collection) {
-    const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
-    const data = record(await readJson(`${url.origin}/collections/${collection}/products.json?limit=${OFFICE_BATCH_URL_LIMIT}&page=${page}&${SHOPIFY_JAPAN}`));
-    const urls = array(data.products).flatMap((item) => {
-      const handle = text(record(item).handle);
-      return handle ? [`${url.origin}/products/${handle}`] : [];
+    const all = await shopifyCollectionItems(url, collection);
+    if (!all.length) throw new Error("這個分類頁沒有商品。");
+    const from = collectionStart(url);
+    const picked = all.slice(from - 1, from - 1 + OFFICE_BATCH_PRODUCT_LIMIT);
+    if (!picked.length) throw new Error(`這個分類頁只有 ${all.length} 件，沒有第 ${from} 件以後的商品。`);
+    const rest = all.length - (from - 1) - picked.length;
+    const next = new URL(url.href);
+    next.searchParams.set(COLLECTION_FROM, String(from + picked.length));
+    const products = picked.flatMap((item) => {
+      try {
+        return shopifyFromJson(collectionProduct(item.data), item.url, url);
+      } catch {
+        return [];
+      }
     });
-    if (!urls.length) throw new Error("這個分類頁沒有商品。");
-    return { kind: "links", urls, note: `分類頁第 ${page} 頁，找到 ${urls.length} 個商品` };
+    if (!products.length) throw new Error("分類頁的商品資料讀不出來。");
+    return {
+      kind: "products", products,
+      note: from > 1 ? `分類頁共 ${all.length} 件${all.capped ? "以上" : ""}，這批抓第 ${from}～${from + picked.length - 1} 件` : `分類頁共 ${all.length} 件${all.capped ? "以上" : ""}`,
+      ...(rest > 0 ? { more: { count: rest, nextUrl: next.href, ...(all.capped ? { atLeast: true } : {}) } } : {}),
+    };
   }
   const handle = shopifyHandle(url);
   if (!handle) throw new Error("請貼商品頁網址（網址裡有 /products/）。");

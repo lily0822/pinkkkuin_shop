@@ -5,7 +5,7 @@ import { officeGuard } from "@/lib/office/guard";
 import { gatewayToken, translateBatch } from "@/lib/office/ai";
 import { BatchStateError, createBatch, deleteBatch, getBatch, lastPreorderRate, listBatches, updateBatch } from "@/lib/office/batches";
 import { notifyOffice } from "@/lib/office/notify";
-import { extractOfficeSource, isSupportedOfficeHost, SourceBlockedError } from "@/lib/backend/office-source-extract";
+import { extractOfficeSource, isSupportedOfficeHost, previewOfficeSource, SourceBlockedError } from "@/lib/backend/office-source-extract";
 import { publicImportUrl, readPublicImportFile } from "@/lib/backend/import-public-file";
 import { configureCloudinary, destroyImages, uploadBuffer } from "@/lib/backend/cloudinary-upload";
 import { BackendProductSaveError, saveBackendProduct, type BackendProductPayload } from "@/lib/backend/product-sync";
@@ -140,12 +140,22 @@ async function extract(request: NextRequest, batch: OfficeBatch, sourceUrl: stri
   try {
     const result = await extractOfficeSource(sourceUrl, html);
     if (result.kind === "links") {
-      const room = OFFICE_BATCH_URL_LIMIT - sources.length;
-      const fresh = result.urls.filter((link) => !sources.some((source) => source.url === link)).slice(0, Math.max(0, room));
+      // 從分類頁展開的商品網址，一批最多跟商品上限一樣（80 個）
+      const room = OFFICE_BATCH_PRODUCT_LIMIT - sources.filter((source) => source.from).length;
+      const unseen = result.urls.filter((link) => !sources.some((source) => source.url === link));
+      const fresh = unseen.slice(0, Math.max(0, room));
       sources.push(...fresh.map((link): OfficeSource => ({ url: link, status: "pending", from: sourceUrl })));
-      const skipped = result.urls.length - fresh.length;
-      sources[index] = { url: sourceUrl, status: "done", count: 0,
-        reason: `${result.note}${skipped > 0 && room <= fresh.length ? `；一批最多 ${OFFICE_BATCH_URL_LIMIT} 個網址，其餘請另開一批` : ""}` };
+      const skipped = unseen.length - fresh.length;
+      const more = result.more;
+      sources[index] = {
+        url: sourceUrl, status: "done", count: 0,
+        reason: [
+          result.note,
+          more ? `一批最多 ${OFFICE_BATCH_PRODUCT_LIMIT} 件，還有 ${more.count} 件沒抓，可以再開一批` : "",
+          skipped > 0 ? `一批最多 ${OFFICE_BATCH_PRODUCT_LIMIT} 個商品網址，${skipped} 個沒放進來` : "",
+        ].filter(Boolean).join("；"),
+        ...(more ? { more } : {}),
+      };
     } else {
       const known = new Set(products.flatMap((product) => [product.sourceKey, ...productSourceKeys(product)]));
       const room = OFFICE_BATCH_PRODUCT_LIMIT - products.length;
@@ -172,7 +182,10 @@ async function extract(request: NextRequest, batch: OfficeBatch, sourceUrl: stri
       const doubtful = added.filter((item) => priceWarning(item, item.jpy)).length;
       sources[index] = {
         url: sourceUrl, status: "done", count: added.length,
+        ...(result.more ? { more: result.more } : {}),
         reason: [
+          result.note ?? "",
+          result.more ? `一批最多 ${OFFICE_BATCH_PRODUCT_LIMIT} 件，還有 ${result.more.count} 件${result.more.atLeast ? "以上" : ""}沒抓，可以再開一批` : "",
           missing ? `${missing} 筆沒有抓到價格` : "",
           doubtful ? `${doubtful} 筆價格要確認` : "",
           added.some((item) => !item.images.length) ? "有商品沒有圖片" : "",
@@ -690,6 +703,18 @@ export async function POST(request: NextRequest) {
         if (!urls.length) return fail("請貼至少一個商品網址。");
         if (urls.length > OFFICE_BATCH_URL_LIMIT) return fail(`一批最多 ${OFFICE_BATCH_URL_LIMIT} 個網址。`);
         return ok(await createBatch(urls));
+      }
+      case "preview": {
+        // 採集前先數件數（只讀分類頁的 JSON，不開批次單）：給「開始採集」確認卡顯示
+        const urls = parseUrls(body.urls).slice(0, OFFICE_BATCH_URL_LIMIT);
+        const previews = await Promise.all(urls.map(async (url) => {
+          try {
+            return { url, ...(await previewOfficeSource(url)) };
+          } catch {
+            return { url };
+          }
+        }));
+        return NextResponse.json({ ok: true, previews });
       }
       case "extract": {
         const batch = await getBatch(id);

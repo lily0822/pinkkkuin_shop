@@ -9,6 +9,8 @@ export type ChatPost = {
   // fill：箱箱的集運單訊息（後面帶「打開確認表」按鈕）
   kind?: "wizard" | "fill";
   batchId?: string;
+  // 莓莓：附一張「開始採集」確認卡（分類頁超過一批上限時，問要不要再開一批）
+  collectUrls?: string[];
 };
 
 type Listener = (posts: ChatPost[]) => void;

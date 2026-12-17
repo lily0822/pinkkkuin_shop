@@ -1133,3 +1133,6 @@ summary.office-line-row { cursor: pointer; }
 .office-todo-meta > * { font-size: 13px; }
 .office-todo-item.is-overdue { background: #ffe0e0; box-shadow: inset 3px 0 0 #c0392b; }
 .office-todo-item.is-overdue time { color: #b3263f; font-weight: 800; }
+/* 莓莓「開始採集」確認卡：件數 */
+.office-proposal-title { font-weight: 800; }
+.office-proposal-count { display: block; margin-top: 2px; color: #7d2343; font-size: 13px; }
