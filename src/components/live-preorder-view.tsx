@@ -29,12 +29,14 @@ type ProductItem = {
   variants: ProductVariant[];
 };
 
+type PayStatus = "unpaid" | "review" | "paid";
+
 type MineItem = {
   id: string;
   status: string;
   statusLabel: string;
   statusTone: string;
-  paymentPending: boolean;
+  payStatus: PayStatus | null;
   productName: string;
   variantSpec: string | null;
   seriesName: string;
@@ -48,11 +50,25 @@ type PayItem = {
   id: string;
   orderNo: string;
   productName: string;
+  seriesName: string;
+  imageUrl: string;
   quantity: number;
   unitPrice: number;
-  owed?: number;
-  paidAmount?: number;
+  payStatus: PayStatus;
+  owed: number;
+  paidAmount: number;
 };
+
+// 我的訂單／匯款這兩個分頁的金額一律顯示成「530$」（數字在前、$ 在
+// 後），不要出現 NT/NT$——跟共用的 money() 不一樣，money() 是給預購
+// 分頁用的既有格式，這次改版沒有動預購分頁，所以另外切一個格式化
+// 函式，不去動 money() 本身影響到預購分頁的既有顯示。
+function moneyDollar(n: number): string {
+  return `${Math.round(n).toLocaleString("zh-TW")}$`;
+}
+
+const MINE_STATUS_LABELS = ["搶購中", "搶購成功", "搶購失敗", "取消"] as const;
+const PAY_FILTER_LABELS: Record<"all" | PayStatus, string> = { all: "全部", unpaid: "尚未匯款", review: "匯款核對中", paid: "已匯款" };
 
 type Bank = { key: string; label: string; code: string; account: string };
 
@@ -211,19 +227,20 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   // ----- 匯款分頁 -----
   const [payLoaded, setPayLoaded] = useState(false);
   const [payLoading, setPayLoading] = useState(false);
-  const [unpaidItems, setUnpaidItems] = useState<PayItem[]>([]);
-  const [pendingItems, setPendingItems] = useState<PayItem[]>([]);
-  const [paidItems, setPaidItems] = useState<PayItem[]>([]);
-  const [unpaidTotal, setUnpaidTotal] = useState(0);
-  const [paidTotal, setPaidTotal] = useState(0);
+  const [payItems, setPayItems] = useState<PayItem[]>([]);
+  const [payFilter, setPayFilter] = useState<"all" | PayStatus>("unpaid");
+  // 'select'＝第一步選商品；'form'＝第二步填匯款資料（獨立畫面，不是
+  // 彈窗），回上一步只是切回 'select'，不清空已勾選的商品。
+  const [payStep, setPayStep] = useState<"select" | "form">("select");
   const [banks, setBanks] = useState<Bank[]>([]);
   const [selectedBankKey, setSelectedBankKey] = useState("");
+  const [bankCopied, setBankCopied] = useState(false);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [payAmount, setPayAmount] = useState("");
   const [payLast5, setPayLast5] = useState("");
   const [payError, setPayError] = useState("");
   const [paySubmitting, setPaySubmitting] = useState(false);
-  const [payDone, setPayDone] = useState(false);
+  const [payDoneMessage, setPayDoneMessage] = useState("");
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [photoPreview, setPhotoPreview] = useState<PhotoPreview | null>(null);
@@ -328,15 +345,9 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     setPayLoading(true);
     try {
       const response = await fetch(`/api/live/preorder/remittance?token=${encodeURIComponent(token)}`, { cache: "no-store" });
-      const result = (await response.json().catch(() => null)) as
-        | { ok?: boolean; error?: string; unpaidItems?: PayItem[]; pendingItems?: PayItem[]; paidItems?: PayItem[]; unpaidTotal?: number; paidTotal?: number; banks?: Bank[] }
-        | null;
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; items?: PayItem[]; banks?: Bank[] } | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款資料讀取失敗，請稍後再試。");
-      setUnpaidItems(result.unpaidItems || []);
-      setPendingItems(result.pendingItems || []);
-      setPaidItems(result.paidItems || []);
-      setUnpaidTotal(result.unpaidTotal || 0);
-      setPaidTotal(result.paidTotal || 0);
+      setPayItems(result.items || []);
       setBanks(result.banks || []);
       setPayLoaded(true);
     } catch {
@@ -350,6 +361,9 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     setTab(next);
     if (next === "mine") loadMine();
     if (next === "pay" && !payLoaded) loadPay();
+    // 離開匯款分頁才清掉成功提示——loadPay 本身故意不清，避免剛送出
+    // 成功後如果又被呼叫到會把剛設好的提示洗掉。
+    if (tab === "pay" && next !== "pay") setPayDoneMessage("");
   }
 
   useEffect(() => {
@@ -480,6 +494,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   }
 
   function toggleChecked(id: string) {
+    setPayDoneMessage("");
     setCheckedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -488,7 +503,26 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     });
   }
 
-  const checkedTotal = unpaidItems.filter((item) => checkedIds.has(item.id)).reduce((sum, item) => sum + (item.owed || 0), 0);
+  const hasUnpaid = payItems.some((item) => item.payStatus === "unpaid");
+  const checkedTotal = payItems
+    .filter((item) => item.payStatus === "unpaid" && checkedIds.has(item.id))
+    .reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  const payBucketTotal = (status: "all" | PayStatus) =>
+    payItems.filter((item) => status === "all" || item.payStatus === status).reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+
+  function selectBank(key: string) {
+    setSelectedBankKey(key);
+    setBankCopied(false);
+  }
+
+  async function copyBankAccount(account: string) {
+    try {
+      await navigator.clipboard.writeText(account);
+      setBankCopied(true);
+    } catch {
+      // 複製失敗就靜默不處理，不要影響其他操作。
+    }
+  }
 
   async function handleSubmitRemittance() {
     setPayError("");
@@ -511,17 +545,27 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
     setPaySubmitting(true);
     try {
+      const submittedIds = new Set(checkedIds);
       const response = await fetch("/api/live/preorder/remittance/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, orderItemIds: [...checkedIds], bankKey: selectedBankKey, amount: Number(payAmount), last5: payLast5 }),
+        body: JSON.stringify({ token, orderItemIds: [...submittedIds], bankKey: selectedBankKey, amount: Number(payAmount), last5: payLast5 }),
       });
       const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款申報失敗，請稍後再試一次。");
-      setPayDone(true);
+      const submittedTotal = payItems
+        .filter((item) => submittedIds.has(item.id))
+        .reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+      // 送出成功後用本地樂觀更新改狀態，不重打 loadPay()——loadPay 會把
+      // 整個匯款分頁蓋上讀取中畫面，剛送出就整頁閃一次很突兀。
+      setPayItems((prev) => prev.map((item) => (submittedIds.has(item.id) ? { ...item, payStatus: "review" } : item)));
       setCheckedIds(new Set());
-      loadPay();
-      loadBootstrap();
+      setSelectedBankKey("");
+      setBankCopied(false);
+      setPayAmount("");
+      setPayLast5("");
+      setPayStep("select");
+      setPayDoneMessage(`已收到你的匯款 ${moneyDollar(submittedTotal)}，我們會盡快核對，謝謝你！`);
     } catch (error) {
       setPayError(error instanceof Error ? error.message : "匯款申報失敗，請稍後再試一次。");
     } finally {
@@ -825,37 +869,42 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
             {tab === "mine" ? (
               <section className="space-y-3">
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="min-w-0 rounded-2xl border border-penguin-peach bg-white p-3">
-                    <p className="truncate text-xs font-bold text-gray-400">尚未匯款</p>
-                    <p className="truncate text-lg font-black text-amber-600">{money(unpaidTotal)}</p>
-                  </div>
-                  <div className="min-w-0 rounded-2xl border border-penguin-peach bg-white p-3">
-                    <p className="truncate text-xs font-bold text-gray-400">已匯款</p>
-                    <p className="truncate text-lg font-black text-green-600">{money(paidTotal)}</p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span className="rounded-t-xl rounded-bl-none rounded-br-xl border border-penguin-peach bg-penguin-pink-light px-3 py-1 text-xs font-bold text-penguin-pink-dark">
-                    全部商品
-                  </span>
-                  <select
-                    value={mineFilter}
-                    onChange={(event) => setMineFilter(event.target.value)}
-                    className="ml-auto h-8 rounded-lg border border-penguin-peach bg-white px-2 text-xs font-bold text-penguin-gray"
-                    aria-label="篩選狀態"
-                  >
-                    <option value="">全部</option>
-                    <option value="預購中">預購中</option>
-                    <option value="已確認購買">已確認購買</option>
-                    <option value="已到貨">已到貨</option>
-                    <option value="已取消">已取消</option>
-                    <option value="未買到">未買到</option>
-                  </select>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {MINE_STATUS_LABELS.map((label) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => setMineFilter((current) => (current === label ? "" : label))}
+                      className={`min-w-0 rounded-xl border-2 bg-white px-1 py-2 text-center ${mineFilter === label ? "border-penguin-pink-dark" : "border-penguin-peach"}`}
+                    >
+                      <p className="truncate text-[10px] font-bold text-gray-400">{label}</p>
+                      <p className="truncate text-sm font-black text-penguin-gray">{mineItems.filter((item) => item.statusLabel === label).length} 件</p>
+                    </button>
+                  ))}
                 </div>
 
                 <p className="text-xs font-bold text-amber-800">請勿任意取消訂單，取消請先告知老闆娘。</p>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={mineFilter}
+                    onChange={(event) => setMineFilter(event.target.value)}
+                    className="h-8 rounded-lg border border-penguin-peach bg-white px-2 text-xs font-bold text-penguin-gray"
+                    aria-label="訂單狀態"
+                  >
+                    <option value="">全部</option>
+                    {MINE_STATUS_LABELS.map((label) => (
+                      <option key={label} value={label}>{label}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setMineFilter("")}
+                    className={`ml-auto shrink-0 rounded-full px-3 py-1 text-xs font-bold ${mineFilter ? "bg-gray-100 text-gray-400" : "bg-penguin-pink-light text-penguin-pink-dark"}`}
+                  >
+                    全部訂單
+                  </button>
+                </div>
 
                 {mineLoading ? (
                   <p className="py-6 text-center text-xs font-bold text-gray-400">載入中...</p>
@@ -865,40 +914,45 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                   <p className="py-6 text-center text-xs font-bold text-gray-400">沒有符合的商品</p>
                 ) : (
                   <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
-                    {mineFiltered.map((item) => (
-                      <div key={item.id} className="grid h-24 grid-cols-[56px_minmax(0,1fr)] grid-rows-[20px_minmax(0,1fr)] items-center gap-x-2 px-2 py-1 text-xs text-penguin-gray min-[361px]:grid-cols-[68px_minmax(0,1fr)] min-[361px]:gap-x-2.5 min-[361px]:px-3">
-                        <div className="flex justify-center"><ChipBadge label={item.statusLabel} tone={item.statusTone} /></div>
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="mr-auto min-w-0 truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
-                          {item.paymentPending ? (
-                            <span className="shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">核對中</span>
-                          ) : null}
-                          {item.cancellable ? (
-                            <button
-                              type="button"
-                              onClick={() => setCancelTarget(item)}
-                              className="shrink-0 rounded-lg border border-[#f4c4c4] bg-[#fde8e8] px-1.5 py-0.5 text-[10px] font-bold text-[#b3302f]"
-                            >
-                              取消
-                            </button>
-                          ) : null}
-                        </div>
-                        <PreorderPhoto url={item.imageUrl} name={item.productName} size={160} onPreview={setPhotoPreview}
-                          className="aspect-square w-full overflow-hidden rounded-lg bg-penguin-pink-light" />
-                        <div className="grid min-w-0 gap-0.5">
-                          <div className="flex min-w-0 items-baseline font-black leading-[14px]">
-                            <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]" title={item.productName}>{item.productName}</span>
-                            {item.variantSpec ? <span className="max-w-[45%] shrink-0 truncate" title={item.variantSpec}>：{item.variantSpec}</span> : null}
+                    {mineFiltered.map((item) => {
+                      const dimmed = item.statusLabel === "搶購失敗" || item.statusLabel === "取消";
+                      return (
+                        <div key={item.id} className={`grid h-24 grid-cols-[56px_minmax(0,1fr)] grid-rows-[20px_minmax(0,1fr)] items-center gap-x-2 px-2 py-1 text-xs text-penguin-gray min-[361px]:grid-cols-[68px_minmax(0,1fr)] min-[361px]:gap-x-2.5 min-[361px]:px-3 ${dimmed ? "opacity-50" : ""}`}>
+                          <div className="flex justify-center"><ChipBadge label={item.statusLabel} tone={item.statusTone} /></div>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="mr-auto min-w-0 truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
+                            {item.payStatus === "review" ? (
+                              <span className="shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">匯款核對中</span>
+                            ) : item.payStatus === "paid" ? (
+                              <span className="shrink-0 rounded-lg bg-green-100 px-1.5 py-0.5 text-[10px] font-bold text-green-700">已匯款</span>
+                            ) : null}
+                            {item.cancellable ? (
+                              <button
+                                type="button"
+                                onClick={() => setCancelTarget(item)}
+                                className="shrink-0 rounded-lg border border-[#f4c4c4] bg-[#fde8e8] px-1.5 py-0.5 text-[10px] font-bold text-[#b3302f]"
+                              >
+                                取消
+                              </button>
+                            ) : null}
                           </div>
-                          <div className="flex min-w-0 items-center justify-between gap-1 leading-4">
-                            <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-gray-600">{money(item.unitPrice)} × {item.quantity}</span>
-                            <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] font-bold tabular-nums" aria-label={`總金額 ${money(item.unitPrice * item.quantity)}`}>
-                              {money(item.unitPrice * item.quantity)}
-                            </span>
+                          <PreorderPhoto url={item.imageUrl} name={item.productName} size={160} onPreview={setPhotoPreview}
+                            className="aspect-square w-full overflow-hidden rounded-lg bg-penguin-pink-light" />
+                          <div className="grid min-w-0 gap-0.5">
+                            <div className="flex min-w-0 items-baseline font-black leading-[14px]">
+                              <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]" title={item.productName}>{item.productName}</span>
+                              {item.variantSpec ? <span className="max-w-[45%] shrink-0 truncate" title={item.variantSpec}>：{item.variantSpec}</span> : null}
+                            </div>
+                            <div className="flex min-w-0 items-center justify-between gap-1 leading-4">
+                              <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-gray-600">{moneyDollar(item.unitPrice)} × {item.quantity}</span>
+                              <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] font-bold tabular-nums" aria-label={`總金額 ${moneyDollar(item.unitPrice * item.quantity)}`}>
+                                {moneyDollar(item.unitPrice * item.quantity)}
+                              </span>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -906,132 +960,213 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
             {tab === "pay" ? (
               <section className="space-y-3">
-                <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-700">
-                  只有已確認購買的商品可以匯款。勾選這次要匯的商品，金額會自動加總。
-                </p>
-
                 {payLoading ? (
                   <p className="py-6 text-center text-xs font-bold text-gray-400">載入中...</p>
-                ) : payDone ? (
-                  <div className="rounded-2xl border border-green-200 bg-green-50 p-3 text-center text-xs font-bold text-green-700">
-                    已收到你的匯款資料，我們會盡快核對，謝謝你！
-                  </div>
-                ) : (
-                  <>
-                    {unpaidItems.length ? (
-                      <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
-                        {unpaidItems.map((item) => (
-                          <label key={item.id} className="flex items-center gap-2 p-3 text-xs font-bold text-penguin-gray">
-                            <input type="checkbox" checked={checkedIds.has(item.id)} onChange={() => toggleChecked(item.id)} className="h-4 w-4" />
-                            <span className="min-w-0 flex-1 truncate">
-                              {item.productName} × {item.quantity}
-                            </span>
-                            <span className="shrink-0 text-amber-600">{money(item.owed || 0)}</span>
-                          </label>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有待匯款的商品</p>
-                    )}
+                ) : payStep === "form" ? (
+                  (() => {
+                    const checkedItems = payItems.filter((item) => item.payStatus === "unpaid" && checkedIds.has(item.id));
+                    const formTotal = checkedItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+                    const selectedBank = banks.find((b) => b.key === selectedBankKey) || null;
+                    return (
+                      <>
+                        <button type="button" onClick={() => setPayStep("select")} className="text-xs font-bold text-penguin-gray">
+                          ← 回上一步
+                        </button>
 
-                    {pendingItems.length ? (
-                      <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
-                        {pendingItems.map((item) => (
-                          <div key={item.id} className="flex items-center gap-2 p-3 text-xs font-bold text-penguin-gray">
-                            <span className="min-w-0 flex-1 truncate">
-                              {item.productName} × {item.quantity}
-                            </span>
-                            <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">核對中</span>
-                            <span className="shrink-0 text-amber-600">{money(item.owed || 0)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-
-                    <div className="rounded-2xl border border-penguin-peach bg-white p-3">
-                      <p className="text-xs font-bold text-gray-400">已勾選應匯金額</p>
-                      <p className="text-lg font-black text-penguin-pink-dark">{money(checkedTotal)}</p>
-                    </div>
-
-                    {banks.length ? (
-                      <div>
-                        <p className="mb-1.5 text-xs font-bold text-penguin-gray">匯到哪一家銀行？</p>
-                        <div className="grid grid-cols-3 gap-2">
-                          {banks.map((bank) => (
-                            <button
-                              key={bank.key}
-                              type="button"
-                              onClick={() => setSelectedBankKey(bank.key)}
-                              className={`min-w-0 truncate rounded-xl border-2 py-2 text-sm font-bold ${selectedBankKey === bank.key ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark" : "border-penguin-peach text-penguin-gray"}`}
-                            >
-                              {bank.label}
-                            </button>
+                        <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
+                          {checkedItems.map((item) => (
+                            <div key={item.id} className="flex items-center gap-2 p-2.5 text-xs text-penguin-gray">
+                              <PreorderPhoto url={item.imageUrl} name={item.productName} size={120} onPreview={setPhotoPreview}
+                                className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-penguin-pink-light" />
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</p>
+                                <p className="truncate" title={item.productName}>{item.productName}</p>
+                                <p className="text-[11px] tabular-nums text-gray-500">{moneyDollar(item.unitPrice)} × {item.quantity}</p>
+                              </div>
+                              <span className="shrink-0 font-bold tabular-nums">{moneyDollar(item.unitPrice * item.quantity)}</span>
+                            </div>
                           ))}
                         </div>
-                        {selectedBankKey ? (
-                          <div className="mt-2 flex items-center gap-2 rounded-xl border border-dashed border-penguin-peach px-3 py-2 text-sm font-bold text-penguin-gray">
-                            <span className="min-w-0 flex-1 break-all">
-                              ({banks.find((b) => b.key === selectedBankKey)?.code})　{banks.find((b) => b.key === selectedBankKey)?.account}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const bank = banks.find((b) => b.key === selectedBankKey);
-                                if (!bank) return;
-                                try {
-                                  await navigator.clipboard.writeText(bank.account);
-                                  showToast("已複製帳號");
-                                } catch {
-                                  showToast("複製失敗，請手動選取帳號文字");
-                                }
-                              }}
-                              className="ml-auto shrink-0 rounded-lg border border-penguin-peach px-2 py-1 text-xs font-bold text-penguin-pink-dark"
-                            >
-                              複製
-                            </button>
+
+                        <div className="rounded-2xl border border-penguin-peach bg-white p-3">
+                          <p className="text-xs font-bold text-gray-400">應匯總金額</p>
+                          <p className="text-lg font-black text-penguin-pink-dark">{moneyDollar(formTotal)}</p>
+                        </div>
+
+                        {banks.length ? (
+                          <div>
+                            <p className="mb-1.5 text-xs font-bold text-penguin-gray">匯到哪一家銀行？</p>
+                            <div className="grid grid-cols-3 gap-2">
+                              {banks.map((bank) => (
+                                <button
+                                  key={bank.key}
+                                  type="button"
+                                  onClick={() => selectBank(bank.key)}
+                                  className={`min-w-0 truncate rounded-xl border-2 py-2 text-sm font-bold ${selectedBankKey === bank.key ? "border-penguin-pink-dark bg-penguin-pink-light text-penguin-pink-dark" : "border-penguin-peach text-penguin-gray"}`}
+                                >
+                                  {bank.label}
+                                </button>
+                              ))}
+                            </div>
+                            {selectedBank ? (
+                              <div className="mt-2 rounded-xl border border-dashed border-penguin-peach px-3 py-2 text-sm font-bold text-penguin-gray">
+                                <p className="text-xs font-bold text-gray-400">{selectedBank.label}（{selectedBank.code}）</p>
+                                <div className="mt-1 flex items-center gap-2">
+                                  <span className="min-w-0 flex-1 break-all">{selectedBank.account}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyBankAccount(selectedBank.account)}
+                                    className={`ml-auto shrink-0 rounded-lg border px-2 py-1 text-xs font-bold ${bankCopied ? "border-green-300 bg-green-50 text-green-600" : "border-penguin-peach text-penguin-pink-dark"}`}
+                                  >
+                                    {bankCopied ? "已複製" : "複製帳號"}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : null}
                           </div>
                         ) : null}
+
+                        <div className="flex min-w-0 items-start gap-2">
+                          <div className="min-w-0 flex-1">
+                            <label className="mb-1 block text-xs font-bold text-penguin-gray">你匯的金額</label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              placeholder="實際匯款金額"
+                              value={payAmount}
+                              onChange={(event) => setPayAmount(event.target.value.replace(/\D/g, ""))}
+                              className="h-10 w-full min-w-0 rounded-xl border-2 border-penguin-peach px-3 text-base font-bold text-penguin-gray outline-none"
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <label className="mb-1 block text-xs font-bold text-penguin-gray">帳號末五碼</label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={5}
+                              placeholder="例如 31201"
+                              value={payLast5}
+                              onChange={(event) => setPayLast5(event.target.value.replace(/\D/g, "").slice(0, 5))}
+                              className="h-10 w-full min-w-0 rounded-xl border-2 border-penguin-peach px-3 text-base font-bold text-penguin-gray outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {payError ? <p className="text-xs font-bold text-red-500">{payError}</p> : null}
+
+                        <button
+                          type="button"
+                          onClick={handleSubmitRemittance}
+                          disabled={paySubmitting}
+                          className="h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md disabled:cursor-wait disabled:opacity-60"
+                        >
+                          {paySubmitting ? "送出中..." : "我已匯款"}
+                        </button>
+                      </>
+                    );
+                  })()
+                ) : (
+                  <>
+                    {payDoneMessage ? (
+                      <div className="rounded-2xl border border-green-200 bg-green-50 p-3 text-center text-xs font-bold text-green-700">
+                        {payDoneMessage}
                       </div>
                     ) : null}
 
-                    <div className="min-w-0">
-                      <label className="mb-1 block text-xs font-bold text-penguin-gray">你匯的金額</label>
-                      <div className="flex min-w-0 items-center gap-1 rounded-xl border-2 border-penguin-peach px-3 py-1.5">
-                        <span className="shrink-0 text-xs text-gray-400">NT$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          placeholder="輸入你實際匯款的金額"
-                          value={payAmount}
-                          onChange={(event) => setPayAmount(event.target.value.replace(/\D/g, ""))}
-                          className="min-w-0 w-full flex-1 border-0 text-base font-bold text-penguin-gray outline-none"
-                        />
-                      </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(["all", "unpaid", "review", "paid"] as const).map((status) => (
+                        <button
+                          key={status}
+                          type="button"
+                          onClick={() => setPayFilter(status)}
+                          className={`min-w-0 rounded-xl border-2 bg-white px-1 py-2 text-center ${payFilter === status ? "border-penguin-pink-dark" : "border-penguin-peach"}`}
+                        >
+                          <p className="truncate text-[10px] font-bold text-gray-400">{PAY_FILTER_LABELS[status]}</p>
+                          <p className="truncate text-sm font-black text-penguin-gray">{moneyDollar(payBucketTotal(status))}</p>
+                        </button>
+                      ))}
                     </div>
 
-                    <div className="min-w-0">
-                      <label className="mb-1 block text-xs font-bold text-penguin-gray">帳號末五碼</label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={5}
-                        placeholder="例如 31201"
-                        value={payLast5}
-                        onChange={(event) => setPayLast5(event.target.value.replace(/\D/g, "").slice(0, 5))}
-                        className="h-10 w-full min-w-0 rounded-xl border-2 border-penguin-peach px-3 text-base font-bold text-penguin-gray outline-none"
-                      />
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={payFilter}
+                        onChange={(event) => setPayFilter(event.target.value as "all" | PayStatus)}
+                        className="h-8 rounded-lg border border-penguin-peach bg-white px-2 text-xs font-bold text-penguin-gray"
+                        aria-label="匯款狀態"
+                      >
+                        {(["all", "unpaid", "review", "paid"] as const).map((status) => (
+                          <option key={status} value={status}>{PAY_FILTER_LABELS[status]}</option>
+                        ))}
+                      </select>
+                      {hasUnpaid ? (
+                        <label className="ml-auto flex shrink-0 items-center gap-1.5 text-xs font-bold text-penguin-gray">
+                          勾選你要匯款的商品
+                          <input
+                            type="checkbox"
+                            checked={payItems.filter((i) => i.payStatus === "unpaid").every((i) => checkedIds.has(i.id))}
+                            onChange={(event) => {
+                              const unpaidIds = payItems.filter((i) => i.payStatus === "unpaid").map((i) => i.id);
+                              setPayDoneMessage("");
+                              setCheckedIds(event.target.checked ? new Set(unpaidIds) : new Set());
+                            }}
+                            className="h-4 w-4"
+                          />
+                        </label>
+                      ) : null}
                     </div>
 
-                    {payError ? <p className="text-xs font-bold text-red-500">{payError}</p> : null}
+                    {(() => {
+                      const filtered = payItems.filter((item) => payFilter === "all" || item.payStatus === payFilter);
+                      if (!filtered.length) return <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有符合的商品</p>;
+                      return (
+                        <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
+                          {filtered.map((item) => (
+                            <div key={item.id} className="grid h-24 grid-cols-[56px_minmax(0,1fr)] grid-rows-[20px_minmax(0,1fr)] items-center gap-x-2 px-2 py-1 text-xs text-penguin-gray min-[361px]:grid-cols-[68px_minmax(0,1fr)] min-[361px]:gap-x-2.5 min-[361px]:px-3">
+                              <div />
+                              <div className="flex min-w-0 items-center justify-end gap-1.5">
+                                {item.payStatus === "unpaid" ? (
+                                  <input type="checkbox" checked={checkedIds.has(item.id)} onChange={() => toggleChecked(item.id)} className="ml-auto h-4 w-4" />
+                                ) : item.payStatus === "review" ? (
+                                  <span className="ml-auto shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">匯款核對中</span>
+                                ) : (
+                                  <span className="ml-auto shrink-0 rounded-lg bg-green-100 px-1.5 py-0.5 text-[10px] font-bold text-green-700">已匯款</span>
+                                )}
+                              </div>
+                              <PreorderPhoto url={item.imageUrl} name={item.productName} size={160} onPreview={setPhotoPreview}
+                                className="aspect-square w-full overflow-hidden rounded-lg bg-penguin-pink-light" />
+                              <div className="grid min-w-0 gap-0.5">
+                                <div className="flex min-w-0 items-baseline font-black leading-[14px]">
+                                  <span className="truncate" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
+                                </div>
+                                <p className="truncate text-[11px] text-gray-600" title={item.productName}>{item.productName}</p>
+                                <div className="flex min-w-0 items-center justify-between gap-1 leading-4">
+                                  <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-gray-600">{moneyDollar(item.unitPrice)} × {item.quantity}</span>
+                                  <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] font-bold tabular-nums">{moneyDollar(item.unitPrice * item.quantity)}</span>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
 
-                    <button
-                      type="button"
-                      onClick={handleSubmitRemittance}
-                      disabled={paySubmitting}
-                      className="h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md disabled:cursor-wait disabled:opacity-60"
-                    >
-                      {paySubmitting ? "送出中..." : "我已匯款"}
-                    </button>
+                    {hasUnpaid ? (
+                      <>
+                        <div className="flex items-center justify-between rounded-2xl border border-penguin-peach bg-white p-3">
+                          <p className="text-xs font-bold text-gray-400">已勾選應匯金額</p>
+                          <p className="text-lg font-black text-penguin-pink-dark">{moneyDollar(checkedTotal)}</p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => checkedTotal > 0 && setPayStep("form")}
+                          disabled={checkedTotal <= 0}
+                          className="h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-400"
+                        >
+                          下一步 → 匯款去
+                        </button>
+                      </>
+                    ) : null}
                   </>
                 )}
               </section>
