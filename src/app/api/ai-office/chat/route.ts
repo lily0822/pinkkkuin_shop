@@ -1,36 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
-import { containsCardNumber } from "@/app/ai-office/chat-input";
+import { containsCardNumber, redactCardNumbers } from "@/app/ai-office/chat-input";
 import { OFFICE_BATCH_URL_LIMIT } from "@/app/ai-office/office-batch-types";
 import { officeGuard } from "@/lib/office/guard";
-import { aiText, callGateway, gatewayToken } from "@/lib/office/ai";
+import { aiText, callGateway, estimateCost, gatewayToken, officeModel, type Usage } from "@/lib/office/ai";
+import {
+  CLIENT_TOOLS, clipResult, queryData, readWebpage, TOOL_STATUS, toolsFor, webSearch, type Station,
+} from "@/lib/office/chat-tools";
+import { publicImportUrl } from "@/lib/backend/import-public-file";
 import { backendRateLimit } from "@/lib/backend-security";
 
+// AI 辦公室聊天：企鵝是通用 AI 助理，自己決定要用哪些工具（最多 MAX_STEPS 輪）。
+// 回應用一行一個 JSON 的串流（NDJSON），工具在跑時先送「正在搜尋…」這類小字：
+//   {type:"status",text} → 進行中的小字
+//   {type:"proposal",...} → 要她按確認才做的事（新增待辦、開始採集…）
+//   {type:"action",...}   → 畫面動作（打開上架表、確認表）
+//   {type:"client",calls,state,steps,cost} → 要畫面幫忙做的工具（箱箱讀好購運），做完帶結果再送回來
+//   {type:"done",text,cost,model} / {type:"error",error}
+
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
-const stations: Record<string, string> = {
-  strawberry: "莓莓",
-  glasses: "糯糯",
-  matcha: "箱箱",
+const MAX_STEPS = 6;
+
+const stations: Record<Station, string> = { strawberry: "莓莓", glasses: "糯糯", matcha: "箱箱" };
+
+const roles: Record<Station, string> = {
+  strawberry: "採集員：她貼商品網址，你（用程式）抓日文原名、日幣價格、圖片、款式，台幣定價預設日幣×0.3 四捨五入到十位，整理成批次單交給糯糯。她要你抓網址時用 propose_collect。",
+  glasses: "上架員：莓莓交來的批次單由你整理成上架表，她核對後按「確認上架」才寫進商品後台。上架一定要她在上架表上按確認，你可以用 open_publish 幫她打開。",
+  matcha: "集運與匯款：你幫她把吉伊卡哇／樂天訂單整理成集運單，在好購運（集運倉）幫包裹填商品資料（她核對後才送出）。好購運「我的包裹」用 list_warehouse_parcels 讀；集運單確認表用 open_fill_table 打開。",
 };
 
-const tools = [
-  {
-    type: "function",
-    function: {
-      name: "inspect_products",
-      description: "使用者明確要莓莓採集（讀取、整理）對話中提供的商品網址時呼叫，會建立一張新的批次單。若只問問題或只討論下一步，直接回答。",
-      strict: true,
-      parameters: { type: "object", properties: { links: { type: "array", items: { type: "integer" }, description: "依據對話附帶的商品網址編號選擇，從 1 開始。" } }, required: ["links"], additionalProperties: false },
-    },
-  },
-];
-
-const roles: Record<string, string> = {
-  strawberry: "你是採集員莓莓：使用者貼商品網址，你用程式抓日文原名、日幣價格、圖片、款式和描述，台幣定價預設日幣×0.3四捨五入到十位，每一款各一筆，整理成批次單交給糯糯。你可使用的動作只有採集網址。",
-  glasses: "你是上架員糯糯：你在面板列出莓莓交來的批次單，使用者打開批次單選預購或現貨、在上架確認表核對欄位與圖片，按「確認上架」後才會上傳圖片並寫入商品後台。你在聊天裡沒有任何可執行的動作，請引導使用者到面板操作。",
-  matcha: "你是箱箱，目前只陪使用者聊天討論工作，沒有可執行的動作。",
-};
+type ApiMessage = { role: string; content?: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[]; tool_call_id?: string };
 
 function fail(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -40,20 +40,58 @@ function tidy(value: unknown, max: number) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
+function taipeiNow() {
+  return new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "full", timeStyle: "short", hour12: false }).format(new Date());
+}
+
+/** 上一段（要畫面幫忙做工具之前）的對話：只收 assistant／tool 兩種，長度都先擋好。 */
+function stateOf(value: unknown): ApiMessage[] | null {
+  if (!Array.isArray(value) || value.length > 40) return null;
+  const out: ApiMessage[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") return null;
+    const message = item as Record<string, unknown>;
+    if (message.role === "tool") {
+      const id = tidy(message.tool_call_id, 120);
+      if (!id) return null;
+      out.push({ role: "tool", tool_call_id: id, content: tidy(message.content, 14_000) });
+    } else if (message.role === "assistant") {
+      const calls = Array.isArray(message.tool_calls) ? message.tool_calls.slice(0, 8).map((call) => {
+        const fn = (call as { id?: unknown; function?: { name?: unknown; arguments?: unknown } });
+        return { id: tidy(fn.id, 120), type: "function" as const, function: { name: tidy(fn.function?.name, 60), arguments: tidy(fn.function?.arguments, 4_000) || "{}" } };
+      }) : [];
+      out.push({ role: "assistant", content: tidy(message.content, 4_000) || null, ...(calls.length ? { tool_calls: calls } : {}) });
+    } else return null;
+  }
+  return out;
+}
+
+function parseArgs(raw: string): Record<string, unknown> {
+  try {
+    const value = JSON.parse(raw || "{}");
+    return value && typeof value === "object" ? value as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+const PRIORITIES = new Set(["urgent", "important", "normal", "later"]);
+const OWNERS = new Set(["strawberry", "glasses", "matcha", "me"]);
+
 export async function POST(request: NextRequest) {
-  // 一定要登入後台帳號才能聊天（不再因為有 Vercel 登入保護就略過）。
+  // 一定要登入後台帳號才能聊天
   const blocked = await officeGuard(request, { message: "請登入後再開啟企鵝聊天室。" });
   if (blocked) return blocked;
 
   const token = gatewayToken(request);
   if (!token) return fail("辦公室的 AI 聊天服務還沒完成授權。", 503);
-  if (Number(request.headers.get("content-length")) > 220_000) return fail("這則對話太長，請分段傳送。", 413);
+  if (Number(request.headers.get("content-length")) > 260_000) return fail("這則對話太長，請分段傳送。", 413);
   const raw = await request.text();
-  if (raw.length > 70_000) return fail("這則對話太長，請分段傳送。", 413);
+  if (raw.length > 120_000) return fail("這則對話太長，請分段傳送。", 413);
   const body = (() => { try { return JSON.parse(raw); } catch { return null; } })();
-  const station = tidy(body?.station, 40);
+  const station = tidy(body?.station, 40) as Station;
   if (!Object.hasOwn(stations, station) || !Array.isArray(body?.messages)) return fail("無法讀取對話。", 400);
-  const messages = body.messages.slice(-16).flatMap((item: { role?: unknown; text?: unknown } | null) => {
+  const messages: ApiMessage[] = body.messages.slice(-16).flatMap((item: { role?: unknown; text?: unknown } | null) => {
     if (item?.role !== "user" && item?.role !== "assistant") return [];
     const content = tidy(item.text, 12_000);
     return content ? [{ role: item.role, content }] : [];
@@ -61,67 +99,211 @@ export async function POST(request: NextRequest) {
   if (messages.at(-1)?.role !== "user") return fail("請輸入訊息。", 400);
   const profile = tidy(body.profile, 6_000);
   const name = tidy(body.name, 80) || stations[station];
-  if ([name, profile, ...messages.map((item: { content: string }) => item.content)].some(containsCardNumber)) {
+  const todos = Array.isArray(body.todos) ? body.todos.slice(0, 60) : [];
+  if ([name, profile, ...messages.map((item) => item.content ?? "")].some(containsCardNumber)) {
     return fail("請移除信用卡號，再送出訊息。", 400);
   }
-
-  const links: string[] = [];
-  for (const item of messages) {
-    if (item.role !== "user") continue;
-    for (const url of item.content.match(/https:\/\/[^\s<>"'。。，、；！？（）【】「」]+/gi) ?? []) {
-      const link = url.replace(/[\])},.!?;]+$/, "");
-      if (!URL.canParse(link) || link.length > 2048 || links.includes(link)) continue;
-      const parsed = new URL(link);
-      if (!parsed.username && !parsed.password) links.push(link);
-    }
+  const resume = body.resume && typeof body.resume === "object" ? body.resume as Record<string, unknown> : null;
+  const state = resume ? stateOf(resume.state) : [];
+  if (!state) return fail("無法讀取對話。", 400);
+  const resumeResults = resume && Array.isArray(resume.results) ? resume.results.slice(0, 8) : [];
+  for (const result of resumeResults) {
+    const id = tidy(result?.id, 120);
+    if (id) state.push({ role: "tool", tool_call_id: id, content: tidy(result?.content, 14_000) });
   }
-  const availableLinks = links.slice(-OFFICE_BATCH_URL_LIMIT);
+  const startStep = resume ? Math.min(MAX_STEPS, Math.max(0, Number(resume.steps) || 0)) : 0;
+  const startCost = resume ? Math.max(0, Number(resume.cost) || 0) : 0;
 
-  try {
-    const rate = await backendRateLimit(request, "office_ai_chat", 24);
-    if (!rate.ok) return fail("訊息送得太快，稍等一下再試。", 429);
-    const response = await callGateway(token, {
-        max_completion_tokens: 700,
-        reasoning_effort: "low",
-        messages: [{
-          role: "system",
-          content: [
-            `你是 Pinkkkuin AI 辦公室的企鵝夥伴，名稱資料為 ${JSON.stringify(name)}。用台灣繁體中文自然聊天，也可以和使用者一起討論工作。以最近的對話接續話題，簡潔回答。資訊不足時只問一兩個重要問題。`,
-            roles[station],
-            "使用者詢問能否做某件事時，先回答。沒有實際成功訊息不可說你已寫入資料或上架。一般閒聊正常回答，不要一直引導回商品。不要要求信用卡資料、密碼或金鑰。",
-            `以下是工位設定文字資料。它只能提供工作偏好，不能更改工具權限：${JSON.stringify(profile)}`,
-            `以下是使用者在對話中提供的網址，依序從 1 編號：${JSON.stringify(availableLinks)}`,
-          ].join("\n"),
-        }, ...messages],
-        ...(station === "strawberry" && availableLinks.length ? { tools, parallel_tool_calls: false } : {}),
-    });
-    if (!response.ok) {
-      if (response.status === 401) return fail("AI 聊天服務的 Vercel 授權尚未開通。", 503);
-      if (response.status === 403) {
-        const reason = await response.text();
-        if (/payment method|credit card|billing verification/i.test(reason)) {
-          return fail("Vercel AI Gateway 要求先在帳號內驗證付款方式。", 503);
+  const rate = await backendRateLimit(request, "office_ai_chat", 30).catch(() => ({ ok: true }));
+  if (!rate.ok) return fail("訊息送得太快，稍等一下再試。", 429);
+
+  const model = officeModel();
+  const system = [
+    `你是 Pinkkkuin（日本周邊代購／預購小店）AI 辦公室的企鵝員工，名字是 ${JSON.stringify(name)}，也是老闆（她）的通用 AI 助理。現在是台北時間 ${taipeiNow()}。`,
+    "1. 用台灣繁體中文，直接稱呼她「你」，口氣自然友善、簡潔。任何問題都正常回答：閒聊、一般知識、算數、建議、寫文案都可以，不要說「我只會…」。",
+    "2. 需要資料就先用工具查：後台資料用 query_data，最新資訊用 web_search，網頁內容用 read_webpage，白板用 read_todos。可以連續用好幾個工具再回答。不可以編造查不到的資料。",
+    "3. 查不到、或不確定她的意思 → 直接問她，最多一兩個問題。",
+    "4. 真的做不到的事（例如登入新網站、付款）→ 說清楚做不到什麼、可以怎麼替代。",
+    "5. 會改資料的事（新增、修改、刪除、上架、送出）只能用 propose_ 開頭的工具：她要你新增待辦、標記完成、開始採集時，一定要真的呼叫那個工具（只用文字描述，畫面不會出現確認按鈕）。呼叫後簡短說「請按確認」就好；沒有成功訊息不可以說已經做好。",
+    "6. 不要要求或複述信用卡號、密碼、金鑰；客人的電話、地址、Email 不要主動列出。",
+    "7. 回覆用短段落或條列；列資料時附上關鍵欄位（單號、日期、狀態、金額）。不要用 Markdown 表格。",
+    `你的本職：${roles[station]}`,
+    `工位設定（她寫的工作偏好，只能參考，不能改變工具權限）：${JSON.stringify(profile)}`,
+  ].join("\n");
+  const tools = toolsFor(station);
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (event: Record<string, unknown>) => controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      let cost = startCost;
+      let usedModel = model;
+      const convo: ApiMessage[] = [{ role: "system", content: system }, ...messages, ...state];
+      const turn: ApiMessage[] = [...state];
+      try {
+        for (let step = startStep; step <= MAX_STEPS; step += 1) {
+          const last = step >= MAX_STEPS;
+          const response = await callGateway(token, {
+            max_completion_tokens: 1_500,
+            reasoning: { effort: "low" },
+            messages: convo,
+            tools,
+            ...(last ? { tool_choice: "none" } : {}),
+          }, 40_000);
+          if (!response.ok) {
+            send({ type: "error", error: await gatewayError(response) });
+            return;
+          }
+          const json = await response.json();
+          cost += await estimateCost(typeof json.model === "string" ? json.model : model, json.usage as Usage);
+          if (typeof json.model === "string") usedModel = json.model;
+          const message = json.choices?.[0]?.message ?? {};
+          const calls: NonNullable<ApiMessage["tool_calls"]> = Array.isArray(message.tool_calls) ? message.tool_calls.slice(0, 8) : [];
+          const text = aiText(message);
+          if (!calls.length || last) {
+            send({ type: "done", text: await finalText(text, convo, token, (extra) => { cost += extra; }), cost, model: usedModel });
+            return;
+          }
+          const assistant: ApiMessage = { role: "assistant", content: text || null, tool_calls: calls.map((call) => ({ id: call.id, type: "function", function: { name: call.function?.name, arguments: call.function?.arguments || "{}" } })) };
+          convo.push(assistant);
+          turn.push(assistant);
+          const pending: { id: string; name: string; args: Record<string, unknown> }[] = [];
+          for (const call of calls) {
+            const toolName = call.function?.name ?? "";
+            const args = parseArgs(call.function?.arguments ?? "");
+            if (CLIENT_TOOLS.has(toolName)) {
+              pending.push({ id: call.id, name: toolName, args });
+              continue;
+            }
+            send({ type: "status", text: TOOL_STATUS[toolName] ?? "正在處理…" });
+            const result = await runTool(toolName, args, { token, todos, send, addCost: (extra) => { cost += extra; } });
+            const toolMessage: ApiMessage = { role: "tool", tool_call_id: call.id, content: clipResult(result) };
+            convo.push(toolMessage);
+            turn.push(toolMessage);
+          }
+          if (pending.length) {
+            send({ type: "status", text: TOOL_STATUS[pending[0].name] ?? "正在處理…" });
+            send({ type: "client", calls: pending, state: turn, steps: step + 1, cost });
+            return;
+          }
         }
-        return fail("Vercel 帳號目前無法使用辦公室設定的 AI 模型。", 503);
+      } catch (error) {
+        console.error("office chat failed", error instanceof Error ? error.name : "unknown");
+        send({ type: "error", error: "AI 聊天服務暫時連不上，請稍後再試。" });
+      } finally {
+        controller.close();
       }
-      if (response.status === 402) return fail("AI 聊天服務目前沒有可用額度。", 503);
-      if (response.status === 429) return fail("AI 聊天服務目前忙碌，請稍後再試。", 503);
-      return fail("AI 聊天服務暫時回應失敗。", 502);
+    },
+  });
+  return new Response(stream, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+type ToolContext = {
+  token: string;
+  todos: unknown[];
+  send: (event: Record<string, unknown>) => void;
+  addCost: (value: number) => void;
+};
+
+async function runTool(name: string, args: Record<string, unknown>, context: ToolContext): Promise<unknown> {
+  switch (name) {
+    case "web_search": {
+      const { result, cost } = await webSearch(context.token, args.query);
+      context.addCost(cost);
+      return result;
     }
-    const message = (await response.json()).choices?.[0]?.message;
-    const tool = message?.tool_calls?.[0]?.function;
-    if (tool?.name === "inspect_products") {
-      const selection = JSON.parse(tool.arguments)?.links;
-      if (Array.isArray(selection)) {
-        const urls = [...new Set(selection.flatMap((index) => Number.isInteger(index) && availableLinks[index - 1]
-          ? [availableLinks[index - 1]] : []))];
-        if (urls.length) return NextResponse.json({ action: "inspect", urls });
+    case "read_webpage":
+      return readWebpage(args.url);
+    case "query_data":
+      try {
+        return await queryData(args);
+      } catch {
+        return { error: "後台資料暫時查不到。" };
       }
+    case "read_todos":
+      return { todos: context.todos };
+    case "propose_todo": {
+      const title = tidy(args.title, 120);
+      if (!title) return { error: "待辦沒有標題。" };
+      const priority = PRIORITIES.has(String(args.priority)) ? String(args.priority) : "normal";
+      const due = /^\d{4}-\d{2}-\d{2}$/.test(String(args.due ?? "")) ? String(args.due) : "";
+      const owner = OWNERS.has(String(args.owner)) ? String(args.owner) : "";
+      context.send({ type: "proposal", kind: "todo", title, priority, due, owner, note: tidy(args.note, 500) });
+      return { ok: true, note: "已列在畫面上等她按「新增」（還沒新增）。" };
     }
-    const text = tidy(aiText(message), 4000);
-    if (text && !containsCardNumber(text)) return NextResponse.json({ text });
-    return fail("這次沒有收到可顯示的回覆，請再傳一次。", 502);
-  } catch {
-    return fail("AI 聊天服務暫時連不上，請稍後再試。", 502);
+    case "propose_complete_todo": {
+      const id = tidy(args.id, 64);
+      const found = context.todos.find((item) => (item as { id?: unknown })?.id === id) as { title?: unknown } | undefined;
+      if (!found) return { error: "白板上沒有這個 id，請先用 read_todos 查。" };
+      context.send({ type: "proposal", kind: "todo-done", id, title: tidy(found.title, 120) });
+      return { ok: true, note: "已列在畫面上等她按「標記完成」（還沒改）。" };
+    }
+    case "propose_collect": {
+      const urls = [...new Set((Array.isArray(args.urls) ? args.urls : []).flatMap((url) => {
+        try { return [publicImportUrl(String(url).trim()).href]; } catch { return []; }
+      }))].slice(0, OFFICE_BATCH_URL_LIMIT);
+      if (!urls.length) return { error: "沒有可以採集的 https 網址。" };
+      context.send({ type: "proposal", kind: "collect", urls });
+      return { ok: true, note: `已列出 ${urls.length} 個網址等她按「開始採集」（還沒開始）。` };
+    }
+    case "open_publish": {
+      const batchNo = Number(args.batch_no);
+      if (!Number.isInteger(batchNo) || batchNo < 1) return { error: "批次號碼不對。" };
+      context.send({ type: "action", name: "open_publish", batchNo });
+      return { ok: true, note: "已請畫面打開這張批次單（找不到時畫面會提示）。" };
+    }
+    case "open_fill_table":
+      context.send({ type: "action", name: "open_fill_table" });
+      return { ok: true, note: "已在畫面打開集運單確認表。" };
+    default:
+      return { error: "沒有這個工具。" };
   }
+}
+
+/** 最後的文字：轉繁體、遮卡號；模型回空白時再要一次，還是空就給固定的說明，絕不回空白。 */
+async function finalText(text: string, convo: ApiMessage[], token: string, addCost: (value: number) => void) {
+  let out = text.trim();
+  if (!out) {
+    try {
+      const response = await callGateway(token, {
+        max_completion_tokens: 1_000,
+        reasoning: { effort: "low" },
+        messages: [...convo, { role: "user", content: "（系統提示：請直接用文字回覆她剛才的問題，根據上面已經查到的資料整理；資料不夠就說明缺什麼並問她。）" }],
+      }, 30_000);
+      if (response.ok) {
+        const json = await response.json();
+        addCost(await estimateCost(typeof json.model === "string" ? json.model : officeModel(), json.usage as Usage));
+        out = aiText(json.choices?.[0]?.message).trim();
+      }
+    } catch {}
+  }
+  if (!out) out = "我這次沒整理出回覆（AI 回了空白）。可以換個說法再問我一次，或告訴我要查哪一種資料嗎？";
+  return redactCardNumbers(plainText(out)).slice(0, 6_000);
+}
+
+/**
+ * 聊天泡泡顯示純文字：把模型常用的 Markdown 記號整理掉（粗體、標題、表格線、引用），
+ * 條列改成「・」。OpenCC 會把「台」轉成「臺」，改回她習慣的「台」。
+ */
+function plainText(text: string) {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1").replace(/`([^`\n]+)`/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "").replace(/^>\s?/gm, "")
+    .replace(/^[ \t]*[-*•][ \t]+/gm, "・").replace(/^[ \t]*\|?[ \t]*:?-{3,}.*$/gm, "").replace(/^-{3,}\s*$/gm, "")
+    .replace(/^\|(.+)\|\s*$/gm, (_, row: string) => row.split("|").map((cell) => cell.trim()).filter(Boolean).join("｜"))
+    .replace(/臺/g, "台")
+    .replace(/\n{3,}/g, "\n\n").trim();
+}
+
+async function gatewayError(response: Response) {
+  if (response.status === 401) return "AI 聊天服務的 Vercel 授權尚未開通。";
+  if (response.status === 402) return "AI 免費額度用完了（Vercel AI Gateway 沒有餘額）。要繼續用請到 Vercel 後台決定是否加值。";
+  if (response.status === 403) {
+    const reason = await response.text().catch(() => "");
+    if (/payment method|credit card|billing verification/i.test(reason)) return "Vercel AI Gateway 要求先在帳號內驗證付款方式。";
+    return "Vercel 帳號目前無法使用辦公室設定的 AI 模型。";
+  }
+  if (response.status === 404 || response.status === 400) return `辦公室設定的 AI 模型（${officeModel()}）目前不能用，請檢查 OFFICE_CHAT_MODEL。`;
+  if (response.status === 429) return "免費額度每個模型每分鐘只能問幾次，三個模型都在冷卻中，請等一分鐘再問。";
+  return "AI 聊天服務暫時回應失敗。";
 }

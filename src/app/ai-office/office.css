@@ -247,14 +247,7 @@
     font-size: 14px;
 }
 .office-preserve-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
-.office-chat-message {
-    padding: 8px 10px;
-    margin-bottom: 8px;
-    background: #fff0f2;
-    border: 1px solid #efd0d9;
-    border-radius: 12px;
-}
-.office-chat-message.user { margin-left: 12%; background: #fff; }
+/* 聊天訊息的像素風樣式在檔案最後「像素風手機對話」一節 */
 .office-chat-review { margin-top: 7px; padding: 5px 8px; border: 1px solid #d89aab; border-radius: 8px; background: #fff9f4; }
 .office-task-history { margin-bottom: 9px; padding: 7px; border: 1px solid #efd0da; border-radius: 8px; background: #fff9f4; }
 .office-task-history summary { cursor: pointer; font-weight: 700; }
@@ -1065,3 +1058,78 @@ summary.office-line-row { cursor: pointer; }
   .office-frame-open { min-height: 44px; }
   .office-frame-more { min-height: 44px; }
 }
+
+/* ---------- 像素風手機對話（聊天視窗） ---------- */
+/* 像素只用在邊框、尾巴、頭像和裝飾；訊息內文用一般字體，大小不變小 */
+.office-skill-feed { --px: #845669; font-size: 15px; background: #fff7f9; background-image: linear-gradient(#fbe6ec 1px, transparent 1px), linear-gradient(90deg, #fbe6ec 1px, transparent 1px); background-size: 12px 12px; }
+.office-chat-intro { margin: 4px 0 10px; padding: 8px 10px; border: 3px dashed #e9b6c3; background: #fffaf3; font-size: 14px; }
+.office-chat-message { display: flex; align-items: flex-start; gap: 8px; margin: 3px 0 0; }
+.office-chat-message.is-first { margin-top: 12px; }
+.office-chat-message.user { flex-direction: row-reverse; }
+/* 泡泡裡的卡片（例如糯糯的上架設定卡）自己也有訊息區塊：在泡泡裡當一般區塊排，不套聊天列的樣式 */
+.office-chat-bubble .office-chat-message { display: block; margin: 0; }
+.office-chat-bubble .office-wizard > .office-chat-message + * { margin-top: 0; }
+.office-chat-face, .office-chat-face-gap { flex: none; width: 40px; height: 40px; }
+.office-chat-face { border: 3px solid var(--px); background-color: #fff3f6; background-repeat: no-repeat; image-rendering: pixelated; box-shadow: 2px 2px 0 #62374833; }
+.office-chat-face--strawberry, .office-chat-face--glasses, .office-chat-face--matcha { background-image: url('/ai-office/penguin-sprites.png'); }
+.office-chat-face--strawberry { background-size: 196.3px 65.4px; background-position: -20.8px -7.2px; }
+.office-chat-face--glasses { background-size: 200.9px 66.9px; background-position: -81px -17.1px; }
+.office-chat-face--matcha { background-size: 200.9px 66.9px; background-position: -143px -13.8px; }
+.office-chat-face--me { background-color: #ffe5ed; background-image: url('/ai-office/penguin-base.svg'); background-size: 30px 30px; background-position: center 3px; }
+.office-chat-stack { min-width: 0; max-width: min(82%, 560px); display: flex; flex-direction: column; align-items: flex-start; }
+.office-chat-message.user .office-chat-stack { align-items: flex-end; }
+.office-chat-message.is-card .office-chat-stack { flex: 1; max-width: calc(100% - 48px); }
+.office-chat-message.is-card .office-chat-bubble { width: 100%; }
+.office-chat-bubble { position: relative; min-width: 0; max-width: 100%; padding: 8px 11px; border: 3px solid var(--px); background: #fff; color: #4d2636; line-height: 1.6; box-shadow: 3px 3px 0 #e9b6c3; overflow-wrap: anywhere; }
+.office-chat-message.user .office-chat-bubble { background: #ffd9e4; box-shadow: -3px 3px 0 #e9b6c3; }
+/* 像素尾巴：只在連續訊息的第一則 */
+.office-chat-message.is-first .office-chat-bubble::before { content: ""; position: absolute; top: 9px; left: -9px; width: 3px; height: 3px; background: var(--px); box-shadow: 3px 0 var(--px), 6px 0 var(--px), 3px 3px var(--px), 6px 3px var(--px), 6px 6px var(--px); }
+.office-chat-message.user.is-first .office-chat-bubble::before { left: auto; right: -9px; box-shadow: -3px 0 var(--px), -6px 0 var(--px), -3px 3px var(--px), -6px 3px var(--px), -6px 6px var(--px); }
+.office-chat-bubble > p { margin: 0; }
+.office-chat-bubble > p + * { margin-top: 8px; }
+.office-chat-time { margin: 3px 4px 0; color: #9a7480; font-size: 11px; font-variant-numeric: tabular-nums; }
+.office-chat-bubble .office-chat-action { border: 3px solid #3f5f2a; border-radius: 0; box-shadow: 2px 2px 0 #3f5f2a55; }
+.office-chat-notice { margin: 10px 0 0; padding: 6px 10px; border: 3px solid #b3263f; background: #fff1f1; color: #8b1d33; font-size: 14px; font-weight: 700; }
+/* 正在輸入／正在搜尋：像素三個點 */
+.office-chat-message.is-typing .office-chat-bubble { display: flex; align-items: center; gap: 8px; }
+.office-chat-message.is-typing small { color: #845669; font-size: 13px; }
+.office-typing { display: inline-flex; gap: 4px; }
+.office-typing i { width: 6px; height: 6px; background: var(--px); animation: office-typing 1s steps(2, jump-none) infinite; }
+.office-typing i:nth-child(2) { animation-delay: .2s; }
+.office-typing i:nth-child(3) { animation-delay: .4s; }
+@keyframes office-typing { 0%, 100% { transform: translateY(0); opacity: .45; } 50% { transform: translateY(-4px); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .office-typing i { animation: none; opacity: .8; } }
+/* 企鵝提議的事（她按確認才做） */
+.office-proposal { display: grid; gap: 8px; padding: 8px; border: 3px dashed #e9b6c3; background: #fffaf3; }
+.office-proposal dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; margin: 0; }
+.office-proposal dt { color: #845669; font-size: 13px; font-weight: 800; }
+.office-proposal dd { margin: 0; }
+.office-proposal ul { margin: 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
+.office-proposal p { margin: 0; }
+.office-proposal-state { color: #845669; font-size: 13px; font-weight: 800; }
+.office-proposal-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.office-proposal-buttons button { min-height: 36px; padding: 0 14px; border: 3px solid var(--px); background: #fff; color: #5b3041; font-weight: 800; cursor: pointer; box-shadow: 2px 2px 0 #62374833; }
+.office-proposal-buttons button.is-primary { background: #be5673; color: #fff; }
+/* 輸入框：像素邊框，送出按鈕在同一列 */
+.office-skill-composer { --px: #845669; padding: 10px; border-top: 3px solid var(--px); background: #fdeee6; }
+.office-skill-composer textarea { padding: 7px 9px; border: 3px solid var(--px); border-radius: 0; background: #fff; font-size: 15px; line-height: 1.5; resize: none; }
+.office-skill-composer textarea:focus-visible { outline: 3px solid #f2a7bb; outline-offset: 0; }
+.office-skill-composer button { align-self: stretch; min-width: 64px; padding: 0 14px; border: 3px solid var(--px); border-radius: 0; background: #be5673; color: #fff; font-weight: 900; letter-spacing: .1em; box-shadow: 3px 3px 0 #62374855; }
+.office-skill-composer button:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #62374855; }
+@media (max-width: 720px) {
+  .office-chat-face, .office-chat-face-gap { width: 34px; height: 34px; }
+  .office-chat-face--strawberry { background-size: 161.7px 53.9px; background-position: -17.1px -5.9px; }
+  .office-chat-face--glasses { background-size: 165.4px 55.1px; background-position: -66.7px -14.1px; }
+  .office-chat-face--matcha { background-size: 165.4px 55.1px; background-position: -117.8px -11.4px; }
+  .office-chat-face--me { background-size: 24px 24px; }
+  .office-chat-stack { max-width: 84%; }
+  .office-chat-message.is-card .office-chat-stack { max-width: calc(100% - 42px); }
+  .office-proposal-buttons button { min-height: 44px; }
+}
+/* 白板：緊急程度、負責、過期 */
+.office-todo-add select { flex: none; padding: 6px; border: 1px solid #dda8b3; border-radius: 8px; background: #fff; }
+.office-todo-editor select { padding: 6px; border: 1px solid #dda8b3; border-radius: 8px; background: #fff; }
+.office-todo-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.office-todo-meta > * { font-size: 13px; }
+.office-todo-item.is-overdue { background: #ffe0e0; box-shadow: inset 3px 0 0 #c0392b; }
+.office-todo-item.is-overdue time { color: #b3263f; font-weight: 800; }

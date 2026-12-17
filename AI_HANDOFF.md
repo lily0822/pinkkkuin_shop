@@ -665,6 +665,17 @@
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。
 - 搭配的程式碼優化（已套用 Staging）：同請求內的 `auth.getUser()`/外觀設定/品牌設定去重（`cache()`）；外觀/品牌/功能開關設定跨請求快取 45 秒（`unstable_cache` + `revalidateTag`，後台存檔立即失效不用等過期）；middleware 沒有 Supabase cookie 時跳過完整驗證；`PreorderListProvider` 沒資格時不送出任何 fetch。
 - 登入/會員/庫存/價格/訂單/預購清單/預購門禁判斷**完全沒有快取**，一律即時查詢。
+## 七之十、AI 辦公室：企鵝變成通用 AI 助理＋像素風聊天（第一輪，2026-12-17，commit 在 official-next，沒有 SQL）
+
+- 模型：預設 `alibaba/qwen3.5-flash`（AI Gateway 免費額度可用；Claude／GPT-6 等要先加值，免費帳號會 403）。免費額度每個模型每分鐘 5 次，被限流就換備用模型 `google/gemini-2.5-flash-lite` → `alibaba/qwen3.7-flash`（`src/lib/office/ai.ts` 的 callGateway）。可用 `OFFICE_CHAT_MODEL`／`OFFICE_CHAT_FALLBACK_MODELS` 改；搜尋用 `OFFICE_SEARCH_MODEL`（預設 perplexity/sonar）。翻譯品名也走同一條。
+- 聊天 API（`src/app/api/ai-office/chat/route.ts`）：AI 自己決定用工具，最多 6 輪；回應是 NDJSON 串流（status／proposal／action／client／done／error）。工具在 `src/lib/office/chat-tools.ts`：web_search、read_webpage（沿用 import-public-file 的公開網址檢查）、query_data（事先列好的資料表／欄位，只 select、最多 50 筆，客人電話／地址／Email／LINE ID 不選）、read_todos、propose_todo／propose_complete_todo／propose_collect（畫面出確認卡，她按了才做）、open_publish、open_fill_table、list_warehouse_parcels（畫面工具：呼叫辦公室專用 `/api/ai-office/matcha` action `parcels`，雲端機器人只讀「我的包裹」表格，在 `deploy/pinkkkuin-office/app/api/ai-office/matcha/parcels.ts`）。
+- 不回空白：模型回空會再要一次，還是空就給固定說明；卡號檢查改成「發卡機構開頭＋長度 14～19＋Luhn」，條碼／快遞單號不會誤判；AI 回覆只遮掉疑似卡號那一串。回覆會整理掉 Markdown、把 OpenCC 的「臺」改回「台」。
+- 白板：`todo-store.ts` 共用（白板＋聊天），加緊急程度四級、負責企鵝、過期標紅；仍存瀏覽器 localStorage。
+- 聊天畫面：像素風手機對話（左企鵝頭像、右基礎企鵝 `public/ai-office/penguin-base.svg`、連續訊息只第一則有頭像、時間今天 HH:mm／其他天 M/D HH:mm、三個點動畫）。
+- 實測（本機連 Staging、真的 AI）：一般問題約 $0.0003～0.0005、要搜尋約 $0.006、查後台約 $0.0006～0.0008。
+- 還沒做（第二輪）：記憶、聊天紀錄存資料庫、輪詢放慢、額度快用完提醒（AI Gateway 沒有公開查餘額的 API）。
+- 還沒測：箱箱讀真的好購運「我的包裹」（要她登入驗證碼）；表格欄位是用通用方式讀的。
+
 - **Production 完全沒套用**（包含 `vercel.json` 的 region 設定），是否要套用由使用者決定。
 
 ---

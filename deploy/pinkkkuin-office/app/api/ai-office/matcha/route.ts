@@ -3,6 +3,7 @@ import { officeGuard } from "@/lib/office/guard";
 import { checkSession, credentials, openCaptcha, redactSecrets, submitLogin, WarehouseError, WarehouseStepError, type StorageState, type Timings } from "./howgowin";
 import { assertEncryptionKey, openState, readSession, sealState, SessionConfigError, writeSession, type WarehouseRow } from "./session-store";
 import { markExpired, now, refreshStatus } from "./session-actions";
+import { listParcels } from "./parcels";
 
 // 📦 箱箱 第 1 步：雲端瀏覽器登入好購運（只登入；填包裹在 fill/route.ts）。
 // 帳號密碼只從伺服器環境變數讀，不回傳、不寫紀錄、不送給 AI。
@@ -116,6 +117,23 @@ export async function POST(request: NextRequest) {
         last_timings: { checkLaunchMs: timings.launchMs, checkTotalMs: timings.totalMs },
       });
       return NextResponse.json({ ok: true, ...view(saved), screenshot: result.screenshot, timings: timingsOf(timings) });
+    }
+
+    if (action === "parcels") {
+      // 只讀「我的包裹」列表給箱箱的 AI 看；不點任何按鈕
+      const row = await refreshStatus(await readSession());
+      const state = row.status === "active" ? openState<StorageState>(row.session_state) : null;
+      if (!state) return NextResponse.json({ ok: false, expired: true, error: "好購運還沒登入或登入已失效，請在箱箱上方輸入驗證碼登入。", ...view(row) }, { status: 409 });
+      const { result } = await listParcels(state);
+      if (!result.valid) {
+        const saved = await markExpired(row, result.blocked || "好購運已經登出（我的包裹打不開）。");
+        return NextResponse.json({ ok: false, expired: true, error: "好購運登入已失效，請在箱箱上方輸入驗證碼重新登入。", ...view(saved) }, { status: 409 });
+      }
+      await writeSession({
+        session_state: sealState(result.state), last_checked_at: now(), last_valid_at: now(),
+        token_expires_at: result.tokenExpiresAt ?? row.token_expires_at, last_error: "",
+      });
+      return NextResponse.json({ ok: true, parcels: result.list });
     }
 
     return fail("不支援的操作。");

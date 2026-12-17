@@ -11,6 +11,9 @@ import MatchaFill, { type MatchaFillHandle } from "./matcha-fill";
 import { detectSource, withoutBarcodes } from "./matcha-parsers";
 import { batchLabel, OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
 import { containsCardNumber } from "./chat-input";
+import { refreshLogin } from "./matcha-fill-runner";
+import { useOfficeBatches } from "./office-batches-client";
+import { addTodo, completeTodo, OWNER_LABELS, PRIORITY_LABELS, todosForAi, type TodoOwner, type TodoPriority } from "./todo-store";
 import { resumeOfficeTask, taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-tasks";
 import type { ProductDraft, WorkProfile } from "./work-profile";
 import {
@@ -21,15 +24,106 @@ import {
 type Teaching = { draft: OfficeSkill; original?: OfficeSkill; review: boolean };
 // 聊天紀錄只有這一條：使用者打的字、企鵝的回覆、糯糯的設定卡、批次單通知、上架結果
 // 都是其中一筆，照發生時間（at）接在最後面，一起存進 sessionStorage。
+// 企鵝提議、要她按確認才做的事（新增待辦、標記完成、開始採集）
+type Proposal =
+  | { kind: "todo"; title: string; priority: TodoPriority; due: string; owner: TodoOwner; note: string }
+  | { kind: "todo-done"; id: string; title: string }
+  | { kind: "collect"; urls: string[] };
 type Message = {
   role: "user" | "assistant"; text: string; draft?: ProductDraft; taskId?: string;
-  at?: number; kind?: "wizard" | "fill"; batchId?: string;
+  at?: number; kind?: "wizard" | "fill" | "proposal"; batchId?: string;
+  proposal?: Proposal; decided?: "done" | "cancelled";
 };
+type StreamEvent =
+  | { type: "status"; text: string }
+  | ({ type: "proposal" } & Proposal)
+  | { type: "action"; name: "open_publish"; batchNo: number }
+  | { type: "action"; name: "open_fill_table" }
+  | { type: "client"; calls: { id: string; name: string; args: Record<string, unknown> }[]; state: unknown[]; steps: number; cost: number }
+  | { type: "done"; text: string; cost: number; model: string }
+  | { type: "error"; error: string };
 type ChatSession = { messages: Message[]; teaching?: Teaching; pendingSkill?: string; tasks?: OfficeTask[] };
 
 const initialSession: ChatSession = { messages: [] };
 
 function reply(text: string): Message { return { role: "assistant", text }; }
+
+const AVATAR_LABELS: Record<string, string> = { strawberry: "莓莓", glasses: "糯糯", matcha: "箱箱" };
+
+/** 訊息下面的小字時間：今天 15:18，其他天 12/17 15:18。 */
+function stamp(at?: number) {
+  if (!at) return "";
+  const date = new Date(at);
+  const time = date.toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return date.toDateString() === new Date().toDateString() ? time : `${date.getMonth() + 1}/${date.getDate()} ${time}`;
+}
+
+/** 幫新訊息蓋上時間（放在元件外面：只在事件裡呼叫）。 */
+function stampNow(messages: Message[]) {
+  const at = Date.now();
+  return messages.map((message) => ({ at, ...message }));
+}
+
+/** 讀串流回應：一行一個 JSON。 */
+async function* readEvents(response: Response): AsyncGenerator<StreamEvent> {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const lines = buffer.split("\n");
+    buffer = done ? "" : lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try { yield JSON.parse(line) as StreamEvent; } catch {}
+    }
+    if (done) return;
+  }
+}
+
+/** 箱箱：請辦公室的雲端機器人讀好購運「我的包裹」，結果交回給 AI。 */
+async function runClientTool(name: string) {
+  if (name !== "list_warehouse_parcels") return JSON.stringify({ error: "畫面沒有這個工具。" });
+  try {
+    const response = await fetch("/api/ai-office/matcha", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "parcels" }), signal: AbortSignal.timeout(65_000),
+    });
+    if (response.status === 404) return JSON.stringify({ error: "讀好購運只在辦公室網站（pinkkkuin-office.vercel.app）可以用。" });
+    const result = await response.json().catch(() => null);
+    if (result?.expired) refreshLogin();
+    if (!response.ok || !result?.ok) return JSON.stringify({ error: result?.error || "好購運這次沒有讀成功。" });
+    return JSON.stringify(result.parcels).slice(0, 13_000);
+  } catch {
+    return JSON.stringify({ error: "好購運太久沒有回應，請稍後再試。" });
+  }
+}
+
+function ProposalCard({ proposal, decided, onDecide }: { proposal: Proposal; decided?: Message["decided"]; onDecide: (ok: boolean) => void }) {
+  const [label, cancel] = proposal.kind === "todo" ? ["新增到白板", "不用了"]
+    : proposal.kind === "todo-done" ? ["標記完成", "不用了"] : ["開始採集", "不用了"];
+  return (
+    <div className="office-proposal">
+      {proposal.kind === "todo" && <dl>
+        <dt>事項</dt><dd>{proposal.title}</dd>
+        <dt>緊急</dt><dd>{PRIORITY_LABELS[proposal.priority] ?? PRIORITY_LABELS.normal}</dd>
+        {proposal.due && <><dt>截止</dt><dd>{proposal.due}</dd></>}
+        {proposal.owner && <><dt>負責</dt><dd>{OWNER_LABELS[proposal.owner as Exclude<TodoOwner, "">]}</dd></>}
+        {proposal.note && <><dt>備註</dt><dd>{proposal.note}</dd></>}
+      </dl>}
+      {proposal.kind === "todo-done" && <p>把「{proposal.title}」標記完成</p>}
+      {proposal.kind === "collect" && <ul>{proposal.urls.map((url) => <li key={url}>{url}</li>)}</ul>}
+      {decided ? <p className="office-proposal-state">{decided === "done" ? "✓ 已完成" : "已取消"}</p> : (
+        <div className="office-proposal-buttons">
+          <button type="button" className="is-primary" onClick={() => onDecide(true)}>{label}</button>
+          <button type="button" onClick={() => onDecide(false)}>{cancel}</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 // 離最底下這麼近，就當作使用者在看最新訊息，有新訊息時自動捲下去
 const NEAR_BOTTOM_PX = 48;
@@ -73,6 +167,12 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
   const [input, setInput] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [chatPending, setChatPending] = useState(false);
+  const [chatStatus, setChatStatus] = useState("");
+  const [ownRequest, setOwnRequest] = useState<OfficeTaskRequest>();
+  const ownCount = useRef(0);
+  const { batches } = useOfficeBatches();
+  // 企鵝在聊天裡要打開某張批次單：序號接在辦公室最新的請求後面（辦公室下一次請求一定比較新）
+  const request = ownRequest && (!taskRequest || ownRequest.sequence > taskRequest.sequence) ? ownRequest : taskRequest;
   const [inputNotice, setInputNotice] = useState("");
   const textBox = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
@@ -170,8 +270,8 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
   }
 
   function append(messages: Message[], changes: Partial<ChatSession> = {}) {
-    const at = Date.now();
-    setSession((current) => ({ ...current, ...changes, messages: [...current.messages, ...messages.map((message) => ({ at, ...message }))].slice(-40) }));
+    const stamped = stampNow(messages);
+    setSession((current) => ({ ...current, ...changes, messages: [...current.messages, ...stamped].slice(-40) }));
   }
 
   function editSkill(skill: OfficeSkill) {
@@ -265,39 +365,93 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     else append([reply(getWork(id).stopping ? "已經在停了：做完手上這一件就停。" : "手上的工作剛好做完了，不用停。")]);
   }
 
+  function decide(index: number, ok: boolean) {
+    const message = session.messages[index];
+    const proposal = message?.proposal;
+    if (!proposal || message.decided) return;
+    const mark = (decided: Message["decided"], extra: Message[] = []) => setSession((current) => ({
+      ...current,
+      messages: [...current.messages.map((item, at) => at === index ? { ...item, decided } : item), ...stampNow(extra)].slice(-40),
+    }));
+    if (!ok) { mark("cancelled", [reply("好，這件先不做。")]); return; }
+    if (proposal.kind === "todo") {
+      const saved = addTodo({ title: proposal.title, note: proposal.note, due: proposal.due, priority: proposal.priority, owner: proposal.owner });
+      mark(saved ? "done" : undefined, [reply(saved ? `已新增到白板：${proposal.title}` : "瀏覽器存不了白板，請稍後再試。")]);
+    } else if (proposal.kind === "todo-done") {
+      const saved = completeTodo(proposal.id);
+      mark(saved ? "done" : undefined, [reply(saved ? `已把「${proposal.title}」標記完成。` : "白板上找不到這件事了，可能已經刪掉。")]);
+    } else {
+      mark("done");
+      void collectFromChat([], proposal.urls);
+    }
+  }
+
+  function doAction(event: Extract<StreamEvent, { type: "action" }>) {
+    if (event.name === "open_fill_table") { fillTable.current?.open(); return; }
+    const batch = batches.find((item) => item.batchNo === event.batchNo);
+    if (!batch) { append([reply(`畫面上找不到批次 #${event.batchNo}，可能已經上架完或刪掉了。`)]); return; }
+    ownCount.current += 1;
+    setOwnRequest({ workstation: id, id: batch.id, sequence: (taskRequest?.sequence ?? 0) + ownCount.current / 1000 });
+  }
+
   async function respond(message: Message) {
     append([message]);
     setChatPending(true);
-    try {
-      const messages = [...session.messages.filter((item) => !item.kind).slice(-15), message].map(({ role, text }, index, items) => ({
+    setChatStatus("");
+    const base = {
+      station: id, name,
+      messages: [...session.messages.filter((item) => !item.kind).slice(-15), message].map(({ role, text }, index, items) => ({
         role, text: index === items.length - 1 ? text : text.slice(0, 2400),
-      })).filter(({ text }) => !containsCardNumber(text));
-      const response = await fetch("/api/ai-office/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          station: id, name, messages,
-          profile: JSON.stringify({
-            rules: profile.rules,
-            examples: profile.examples.slice(0, 4),
-            jobs: profile.jobs,
-            skills: profile.skills.map(({ name, steps, rules, deliverable }) => ({ name, steps, rules, deliverable })),
-          }).slice(0, 6000),
-        }),
-        signal: AbortSignal.timeout(30_000),
-      });
-      const result = await response.json().catch(() => null);
-      if (!response.ok) {
-        append([reply(result?.error || "AI 聊天服務暫時無法回應，請稍後再試。")]);
-      } else if (result?.action === "inspect" && Array.isArray(result.urls) && id === "strawberry") {
-        void collectFromChat([], result.urls);
-      } else {
-        append([reply(result?.text || "這次沒有收到回覆，請再傳一次。")]);
+      })).filter(({ text }) => !containsCardNumber(text)),
+      todos: todosForAi(),
+      profile: JSON.stringify({
+        rules: profile.rules,
+        examples: profile.examples.slice(0, 4),
+        jobs: profile.jobs,
+        skills: profile.skills.map(({ name, steps, rules, deliverable }) => ({ name, steps, rules, deliverable })),
+      }).slice(0, 6000),
+    };
+    let resume: Record<string, unknown> | undefined;
+    try {
+      // 最多 4 次來回（中間是畫面幫忙做的工具，例如箱箱讀好購運）
+      for (let round = 0; round < 4; round += 1) {
+        const response = await fetch("/api/ai-office/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(resume ? { ...base, resume } : base),
+          signal: AbortSignal.timeout(90_000),
+        });
+        if (!response.ok) {
+          const result = await response.json().catch(() => null);
+          append([reply(result?.error || "AI 聊天服務暫時無法回應，請稍後再試。")]);
+          return;
+        }
+        let next: Extract<StreamEvent, { type: "client" }> | null = null;
+        let finished = false;
+        for await (const event of readEvents(response)) {
+          if (event.type === "status") setChatStatus(event.text);
+          else if (event.type === "proposal") {
+            const { type: _type, ...proposal } = event;
+            void _type;
+            append([{ role: "assistant", kind: "proposal", text: "", proposal: proposal as Proposal }]);
+          } else if (event.type === "action") doAction(event);
+          else if (event.type === "client") next = event;
+          else if (event.type === "done") { append([reply(event.text)]); finished = true; }
+          else if (event.type === "error") { append([reply(event.error)]); finished = true; }
+        }
+        if (finished) return;
+        if (!next) { append([reply("連線中斷了，這次沒有收到完整的回覆，請再傳一次。")]); return; }
+        const results = [];
+        for (const call of next.calls) results.push({ id: call.id, content: await runClientTool(call.name) });
+        setChatStatus("正在整理…");
+        resume = { state: next.state, steps: next.steps, cost: next.cost, results };
       }
+      append([reply("這題查了太多步，我先停下來。可以把問題縮小一點再問我嗎？")]);
     } catch {
-      append([reply("剛才連不上 AI 聊天服務，請稍後再試。")]);
+      append([reply("剛才連不上 AI 聊天服務（或等太久），請稍後再試。")]);
     } finally {
       setChatPending(false);
+      setChatStatus("");
     }
   }
 
@@ -416,9 +570,9 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
           </details>}
         </div>
       </div>
-      {id === "strawberry" && <StrawberryCollect onTask={panelTask} taskRequest={taskRequest} />}
-      {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={taskRequest} />}
-      {id === "matcha" && <MatchaFill ref={fillTable} onTask={panelTask} taskRequest={taskRequest} />}
+      {id === "strawberry" && <StrawberryCollect onTask={panelTask} taskRequest={request} />}
+      {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={request} />}
+      {id === "matcha" && <MatchaFill ref={fillTable} onTask={panelTask} taskRequest={request} />}
       <div className="office-feed-wrap">
       <div ref={feed} className="office-skill-feed" role="log" aria-label="聊天紀錄" onScroll={onFeedScroll}>
       <div ref={feedContent} className="office-feed-content">
@@ -429,28 +583,44 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
             <span>{task.acknowledged ? "已核對" : taskLabels[task.state]}</span>
           </li>)}</ul>
         </details>}
-        {session.messages.length === 0 && <p>{id === "strawberry" ? `嗨，我是${name}。把商品網址貼給我（一次 3 個以內最順），我抓好會整理成批次單交給糯糯。`
+        {session.messages.length === 0 && <p className="office-chat-intro">{id === "strawberry" ? `嗨，我是${name}。把商品網址貼給我（一次 3 個以內最順），我抓好會整理成批次單交給糯糯。`
           : id === "glasses" ? `嗨，我是${name}。莓莓交來的批次單會排在上面，點一張，我會在這裡給你一張上架設定卡，填好就打開商品表。`
             : id === "matcha" ? `嗨，我是${name}。把吉伊卡哇「注文」頁、樂天「注文詳細」頁或範本表格的文字整頁複製貼給我，我整理成集運單給你核對；廠商的 Excel 用上面的「上傳廠商表格」。`
               : `嗨，我是${name}。想聊聊，或一起處理什麼工作？`}</p>}
         {session.messages.map((message, index) => {
           const key = `${message.at ?? 0}:${index}:${message.kind ?? ""}${message.batchId ?? ""}`;
+          // 同一個人連續好幾則：頭像只在第一則出現
+          const first = index === 0 || session.messages[index - 1].role !== message.role;
           // 最新的一張設定卡可以操作；更早的只留一行文字
-          if (message.kind === "wizard" && id === "glasses" && index === lastWizard) {
-            return <GlassesWizard key={key} batchId={message.batchId ?? ""} fallback={message.text} />;
-          }
+          const wizard = message.kind === "wizard" && id === "glasses" && index === lastWizard;
           return (
-            <article className={`office-chat-message ${message.role}`} key={key}>
-              <p className="office-preserve-lines">{message.text}</p>
-              {message.kind === "fill" && id === "matcha" && (
-                <button type="button" className="office-chat-action" onClick={() => fillTable.current?.open()}>打開確認表</button>
-              )}
-              {message.draft && <DraftResult draft={message.draft} />}
+            <article className={`office-chat-message ${message.role}${first ? " is-first" : ""}${wizard || message.kind === "proposal" ? " is-card" : ""}`} key={key}>
+              {first ? <span className={`office-chat-face office-chat-face--${message.role === "user" ? "me" : id}`} role="img"
+                aria-label={message.role === "user" ? "我" : AVATAR_LABELS[id] ?? name} /> : <span className="office-chat-face-gap" aria-hidden="true" />}
+              <div className="office-chat-stack">
+                <div className="office-chat-bubble">
+                  {wizard ? <GlassesWizard batchId={message.batchId ?? ""} fallback={message.text} /> : <>
+                    {message.text && <p className="office-preserve-lines">{message.text}</p>}
+                    {message.proposal && <ProposalCard proposal={message.proposal} decided={message.decided} onDecide={(ok) => decide(index, ok)} />}
+                    {message.kind === "fill" && id === "matcha" && (
+                      <button type="button" className="office-chat-action" onClick={() => fillTable.current?.open()}>打開確認表</button>
+                    )}
+                    {message.draft && <DraftResult draft={message.draft} />}
+                  </>}
+                </div>
+                {message.at && <time className="office-chat-time">{stamp(message.at)}</time>}
+              </div>
             </article>
           );
         })}
-        {chatPending && <p className="office-chat-message assistant" role="status">正在回覆…</p>}
-        {inputNotice && <p className="office-chat-message assistant" role="alert">{inputNotice}</p>}
+        {chatPending && <article className="office-chat-message assistant is-first is-typing" role="status">
+          <span className={`office-chat-face office-chat-face--${id}`} aria-hidden="true" />
+          <div className="office-chat-stack"><div className="office-chat-bubble">
+            <span className="office-typing" aria-hidden="true"><i /><i /><i /></span>
+            <small>{chatStatus || "正在輸入…"}</small>
+          </div></div>
+        </article>}
+        {inputNotice && <p className="office-chat-notice" role="alert">{inputNotice}</p>}
         {teaching?.review && (
           <section className="office-skill-card" aria-label="技能草稿">
             <h3>技能草稿</h3>

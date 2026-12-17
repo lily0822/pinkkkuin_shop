@@ -244,3 +244,8 @@ export function clearResults() {
   if (run.running) return;
   set({ results: [], done: 0, total: 0, queue: [], needLogin: false, stopped: false, finishedAt: 0 });
 }
+
+/** 聊天裡箱箱發現好購運登入失效：讓上方的登入列重新讀狀態（會展開請她輸入驗證碼）。 */
+export function refreshLogin() {
+  set({ loginRequest: run.loginRequest + 1 });
+}

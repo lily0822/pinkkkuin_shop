@@ -11,17 +11,92 @@ export function gatewayToken(request: NextRequest) {
   return process.env.AI_GATEWAY_API_KEY?.trim() || deployedToken || process.env.VERCEL_OIDC_TOKEN?.trim() || "";
 }
 
+// 預設 alibaba/qwen3.5-flash：AI Gateway 免費額度可以用、會用工具、中文好，
+// 每百萬 token 輸入 $0.10／輸出 $0.40。（Claude、GPT-6 這類要先加值才能用。）
+// 要換模型時設 OFFICE_CHAT_MODEL，不用改程式。
+export const DEFAULT_OFFICE_MODEL = "alibaba/qwen3.5-flash";
+// 免費額度每個模型每分鐘只能呼叫 5 次：被限流（429）就換下一個備用模型，不在原地重試
+// （重試會讓那個模型的一分鐘重新計算）。可以用 OFFICE_CHAT_FALLBACK_MODELS（逗號分隔）改。
+const DEFAULT_FALLBACK_MODELS = ["google/gemini-2.5-flash-lite", "alibaba/qwen3.7-flash"];
+
 export function officeModel() {
-  return process.env.OFFICE_CHAT_MODEL?.trim() || "inception/mercury-3";
+  return process.env.OFFICE_CHAT_MODEL?.trim() || DEFAULT_OFFICE_MODEL;
 }
 
-export async function callGateway(token: string, body: Record<string, unknown>, timeout = 24_000) {
+function modelChain() {
+  const fallbacks = process.env.OFFICE_CHAT_FALLBACK_MODELS?.split(",").map((item) => item.trim()).filter(Boolean) ?? DEFAULT_FALLBACK_MODELS;
+  return [...new Set([officeModel(), ...fallbacks])];
+}
+
+// 哪個模型被限流到什麼時候（同一台伺服器記得，避開正在冷卻的模型）
+const coolingUntil = new Map<string, number>();
+
+type Price = { input: number; output: number; cacheRead: number; search: number };
+let priceCache: { at: number; prices: Map<string, Price> } | null = null;
+
+/** AI Gateway 公開的價目表（不用金鑰），一小時抓一次；用來算每題大約花多少。 */
+export async function modelPrices() {
+  if (priceCache && Date.now() - priceCache.at < 3_600_000) return priceCache.prices;
+  const prices = new Map<string, Price>();
+  try {
+    const response = await fetch("https://ai-gateway.vercel.sh/v1/models", { signal: AbortSignal.timeout(6_000) });
+    const list = (await response.json())?.data;
+    for (const model of Array.isArray(list) ? list : []) {
+      const pricing = model?.pricing ?? {};
+      prices.set(String(model?.id), {
+        input: Number(pricing.input) || 0,
+        output: Number(pricing.output) || 0,
+        cacheRead: Number(pricing.input_cache_read) || Number(pricing.input) || 0,
+        // web_search 是每 1000 次的美元
+        search: (Number(pricing.web_search) || 0) / 1000,
+      });
+    }
+    priceCache = { at: Date.now(), prices };
+  } catch {
+    // 價目表抓不到不影響聊天，只是算不出費用
+  }
+  return prices;
+}
+
+export type Usage = { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
+
+/** 依 token 數估這一次呼叫的美元費用（估算，實際以 Vercel 後台為準）。 */
+export async function estimateCost(model: string, usage: Usage | undefined, searches = 0) {
+  const price = (await modelPrices()).get(model);
+  if (!price || !usage) return 0;
+  const cached = usage.prompt_tokens_details?.cached_tokens ?? 0;
+  const fresh = Math.max(0, (usage.prompt_tokens ?? 0) - cached);
+  return fresh * price.input + cached * price.cacheRead + (usage.completion_tokens ?? 0) * price.output + searches * price.search;
+}
+
+function post(token: string, body: Record<string, unknown>, timeout: number) {
   return fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     signal: AbortSignal.timeout(timeout),
-    body: JSON.stringify({ model: officeModel(), store: false, ...body }),
+    body: JSON.stringify({ store: false, ...body }),
   });
+}
+
+/**
+ * 呼叫 AI Gateway。body 有指定 model（例如搜尋用的 perplexity/sonar）就只用那個；
+ * 沒指定就照「主要模型 → 備用模型」的順序，被限流（429）時換下一個。
+ * 回應 JSON 的 model 欄位是實際用到的模型。
+ */
+export async function callGateway(token: string, body: Record<string, unknown>, timeout = 24_000) {
+  if (typeof body.model === "string") return post(token, body, timeout);
+  const now = Date.now();
+  const chain = modelChain();
+  const ready = chain.filter((model) => (coolingUntil.get(model) ?? 0) <= now);
+  let last: Response | null = null;
+  for (const model of ready.length ? ready : chain) {
+    const response = await post(token, { ...body, model }, timeout);
+    if (response.status !== 429) return response;
+    const wait = Number(response.headers.get("retry-after")) || 60;
+    coolingUntil.set(model, Date.now() + wait * 1000);
+    last = response;
+  }
+  return last as Response;
 }
 
 /**
