@@ -82,7 +82,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ ok: true, items: [], banks: bankList });
     }
 
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("order_items")
       .select(
         "id,product_name,quantity,unit_price,orders!inner(order_no,user_id,order_type),preorder_item_fulfillments!inner(status,paid_amount,remittance_id,catalog_snapshot,preorder_remittances(status)),products(image_url,product_series(name))",
@@ -92,6 +92,7 @@ export async function GET(request: NextRequest) {
       .is("orders.preorder_deleted_at", null)
       .in("preorder_item_fulfillments.status", ["confirmed", "arrived"])
       .order("created_at", { ascending: false });
+    if (error) throw error;
 
     const rows = (data as unknown as ItemRow[] | null) || [];
 
@@ -121,7 +122,13 @@ export async function GET(request: NextRequest) {
     });
 
     return NextResponse.json({ ok: true, items, banks: bankList });
-  } catch {
+  } catch (error) {
+    // 只記錯誤代碼/訊息，不記客人資料（不印 order_items 內容或 user_id）。
+    if (error && typeof error === "object" && "message" in error) {
+      console.error("live preorder remittance read failed", { code: (error as { code?: string }).code, message: (error as { message?: string }).message });
+    } else {
+      console.error("live preorder remittance read failed", error instanceof Error ? error.message : "unknown error");
+    }
     return NextResponse.json({ ok: false, error: "匯款資料讀取失敗，請稍後再試。" }, { status: 500 });
   }
 }

@@ -232,15 +232,18 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   // 'select'＝第一步選商品；'form'＝第二步填匯款資料（獨立畫面，不是
   // 彈窗），回上一步只是切回 'select'，不清空已勾選的商品。
   const [payStep, setPayStep] = useState<"select" | "form">("select");
+  const [payLoadError, setPayLoadError] = useState(false);
   const [banks, setBanks] = useState<Bank[]>([]);
   const [selectedBankKey, setSelectedBankKey] = useState("");
   const [bankCopied, setBankCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [payAmount, setPayAmount] = useState("");
   const [payLast5, setPayLast5] = useState("");
   const [payError, setPayError] = useState("");
   const [paySubmitting, setPaySubmitting] = useState(false);
   const [payDoneMessage, setPayDoneMessage] = useState("");
+  const [mismatchConfirm, setMismatchConfirm] = useState<{ filled: number; expected: number } | null>(null);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [photoPreview, setPhotoPreview] = useState<PhotoPreview | null>(null);
@@ -342,16 +345,27 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   }, [token]);
 
   const loadPay = useCallback(async () => {
+    // 已經有資料時（payLoaded）是背景重新整理，不要整頁蓋上「載入中」；
+    // 只有第一次完全沒資料時才顯示讀取中畫面。
     setPayLoading(true);
     try {
       const response = await fetch(`/api/live/preorder/remittance?token=${encodeURIComponent(token)}`, { cache: "no-store" });
       const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; items?: PayItem[]; banks?: Bank[] } | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款資料讀取失敗，請稍後再試。");
-      setPayItems(result.items || []);
+      const nextItems = result.items || [];
+      setPayItems(nextItems);
       setBanks(result.banks || []);
+      // 重新讀完之後，已勾選的商品如果不再是「尚未匯款」就自動取消勾選
+      // （核對中/已匯款/被刪掉都算），還是尚未匯款的保留勾選狀態。
+      setCheckedIds((prev) => {
+        const stillUnpaid = new Set(nextItems.filter((item) => item.payStatus === "unpaid").map((item) => item.id));
+        const next = new Set([...prev].filter((id) => stillUnpaid.has(id)));
+        return next.size === prev.size ? prev : next;
+      });
+      setPayLoadError(false);
       setPayLoaded(true);
     } catch {
-      setPayLoaded(true);
+      setPayLoadError(true);
     } finally {
       setPayLoading(false);
     }
@@ -360,7 +374,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   function switchTab(next: Tab) {
     setTab(next);
     if (next === "mine") loadMine();
-    if (next === "pay" && !payLoaded) loadPay();
+    if (next === "pay") loadPay();
     // 離開匯款分頁才清掉成功提示——loadPay 本身故意不清，避免剛送出
     // 成功後如果又被呼叫到會把剛設好的提示洗掉。
     if (tab === "pay" && next !== "pay") setPayDoneMessage("");
@@ -374,6 +388,15 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     document.addEventListener("visibilitychange", refreshVisibleOrders);
     return () => document.removeEventListener("visibilitychange", refreshVisibleOrders);
   }, [tab, loadMine]);
+
+  useEffect(() => {
+    if (tab !== "pay") return;
+    function refreshVisiblePay() {
+      if (document.visibilityState === "visible") void loadPay();
+    }
+    document.addEventListener("visibilitychange", refreshVisiblePay);
+    return () => document.removeEventListener("visibilitychange", refreshVisiblePay);
+  }, [tab, loadPay]);
 
   useEffect(() => {
     if (initialTab === "mine") loadMine();
@@ -510,21 +533,31 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const payBucketTotal = (status: "all" | PayStatus) =>
     payItems.filter((item) => status === "all" || item.payStatus === status).reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
 
+  function goToPayForm() {
+    if (checkedTotal <= 0) return;
+    // 進第二步自動帶入這次勾選商品的應匯總金額，客人可以自己改掉。
+    setPayAmount(String(checkedTotal));
+    setPayStep("form");
+  }
+
   function selectBank(key: string) {
     setSelectedBankKey(key);
     setBankCopied(false);
+    setCopyFailed(false);
   }
 
   async function copyBankAccount(account: string) {
     try {
       await navigator.clipboard.writeText(account);
       setBankCopied(true);
+      setCopyFailed(false);
     } catch {
-      // 複製失敗就靜默不處理，不要影響其他操作。
+      // LINE 內建瀏覽器部分手機不允許網頁複製剪貼簿，失敗時改提示手動長按。
+      setCopyFailed(true);
     }
   }
 
-  async function handleSubmitRemittance() {
+  function handleSubmitRemittance() {
     setPayError("");
     if (!checkedIds.size) {
       setPayError("請至少勾選一項商品。");
@@ -542,7 +575,16 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       setPayError("請輸入你實際匯款的正整數金額。");
       return;
     }
+    // 格式都對了，才輪到「填的金額跟應匯總金額是否一致」的確認——金額
+    // 不一樣先跳確認視窗，等客人按「確定送出」才真的送出。
+    if (Number(payAmount) !== checkedTotal) {
+      setMismatchConfirm({ filled: Number(payAmount), expected: checkedTotal });
+      return;
+    }
+    performSubmitRemittance();
+  }
 
+  async function performSubmitRemittance() {
     setPaySubmitting(true);
     try {
       const submittedIds = new Set(checkedIds);
@@ -582,7 +624,17 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [cancelTarget]);
 
+  useEffect(() => {
+    if (!mismatchConfirm) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setMismatchConfirm(null);
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [mismatchConfirm]);
+
   const mineFiltered = mineFilter ? mineItems.filter((item) => item.statusLabel === mineFilter) : mineItems;
+  const payFiltered = payItems.filter((item) => payFilter === "all" || item.payStatus === payFilter);
   const seriesCards = cards.filter(({ product }) => product.seriesId === selectedSeriesId);
 
   return (
@@ -960,7 +1012,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
             {tab === "pay" ? (
               <section className="space-y-3">
-                {payLoading ? (
+                {!payLoaded && payLoading ? (
                   <p className="py-6 text-center text-xs font-bold text-gray-400">載入中...</p>
                 ) : payStep === "form" ? (
                   (() => {
@@ -1012,7 +1064,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                               <div className="mt-2 rounded-xl border border-dashed border-penguin-peach px-3 py-2 text-sm font-bold text-penguin-gray">
                                 <p className="text-xs font-bold text-gray-400">{selectedBank.label}（{selectedBank.code}）</p>
                                 <div className="mt-1 flex items-center gap-2">
-                                  <span className="min-w-0 flex-1 break-all">{selectedBank.account}</span>
+                                  <span className="min-w-0 flex-1 select-text break-all">{selectedBank.account}</span>
                                   <button
                                     type="button"
                                     onClick={() => copyBankAccount(selectedBank.account)}
@@ -1021,6 +1073,9 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                     {bankCopied ? "已複製" : "複製帳號"}
                                   </button>
                                 </div>
+                                {copyFailed ? (
+                                  <p className="mt-1 text-[11px] font-bold text-amber-600">這支手機不能自動複製，請長按帳號複製。</p>
+                                ) : null}
                               </div>
                             ) : null}
                           </div>
@@ -1065,6 +1120,18 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                       </>
                     );
                   })()
+                ) : payLoadError ? (
+                  <div className="rounded-2xl border-2 border-red-200 bg-red-50 p-4 text-center">
+                    <h2 className="text-sm font-black text-red-600">匯款資料讀取失敗</h2>
+                    <p className="mt-1 text-xs font-bold text-red-500">可能是網路不穩，請再試一次。</p>
+                    <button
+                      type="button"
+                      onClick={() => loadPay()}
+                      className="mt-3 h-9 rounded-full bg-penguin-pink-dark px-5 text-xs font-black text-white"
+                    >
+                      重新讀取
+                    </button>
+                  </div>
                 ) : (
                   <>
                     {payDoneMessage ? (
@@ -1098,16 +1165,23 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                           <option key={status} value={status}>{PAY_FILTER_LABELS[status]}</option>
                         ))}
                       </select>
-                      {hasUnpaid ? (
+                      {(payFilter === "all" || payFilter === "unpaid") && payFiltered.some((i) => i.payStatus === "unpaid") ? (
                         <label className="ml-auto flex shrink-0 items-center gap-1.5 text-xs font-bold text-penguin-gray">
                           勾選你要匯款的商品
                           <input
                             type="checkbox"
-                            checked={payItems.filter((i) => i.payStatus === "unpaid").every((i) => checkedIds.has(i.id))}
+                            checked={payFiltered.filter((i) => i.payStatus === "unpaid").every((i) => checkedIds.has(i.id))}
                             onChange={(event) => {
-                              const unpaidIds = payItems.filter((i) => i.payStatus === "unpaid").map((i) => i.id);
+                              // 全選/全部取消只作用在「目前畫面上顯示的」尚未匯款商品，
+                              // 不動畫面上看不到的那些。
+                              const idsInView = payFiltered.filter((i) => i.payStatus === "unpaid").map((i) => i.id);
                               setPayDoneMessage("");
-                              setCheckedIds(event.target.checked ? new Set(unpaidIds) : new Set());
+                              setCheckedIds((prev) => {
+                                const next = new Set(prev);
+                                if (event.target.checked) idsInView.forEach((id) => next.add(id));
+                                else idsInView.forEach((id) => next.delete(id));
+                                return next;
+                              });
                             }}
                             className="h-4 w-4"
                           />
@@ -1116,11 +1190,10 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                     </div>
 
                     {(() => {
-                      const filtered = payItems.filter((item) => payFilter === "all" || item.payStatus === payFilter);
-                      if (!filtered.length) return <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有符合的商品</p>;
+                      if (!payFiltered.length) return <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有符合的商品</p>;
                       return (
                         <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
-                          {filtered.map((item) => (
+                          {payFiltered.map((item) => (
                             <div key={item.id} className="grid h-24 grid-cols-[56px_minmax(0,1fr)] grid-rows-[20px_minmax(0,1fr)] items-center gap-x-2 px-2 py-1 text-xs text-penguin-gray min-[361px]:grid-cols-[68px_minmax(0,1fr)] min-[361px]:gap-x-2.5 min-[361px]:px-3">
                               <div />
                               <div className="flex min-w-0 items-center justify-end gap-1.5">
@@ -1159,7 +1232,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
                         <button
                           type="button"
-                          onClick={() => checkedTotal > 0 && setPayStep("form")}
+                          onClick={goToPayForm}
                           disabled={checkedTotal <= 0}
                           className="h-11 w-full rounded-full bg-penguin-pink-dark text-sm font-black text-white shadow-md disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-400"
                         >
@@ -1217,6 +1290,33 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
               </button>
               <button type="button" onClick={handleConfirmCancel} className="h-9 flex-1 rounded-full bg-red-500 text-xs font-black text-white">
                 確定取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {mismatchConfirm ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={(event) => event.target === event.currentTarget && setMismatchConfirm(null)}>
+          <div className="w-full max-w-xs rounded-2xl bg-white p-4">
+            <h2 className="text-sm font-black text-penguin-gray">金額跟應匯不一樣</h2>
+            <p className="mt-2 text-xs font-bold text-gray-400">
+              你填的是 <span className="text-amber-600">{moneyDollar(mismatchConfirm.filled)}</span>，應匯總金額是{" "}
+              <span className="text-penguin-pink-dark">{moneyDollar(mismatchConfirm.expected)}</span>。確定要送出嗎？
+            </p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => setMismatchConfirm(null)} className="h-9 flex-1 rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray">
+                回去修改
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMismatchConfirm(null);
+                  performSubmitRemittance();
+                }}
+                className="h-9 flex-1 rounded-full bg-penguin-pink-dark text-xs font-black text-white"
+              >
+                確定送出
               </button>
             </div>
           </div>
