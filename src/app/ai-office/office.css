@@ -907,3 +907,49 @@
 
 /* 連 Staging 時的環境標示（比照主站 STAGING 徽章；正式站不顯示） */
 .office-staging-badge { position: fixed; left: 12px; top: 12px; z-index: 90; padding: 4px 12px; border: 1px solid #fcd34d; border-radius: 999px; background: rgb(254 243 199 / 95%); color: #92400e; font-size: 12px; font-weight: 900; letter-spacing: .08em; box-shadow: 0 1px 3px rgb(0 0 0 / 12%); pointer-events: none; }
+
+/* ---------- 安全停止＋換工作先問（三隻企鵝共用） ---------- */
+/* 工位徽章旁邊：停止鍵、排隊數 */
+.ai-office-badge-group { position: absolute; z-index: 7; display: flex; gap: 4px; align-items: center; transform: translate(-50%, -50%); }
+.ai-office-badge-group .ai-office-task-badge { position: relative; transform: none; }
+.ai-office-stop-badge, .ai-office-queue-count {
+    position: relative; display: inline-flex; gap: 3px; align-items: center; min-height: 27px; padding: 2px 6px;
+    border: 2px solid #845669; border-radius: 4px; box-shadow: 2px 3px 0 #62374840; white-space: nowrap;
+    font: 800 clamp(11px, 1.7cqw, 14px)/1 system-ui;
+}
+.ai-office-stop-badge { background: #fff; color: #b3263f; cursor: pointer; }
+.ai-office-stop-badge i { display: block; width: 9px; height: 9px; background: currentColor; border-radius: 1px; }
+.ai-office-stop-badge:disabled { color: #9b7f88; cursor: default; }
+.ai-office-stop-badge:focus-visible { outline: 2px solid #fff8f0; outline-offset: 2px; }
+/* 手機上按得到：看起來小、可以按的範圍放大到 44px */
+.ai-office-stop-badge::before { content: ""; position: absolute; inset: -9px -6px; }
+.ai-office-queue-count { background: #fff5e9; color: #69384b; }
+
+/* 工作視窗裡的停止鍵、停下來後的「繼續／不做了」 */
+.office-stop-button { min-height: 40px; padding: 0 16px; border: 1px solid #e0a3ad; border-radius: 10px; background: #fff; color: #b3263f; font-size: 14px; font-weight: 800; cursor: pointer; }
+.office-stop-button:disabled { border-color: #ddc9cd; color: #9b7f88; cursor: default; }
+.office-matcha-actions button.office-stop-button { border: 1px solid #e0a3ad; background: #fff; color: #b3263f; }
+.office-work-stop { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.office-work-stop > p { flex-basis: 100%; margin: 0; }
+.office-work-stop small { color: #8a6370; }
+.office-work-stop button { min-height: 40px; }
+.office-work-stop .office-small-button { margin-top: 0; }
+.office-small-button.is-quiet { border-color: #c9a3ac; background: #fff; color: #7d2343; }
+.office-work-stop button.is-quiet { border: 1px solid #c9a3ac; background: #fff; color: #7d2343; }
+.office-fill-summary .office-work-stop button:not(.is-quiet) { min-height: 44px; padding: 0 18px; border: 0; border-radius: 10px; background: #5d8a3e; color: #fff; font-weight: 800; }
+.office-fill .office-work-stop button:not(.is-quiet) { min-height: 44px; padding: 0 18px; border: 0; border-radius: 10px; background: #5d8a3e; color: #fff; font-weight: 800; }
+.office-work-stop button.is-quiet { border-radius: 10px; padding: 0 16px; font-weight: 800; }
+
+/* 選擇視窗（要停掉嗎？／手上還有工作，要怎麼做？） */
+.office-ask { position: fixed; inset: 0; margin: auto; height: fit-content; max-height: calc(100dvh - 24px); overflow: auto; width: min(440px, calc(100vw - 24px)); padding: 20px; border: 1px solid #e5bdba; border-radius: 16px; background: #fffaf6; color: #5b3041; box-shadow: 0 12px 40px rgb(80 30 50 / 25%); }
+.office-ask::backdrop { background: rgb(60 30 40 / 35%); }
+.office-ask h2 { margin: 0 0 8px; font-size: 18px; }
+.office-ask p { margin: 0 0 16px; line-height: 1.6; }
+.office-ask-actions { display: grid; gap: 8px; }
+.office-ask-button { min-height: 46px; padding: 0 16px; border-radius: 12px; font-size: 15px; font-weight: 800; cursor: pointer; }
+.office-ask-button.is-primary { border: 0; background: #be5673; color: #fff; }
+.office-ask-button.is-danger { border: 1px solid #e0a3ad; background: #fff; color: #b3263f; }
+.office-ask-button.is-quiet { border: 1px solid #d9c3c9; background: #fff; color: #6d4a56; }
+@media (max-width: 720px) {
+  .office-stop-button, .office-work-stop button { min-height: 44px; }
+}

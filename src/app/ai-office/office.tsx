@@ -8,6 +8,8 @@ import { isOfficeSkill } from "./skill-learning";
 import { emptyProfile, type WorkProfile } from "./work-profile";
 import { taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-tasks";
 import { OfficeEnvironmentContext, type OfficeEnvironment } from "./office-environment";
+import OfficeAsk from "./office-ask";
+import { requestStop, useWork } from "./office-work";
 
 const profileKey = "pinkkkuin_ai_office_work_profiles_v1";
 
@@ -93,6 +95,8 @@ function SceneActivity({ workstation, greeting, task, onOpen }: {
   workstation: Workstation; greeting?: number; task?: OfficeTask; onOpen: (task: OfficeTask) => void;
 }) {
   const progress = task?.state === "working" && task.total != null && task.total > 0 ? `${task.done ?? 0}／${task.total}` : undefined;
+  const work = useWork(workstation.id);
+  const queued = work.queue.length;
   return <>
     <div className={`ai-office-head-frame ai-office-head-frame--${workstation.id}`} aria-hidden="true">
       {greeting ? <span className="ai-office-head-art is-greeting" key={greeting} /> : <span className="ai-office-head-art" />}
@@ -100,13 +104,24 @@ function SceneActivity({ workstation, greeting, task, onOpen }: {
     {greeting && <span key={greeting} style={workstation.bubble} className="ai-office-speech-bubble" role="status" aria-label={`${workstation.name}收到你的招呼`}>
       <i /><i /><i />
     </span>}
-    {task && <button type="button" style={workstation.badge} className={`ai-office-task-badge ai-office-task-badge--${task.state}`}
+    {(task || work.busy || queued > 0) && <div className="ai-office-badge-group" style={workstation.badge}>
+    {task && <button type="button" className={`ai-office-task-badge ai-office-task-badge--${task.state}`}
       aria-label={`${workstation.name}：${taskLabels[task.state]}${progress ? ` ${progress}` : ""}，${task.title}`}
       title={task.detail} onClick={() => onOpen(task)}>
       {task.state === "working" ? <i className={task.phase === "images" ? "ai-office-photo-symbol" : "ai-office-gear-symbol"} aria-hidden="true" />
         : <span aria-hidden="true">{task.state === "review" ? "✓" : task.state === "waiting" ? "?" : "!"}</span>}
       {progress && <small aria-hidden="true">{progress}</small>}
     </button>}
+    {/* 排隊等著做的工作數 */}
+    {queued > 0 && <span className="ai-office-queue-count" role="status" aria-label={`${workstation.name}還有 ${queued} 件工作排隊`}>排隊 {queued}</span>}
+    {/* 停止鍵：手上這一件做完才停 */}
+    {work.busy && <button type="button" className="ai-office-stop-badge" disabled={work.stopping}
+      aria-label={work.stopping ? `${workstation.name}做完這一件就停` : `停止${workstation.name}的工作：${work.summary}`}
+      title={work.stopping ? "做完這一件就停…" : `停止：${work.summary}（做完手上這一件才停）`}
+      onClick={() => requestStop(workstation.id)}>
+      <i aria-hidden="true" />{work.stopping ? "停止中" : "停"}
+    </button>}
+    </div>}
   </>;
 }
 
@@ -279,6 +294,7 @@ export default function Office({ environment }: { environment: OfficeEnvironment
           })}
           <TodoBoard />
         </div>
+        <OfficeAsk />
         <ConversationPanel workstation={selected} stations={namedWorkstations} profiles={profiles}
           onSaveProfile={saveProfile} onClose={closeChat} onTaskChange={updateIndicator} taskRequest={taskRequest} />
       </div>

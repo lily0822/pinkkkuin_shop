@@ -8,6 +8,7 @@ import { checkParcel, newId, parseOrderText, readyToSend, withoutBarcodes, type 
 import { cancelQueue, clearResults, resumeFill, startFill, statusLabels, useFillRun, type FillResult } from "./matcha-fill-runner";
 import { TrashIcon } from "./office-batch-list";
 import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
+import { askBeforeNewWork, requestStop, scheduleWork, useWork } from "./office-work";
 
 // 📦 箱箱 第 2 步：集運單確認表。貼上訂單文字（聊天框）或上傳廠商表格 → 用固定規則
 // 整理成一張張包裹卡片 → 使用者核對、修改 → 按「確認送出」才交給雲端機器人填好購運。
@@ -54,6 +55,26 @@ function Shot({ src, alt }: { src: string; alt: string }) {
   );
 }
 
+/** 停止鍵：手上這個包裹填完（或試填完）就停。 */
+function StopButton({ stopping }: { stopping: boolean }) {
+  return (
+    <button type="button" className="office-stop-button" disabled={stopping} onClick={() => requestStop("matcha")}>
+      {stopping ? "做完這一件就停…" : "停止"}
+    </button>
+  );
+}
+
+/** 停下來之後：還沒填的包裹可以「繼續」或「不做了」。 */
+function StoppedActions({ count }: { count: number }) {
+  return (
+    <div className="office-work-stop">
+      <p className="office-matcha-note is-warn">已停止：還有 {count} 個包裹沒填。</p>
+      <button type="button" onClick={resumeFill}>繼續</button>
+      <button type="button" className="is-quiet" onClick={cancelQueue}>不做了</button>
+    </div>
+  );
+}
+
 const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) => void; taskRequest?: OfficeTaskRequest }>(function MatchaFill({ onTask, taskRequest }, ref) {
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [tryOnly, setTryOnly] = useState(true);
@@ -65,6 +86,7 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
   const fileBox = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const run = useFillRun();
+  const work = useWork("matcha");
 
   // 點工位上的箱箱徽章：打開確認表
   if (taskRequest?.workstation === "matcha" && taskRequest.sequence !== seenRequest) {
@@ -90,12 +112,13 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
   const failedCount = run.results.filter((result) => result.status === "failed" || result.status === "notfound").length;
   useEffect(() => {
     if (run.running) onTask({ id: "matcha-fill", state: "working", kind: "import", title: "填集運單中", detail: run.label, sources: [], done: run.done, total: run.total });
+    else if (run.stopped && run.queue.length) onTask({ id: "matcha-fill", state: "issue", kind: "import", title: "集運單停下來了", detail: `還有 ${run.queue.length} 個包裹沒填，點這裡選「繼續」或「不做了」`, sources: [] });
     else if (run.needLogin) onTask({ id: "matcha-fill", state: "waiting", kind: "question", title: "等你輸入驗證碼", detail: "好購運登入失效，登入後會接著填", sources: [] });
     else if (run.finishedAt && failedCount) onTask({ id: "matcha-fill", state: "issue", kind: "import", title: "集運單有沒填成功的", detail: `${failedCount} 個包裹要處理`, sources: [] });
     else if (run.finishedAt) onTask({ id: "matcha-fill", state: "review", kind: "import", title: "集運單填好了", detail: "點這裡看結果和截圖", sources: [] });
     else if (parcelCount) onTask({ id: "matcha-fill", state: "review", kind: "import", title: "集運單待確認", detail: `${parcelCount} 個包裹，點這裡打開確認表`, sources: [] });
     else onTask(undefined);
-  }, [run.running, run.needLogin, run.label, run.done, run.total, run.finishedAt, failedCount, parcelCount, onTask]);
+  }, [run.running, run.stopped, run.queue.length, run.needLogin, run.label, run.done, run.total, run.finishedAt, failedCount, parcelCount, onTask]);
 
   const lookup = useCallback(async (list: Parcel[]) => {
     const jans = [...new Set(list.flatMap((parcel) => parcel.items.filter((row) => row.jan && !row.url).map((row) => row.jan!)))];
@@ -196,8 +219,24 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
         setNotice({ tone: "warn", text: "這個表格裡有像信用卡號的數字，箱箱不讀。請拿掉後再上傳。" });
         return;
       }
-      const reply = addParsed(text);
-      setNotice(reply ? { tone: "ok", text: `${reply}核對沒問題再按最下面的「確認送出」。` } : { tone: "warn", text: "這個表格看不懂：需要有條碼（条形码）欄，或照「集運倉填寫範本」的欄位。" });
+      if (!parseOrderText(text)) {
+        setNotice({ tone: "warn", text: "這個表格看不懂：需要有條碼（条形码）欄，或照「集運倉填寫範本」的欄位。" });
+        return;
+      }
+      // 箱箱正在填別的包裹：先問要停掉、排在後面還是取消
+      const choice = await askBeforeNewWork("matcha", "箱箱", `整理廠商表格「${file.name}」`);
+      if (!choice) return;
+      const apply = () => {
+        const reply = addParsed(text);
+        setNotice(reply ? { tone: "ok", text: `${reply}核對沒問題再按最下面的「確認送出」。` } : null);
+      };
+      if (choice === "queue") {
+        setNotice({ tone: "ok", text: "廠商表格排在後面：目前的包裹填完，會自動整理進確認表。" });
+        scheduleWork("matcha", "queue", { summary: `整理廠商表格「${file.name}」`, start: apply });
+      } else {
+        if (choice === "replace") requestStop("matcha", false);
+        apply();
+      }
     } catch (error) {
       setNotice({ tone: "warn", text: error instanceof Error ? error.message : "檔案讀不出來。" });
     } finally {
@@ -258,8 +297,10 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
         </p>
         <div className="office-matcha-actions">
           {!!parcels.length && <button type="button" onClick={() => setOpen(true)}>打開確認表</button>}
-          <button type="button" className="is-quiet" disabled={run.running} onClick={() => fileBox.current?.click()}>上傳廠商表格</button>
+          {run.running && <StopButton stopping={work.stopping} />}
+          <button type="button" className="is-quiet" onClick={() => fileBox.current?.click()}>上傳廠商表格</button>
         </div>
+        {run.stopped && !run.running && run.queue.length > 0 && <StoppedActions count={run.queue.length} />}
       </section>
 
       {open && (
@@ -277,7 +318,7 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
         </header>
       <section className="office-fill" aria-label="集運單確認表">
         <div className="office-matcha-actions">
-          <button type="button" className="is-quiet" disabled={run.running} onClick={() => fileBox.current?.click()}>上傳廠商表格</button>
+          <button type="button" className="is-quiet" onClick={() => fileBox.current?.click()}>上傳廠商表格</button>
           {!!parcels.length && <button type="button" className="is-quiet" disabled={run.running} onClick={() => { setParcels([]); clearResults(); setNotice(null); }}>清空確認表</button>}
         </div>
         {looking && <p className="office-matcha-note" role="status">正在查商品連結…</p>}
@@ -379,6 +420,7 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
           </section>
         )}
 
+        {run.stopped && !run.running && run.queue.length > 0 && <StoppedActions count={run.queue.length} />}
         {run.needLogin && !run.running && (
           <div className="office-matcha-actions">
             <p className="office-matcha-note is-warn">好購運登入失效，還有 {run.queue.length} 個包裹沒填。請在下面輸入驗證碼登入，登入成功會自動接著填。</p>
@@ -395,6 +437,7 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
             </label>
             {blocked > 0 && <p className="office-matcha-note is-warn">還有 {blocked} 個勾選的包裹有黃色的地方，請補好或取消勾選。</p>}
             <div className="office-matcha-actions">
+              {run.running && <StopButton stopping={work.stopping} />}
               <button type="button" disabled={run.running || run.needLogin || looking || !ready.length || blocked > 0} onClick={submit}>
                 {run.running ? "箱箱填寫中…（可以縮小）" : looking ? "還在查商品連結…" : `確認送出（${ready.length} 個包裹${tryOnly ? "，試填" : ""}）`}
               </button>

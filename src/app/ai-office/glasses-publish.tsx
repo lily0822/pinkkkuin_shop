@@ -11,7 +11,8 @@ import { postToChat } from "./office-chat-bus";
 import { OFFICE_BACKEND_URL, officeBackendName, useOfficeEnvironment } from "./office-environment";
 import OfficeBatchList, { deleteOfficeBatch } from "./office-batch-list";
 import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
-import { runPublish, usePublishRuns } from "./office-publish-runner";
+import { dropRest, markQueued, runPublish, usePublishRuns } from "./office-publish-runner";
+import { askBeforeNewWork, requestStop, scheduleWork, useWork } from "./office-work";
 
 // 👓 糯糯：上架員。
 // 1. 列出莓莓交來的批次單（聊天框上方）。
@@ -42,6 +43,31 @@ const digits = (value: string) => value.replace(/[^\d]/g, "");
 const isInt = (value: string, min = 0) => /^\d+$/.test(value.trim()) && Number(value) >= min;
 // 上架中的批次單超過這麼久沒有進度、這個分頁也沒在跑，就當作上次中斷了
 const STALE_MS = 45_000;
+
+/**
+ * 開始（或繼續）上架一張批次單。糯糯正在上架別張時先問：停掉舊的先做新的／排在後面／取消。
+ * prepare：真的要做時才跑的準備（例如按「確認上架」時先建好系列、存上架清單），回傳要上架的批次單。
+ * 取消時回傳 false，什麼都不做。
+ */
+async function publishWithAsk(batch: OfficeBatch, newSummary: string, prepare?: () => Promise<OfficeBatch>) {
+  const choice = await askBeforeNewWork("glasses", "糯糯", newSummary);
+  if (!choice) return false;
+  const target = prepare ? await prepare() : batch;
+  if (choice !== "now") markQueued(target);
+  scheduleWork("glasses", choice, { summary: `${batchLabel(target)} 上架`, start: () => runPublish(target) });
+  return true;
+}
+
+/** 上架停下來的批次單：「繼續」「不做了」兩個按鈕。 */
+function ResumeButtons({ batch, left }: { batch: OfficeBatch; left: number }) {
+  const [busy, setBusy] = useState(false);
+  return <>
+    <button type="button" className="office-primary" disabled={busy}
+      onClick={() => void publishWithAsk(batch, `繼續${batchLabel(batch)}（剩 ${left} 件）`)}>繼續</button>
+    <button type="button" className="office-text-button" disabled={busy}
+      onClick={() => { setBusy(true); void dropRest(batch).finally(() => setBusy(false)); }}>不做了</button>
+  </>;
+}
 
 // ---------- 畫面狀態：商品表開著哪張、看過哪些結果 ----------
 
@@ -771,6 +797,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [picker, setPicker] = useState("");
   const run = usePublishRuns()[batch.id];
+  const work = useWork("glasses");
   const running = Boolean(run?.running);
   const busy = starting ? "準備上架…" : run?.label ?? "";
   const message = localMessage || (!running ? run?.message ?? "" : "");
@@ -902,36 +929,41 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
     setStarting(true);
     setMessage("");
     try {
-      const series = type !== "preorder" ? null : plan.mode === "existing" ? { mode: "existing", id: plan.existingId } : {
-        // 折數一律沒有、啟用一律先不啟用（系列設定卡不問）
-        mode: "new", name: plan.name, ipTagIds: plan.ipTagIds, deadline: plan.deadline,
-        japanShipYear: plan.shipYear, japanShipMonth: plan.shipMonth, preorderType: plan.preorderType,
-        discountRate: null, isActive: false,
-      };
-      const { batch: started } = await batchAction({
-        action: "publish-start", id: batch.id, productType: type, exchangeRate: Number(form.rate), series,
-        items: included.map((product) => {
-          const item = form.items[product.id];
-          return {
-            productId: product.id, name: item.name.trim(), jpy: item.jpy || null, cost: type === "preorder" ? (costFor(item) || null) : (item.cost || null),
-            twd: item.twd, limit: item.limit || null, quantity: item.quantity || null, ipTagIds: item.ipTagIds, categoryTagIds: item.categoryTagIds,
-            // 照勾選順序送出，第一張是主圖
-            description: item.description, images: item.images.filter((image) => product.images.includes(image)), allowDuplicate: item.allowDuplicate,
-            ...(product.variants?.length && item.variants ? { variants: item.variants.map((variant) => ({
-              key: variant.key, name: variant.name.trim(), jpy: variant.jpy || null, cost: variantCost(variant) || null,
-              twd: variant.twd, quantity: variant.quantity || null, image: variant.image,
-            })) } : {}),
-          };
-        }),
-      });
-      try { localStorage.removeItem(formKey(batch.id)); } catch { /* 不影響上架 */ }
-      // 上架迴圈交給背景跑，商品表縮小或關掉都不會停
-      void runPublish(started);
+      // 上架迴圈交給背景跑，商品表縮小或關掉都不會停；正在上架別張時先問要怎麼做
+      await publishWithAsk(batch, `${batchLabel(batch)} 上架 ${included.length} 件`, () => startPublishing());
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "上架沒有開始，請再試一次。");
     } finally {
       setStarting(false);
     }
+  }
+
+  async function startPublishing() {
+    if (!form || !type) throw new Error("上架設定還沒準備好。");
+    const series = type !== "preorder" ? null : plan.mode === "existing" ? { mode: "existing", id: plan.existingId } : {
+      // 折數一律沒有、啟用一律先不啟用（系列設定卡不問）
+      mode: "new", name: plan.name, ipTagIds: plan.ipTagIds, deadline: plan.deadline,
+      japanShipYear: plan.shipYear, japanShipMonth: plan.shipMonth, preorderType: plan.preorderType,
+      discountRate: null, isActive: false,
+    };
+    const { batch: started } = await batchAction({
+      action: "publish-start", id: batch.id, productType: type, exchangeRate: Number(form.rate), series,
+      items: included.map((product) => {
+        const item = form.items[product.id];
+        return {
+          productId: product.id, name: item.name.trim(), jpy: item.jpy || null, cost: type === "preorder" ? (costFor(item) || null) : (item.cost || null),
+          twd: item.twd, limit: item.limit || null, quantity: item.quantity || null, ipTagIds: item.ipTagIds, categoryTagIds: item.categoryTagIds,
+          // 照勾選順序送出，第一張是主圖
+          description: item.description, images: item.images.filter((image) => product.images.includes(image)), allowDuplicate: item.allowDuplicate,
+          ...(product.variants?.length && item.variants ? { variants: item.variants.map((variant) => ({
+            key: variant.key, name: variant.name.trim(), jpy: variant.jpy || null, cost: variantCost(variant) || null,
+            twd: variant.twd, quantity: variant.quantity || null, image: variant.image,
+          })) } : {}),
+        };
+      }),
+    });
+    try { localStorage.removeItem(formKey(batch.id)); } catch { /* 不影響上架 */ }
+    return started;
   }
 
   async function discard() {
@@ -1141,12 +1173,18 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
         <footer className="office-publish-foot">
           {message && <p role="status" className="office-publish-message">{message}</p>}
           {busy && <p role="status" className="office-publish-message">{busy}</p>}
+          {run?.queued && !running && <p role="status" className="office-publish-message">排隊中：等前一張批次單上架完，會自動接著上架。</p>}
           <div className="office-publish-actions">
             {batch.status !== "publishing" && batch.status !== "done" && <button type="button" className="office-text-button" disabled={Boolean(busy)} onClick={() => void discard()}>刪除批次單</button>}
             <a className="office-text-button" href={OFFICE_BACKEND_URL[environment]} target="_blank" rel="noreferrer">到{officeBackendName(environment)}確認</a>
+            {running && !starting && (
+              <button type="button" className="office-stop-button" disabled={work.stopping} onClick={() => requestStop("glasses")}>
+                {work.stopping ? "做完這一件就停…" : "停止上架"}
+              </button>
+            )}
             {batch.status === "publishing" && !busy
-              ? <button type="button" className="office-primary" onClick={() => void runPublish(batch)}>繼續上架</button>
-              : batch.status !== "done" && <button type="button" className="office-primary" disabled={!ready} onClick={() => void confirm()}>
+              ? !run?.queued && <ResumeButtons batch={batch} left={(batch.publish?.items ?? []).filter((item) => !results[item.productId]?.ok).length} />
+              : batch.status !== "done" && !running && <button type="button" className="office-primary" disabled={!ready} onClick={() => void confirm()}>
                 確認上架{included.length ? `（${included.length} 筆）` : ""}
               </button>}
           </div>
@@ -1304,7 +1342,9 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
 
   const progressOf = (batch: OfficeBatch) => ({ done: Object.values(batch.publish?.results ?? {}).filter((result) => result.ok).length, total: batch.publish?.items.length ?? 0 });
   // 這個分頁沒在跑、而且好一陣子沒有進度＝上次關掉分頁或重新整理時中斷了
-  const interrupted = (batch: OfficeBatch) => batch.status === "publishing" && !runs[batch.id]?.running && now - new Date(batch.updatedAt).getTime() > STALE_MS;
+  // 使用者按停止停下來的，馬上算；排在別張後面的不算
+  const interrupted = (batch: OfficeBatch) => batch.status === "publishing" && !runs[batch.id]?.running && !runs[batch.id]?.queued
+    && (Boolean(runs[batch.id]?.stopped) || now - new Date(batch.updatedAt).getTime() > STALE_MS);
 
   // 點工位上的徽章時，直接打開那張批次單
   const requested = taskRequest?.workstation === "glasses" && taskRequest.sequence !== seenRequest ? batches.find((batch) => batch.id === taskRequest.id) : undefined;
@@ -1315,13 +1355,14 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
   }
 
   const waiting = queue.filter((batch) => batch.status === "ready");
-  const publishing = queue.find((batch) => batch.status === "publishing" && !interrupted(batch));
+  // 這個分頁正在跑的優先；排在後面還沒開始的不算上架中
+  const publishing = queue.find((batch) => runs[batch.id]?.running) ?? queue.find((batch) => batch.status === "publishing" && !interrupted(batch) && !runs[batch.id]?.queued);
   const stopped = queue.find(interrupted);
   const finished = queue.find((batch) => (batch.status === "done" || batch.status === "failed") && batch.completedAt && !seen.includes(resultKey(batch)));
   const failed = queue.find((batch) => batch.status === "failed");
   const progress = publishing ? progressOf(publishing) : null;
   const badgeKey = publishing ? `w:${publishing.id}:${progress?.done}/${progress?.total}`
-    : stopped ? `s:${stopped.id}` : finished ? `f:${finished.id}:${finished.status}` : failed ? `i:${failed.id}`
+    : stopped ? `s:${stopped.id}:${runs[stopped.id]?.stopped ? 1 : 0}` : finished ? `f:${finished.id}:${finished.status}` : failed ? `i:${failed.id}`
     : waiting.length ? `r:${waiting.map((batch) => batch.id).join(",")}` : "";
   useEffect(() => {
     if (publishing && progress) {
@@ -1329,7 +1370,9 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
         sources: publishing.sourceUrls, done: progress.done, total: progress.total });
     } else if (stopped) {
       const { done, total } = progressOf(stopped);
-      onTask({ id: stopped.id, state: "issue", kind: "import", title: `${batchLabel(stopped)} 上架中斷`, detail: `上次上架到 ${done}/${total} 中斷，點這裡繼續`, sources: stopped.sourceUrls });
+      onTask(runs[stopped.id]?.stopped
+        ? { id: stopped.id, state: "issue", kind: "import", title: `${batchLabel(stopped)} 上架停下來了`, detail: `上架了 ${done}/${total} 件，點這裡選「繼續」或「不做了」`, sources: stopped.sourceUrls }
+        : { id: stopped.id, state: "issue", kind: "import", title: `${batchLabel(stopped)} 上架中斷`, detail: `上次上架到 ${done}/${total} 中斷，點這裡繼續`, sources: stopped.sourceUrls });
     } else if (finished) {
       const { done, total } = progressOf(finished);
       onTask(finished.status === "done"
@@ -1361,7 +1404,7 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
           const plan = planOf(batch);
           const asking = batch.status === "ready" && plan.step !== "done" && !publishStarted(batch);
           const label = batch.status === "publishing"
-            ? interrupted(batch) ? "上架中斷" : `上架中 ${done}/${total}`
+            ? runs[batch.id]?.queued ? "排隊中" : interrupted(batch) ? (runs[batch.id]?.stopped ? "已停止" : "上架中斷") : `上架中 ${done}/${total}`
             : asking && plan.step !== "type" ? "設定中" : batchStatusLabels[batch.status];
           return (
             <button type="button" className="office-batch-card" onClick={() => open(batch)}>
@@ -1376,8 +1419,9 @@ export default function GlassesPublish({ onTask, taskRequest }: { onTask: (task?
           const { done, total } = progressOf(batch);
           return (
             <div key={`stop-${batch.id}`} className="office-chat-message assistant office-resume" role="alert">
-              <p>{batchLabel(batch)} 上次上架到 {done}/{total} 中斷，要繼續嗎？（只會跑還沒成功的）</p>
-              <button type="button" className="office-primary" onClick={() => void runPublish(batch)}>繼續</button>
+              <p>{runs[batch.id]?.stopped ? `${batchLabel(batch)} 已停止：上架了 ${done}/${total} 件。要繼續上架剩下的，還是不做了？`
+                : `${batchLabel(batch)} 上次上架到 ${done}/${total} 中斷，要繼續嗎？（只會跑還沒成功的）`}</p>
+              <ResumeButtons batch={batch} left={total - done} />
             </div>
           );
         })}

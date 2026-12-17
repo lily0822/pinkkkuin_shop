@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { postToChat } from "./office-chat-bus";
 import type { Parcel } from "./matcha-parsers";
+import { listLeft, registerStopper, releaseQueue, reportWork } from "./office-work";
 
 // 📦 箱箱的填集運單迴圈（一個包裹一個請求）。放在模組層級：箱箱的視窗縮小、
 // 切到其他企鵝都會繼續跑；只有整個辦公室分頁關掉或重新整理才會停。
@@ -25,6 +26,10 @@ export type FillRun = {
   running: boolean;
   // 等使用者輸入驗證碼重新登入
   needLogin: boolean;
+  // 按了停止：手上這個包裹填完（或試填完）就停
+  stopping: boolean;
+  // 使用者按停止停下來的（queue 裡是沒填的包裹，等「繼續」或「不做了」）
+  stopped: boolean;
   tryOnly: boolean;
   label: string;
   done: number;
@@ -39,14 +44,23 @@ export type FillRun = {
 const API = "/api/ai-office/matcha/fill";
 
 let run: FillRun = {
-  running: false, needLogin: false, tryOnly: true, label: "", done: 0, total: 0, queue: [], results: [], finishedAt: 0, loginRequest: 0,
+  running: false, needLogin: false, stopping: false, stopped: false, tryOnly: true, label: "", done: 0, total: 0, queue: [], results: [], finishedAt: 0, loginRequest: 0,
 };
 const listeners = new Set<() => void>();
 
 function set(changes: Partial<FillRun>) {
   run = { ...run, ...changes };
   listeners.forEach((listener) => listener());
+  reportWork("matcha", {
+    busy: run.running,
+    stopping: run.running && run.stopping,
+    summary: run.running ? `集運單${run.tryOnly ? "試填" : "填寫"}，${run.total} 個包裹剩 ${run.queue.length} 個` : "",
+  });
 }
+
+registerStopper("matcha", () => {
+  if (run.running && !run.stopping) set({ stopping: true });
+});
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -96,10 +110,22 @@ function record(result: FillResult) {
 }
 
 async function loop() {
-  set({ running: true, needLogin: false });
+  set({ running: true, needLogin: false, stopping: false, stopped: false });
+  releaseQueue("matcha");
   window.addEventListener("beforeunload", warnBeforeLeave);
   try {
+    let doneThisTime = 0;
     while (run.queue.length) {
+      // 按了停止：上一個包裹已經填完（或試填完），剩下的不填
+      if (run.stopping) {
+        const left = run.queue.map((parcel) => parcel.tracking || "（沒有單號）");
+        set({ stopped: true, label: "" });
+        postToChat("matcha", {
+          kind: "fill",
+          text: `集運單${run.tryOnly ? "試填" : "填寫"}已停止：這次做完 ${doneThisTime} 個包裹，還有 ${left.length} 個沒填：\n${listLeft(left)}\n在確認表裡按「繼續」接著填，或按「不做了」丟掉剩下的。`,
+        });
+        return;
+      }
       const [parcel, ...rest] = run.queue;
       set({ label: `${run.tryOnly ? "試填" : "填寫"}中 ${run.done + 1}／${run.total}：${parcel.tracking}` });
       let outcome: Awaited<ReturnType<typeof fillOne>>;
@@ -115,6 +141,7 @@ async function loop() {
         return;
       }
       record({ parcelId: parcel.id, tracking: parcel.tracking, status: outcome.status, reason: outcome.reason, log: outcome.log, screenshot: outcome.screenshot, at: Date.now() });
+      doneThisTime += 1;
       set({ queue: rest, done: run.done + 1 });
     }
     const counts = summary(run.results);
@@ -126,34 +153,44 @@ async function loop() {
     await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "notify", ...counts }) }).catch(() => undefined);
     set({ finishedAt: Date.now() });
   } finally {
-    set({ running: false, label: "" });
+    set({ running: false, stopping: false, label: "" });
     window.removeEventListener("beforeunload", warnBeforeLeave);
   }
 }
 
-/** 按下「確認送出」：依序填這些包裹。正在跑的時候不會重複開始。 */
+/**
+ * 按下「確認送出」：依序填這些包裹。正在跑的時候不會重複開始。
+ * 之前停下來還沒填的包裹如果也在裡面，排在新的後面（先做新的）。
+ */
 export function startFill(parcels: Parcel[], tryOnly: boolean) {
   if (run.running || !parcels.length) return;
+  const leftover = new Set(run.stopped || run.needLogin ? run.queue.map((parcel) => parcel.id) : []);
+  const ordered = [...parcels.filter((parcel) => !leftover.has(parcel.id)), ...parcels.filter((parcel) => leftover.has(parcel.id))];
   const ids = new Set(parcels.map((parcel) => parcel.id));
   set({
-    tryOnly, queue: parcels, done: 0, total: parcels.length, needLogin: false,
+    tryOnly, queue: ordered, done: 0, total: ordered.length, needLogin: false, stopped: false,
     results: run.results.filter((result) => !ids.has(result.parcelId)),
   });
   void loop();
 }
 
-/** 重新登入好購運之後，接著填剩下的包裹。 */
+/** 停下來（或重新登入好購運）之後，接著填剩下的包裹。 */
 export function resumeFill() {
-  if (run.running || !run.needLogin || !run.queue.length) return;
+  if (run.running || !(run.needLogin || run.stopped) || !run.queue.length) return;
   void loop();
 }
 
+/** 「不做了」／「先不要填了」：丟掉還沒填的包裹（確認表裡的包裹還在）。 */
 export function cancelQueue() {
   if (run.running) return;
-  set({ queue: [], needLogin: false, total: run.done });
+  const dropped = run.queue.length;
+  const wasStopped = run.stopped;
+  set({ queue: [], needLogin: false, stopped: false, total: run.done });
+  if (wasStopped && dropped) postToChat("matcha", { text: `剩下的 ${dropped} 個包裹不填了（確認表裡的資料還在，之後可以再按「確認送出」）。` });
+  releaseQueue("matcha");
 }
 
 export function clearResults() {
   if (run.running) return;
-  set({ results: [], done: 0, total: 0, queue: [], needLogin: false, finishedAt: 0 });
+  set({ results: [], done: 0, total: 0, queue: [], needLogin: false, stopped: false, finishedAt: 0 });
 }

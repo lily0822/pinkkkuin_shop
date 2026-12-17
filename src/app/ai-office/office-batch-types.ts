@@ -13,7 +13,8 @@ export const batchStatusLabels: Record<OfficeBatchStatus, string> = {
   failed: "失敗",
 };
 
-export type OfficeSourceStatus = "pending" | "done" | "failed";
+// skipped：採集停下來後按「不做了」，這個網址沒有抓
+export type OfficeSourceStatus = "pending" | "done" | "failed" | "skipped";
 
 export type OfficeSource = {
   url: string;

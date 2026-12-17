@@ -1,25 +1,17 @@
 "use client";
 
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useEffect, useState } from "react";
 import { batchAction, useOfficeBatches } from "./office-batches-client";
-import { batchLabel, batchStatusLabels, OFFICE_BATCH_URL_LIMIT, type OfficeBatch, type OfficeSource } from "./office-batch-types";
+import { batchLabel, batchStatusLabels, type OfficeBatch, type OfficeSource } from "./office-batch-types";
 import type { OfficeTask } from "./office-tasks";
-import { postToChat } from "./office-chat-bus";
 import OfficeBatchList from "./office-batch-list";
+import { postToChat } from "./office-chat-bus";
+import { handOver, runCollect, skipRest, useCollectRun } from "./strawberry-runner";
+import { askBeforeNewWork, requestStop, scheduleWork, useWork } from "./office-work";
 
 // 🍓 莓莓：採集員。聊天框貼網址 → 建一張批次單 → 一個網址一個網址用程式抓
 // → 品名一次整批翻譯 → 交給糯糯。交出去之後馬上可以接下一批。
-
-export type CollectReport = { batch: OfficeBatch | null; text: string };
-export type CollectHandle = { collect: (urls: string[]) => Promise<CollectReport> };
-
-const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
-
-/** 交給糯糯時，糯糯的聊天紀錄也記一筆（跟其他訊息照時間排）。 */
-function handOver(batch: OfficeBatch) {
-  if (!batch.products.length) return;
-  postToChat("glasses", { text: `莓莓交來 ${batchLabel(batch)}：${batch.products.length} 件商品。點上面的批次單開始設定。` });
-}
+// 採集迴圈在 strawberry-runner.ts（模組層級），這裡只負責畫批次單和按鈕。
 
 function shortUrl(url: string) {
   try {
@@ -35,15 +27,18 @@ function sourceLabel(source: OfficeSource, working: boolean) {
   if (working) return "處理中";
   if (source.status === "pending") return "排隊中";
   if (source.status === "failed") return "失敗";
+  if (source.status === "skipped") return "沒抓";
   return source.count ? `完成 ${source.count} 筆` : "完成";
 }
 
 export function summarize(batch: OfficeBatch) {
   const failed = batch.sources.filter((source) => source.status === "failed");
+  const skipped = batch.sources.filter((source) => source.status === "skipped").length;
   const lines = [
     batch.products.length
       ? `${batchLabel(batch)} 採集完成：${batch.products.length} 件商品，已交給糯糯。`
       : `${batchLabel(batch)} 沒有抓到商品。`,
+    skipped ? `停止後不做了：${skipped} 個網址沒抓。` : "",
     ...failed.slice(0, 4).map((source) => `✗ ${shortUrl(source.url)}：${source.reason}`),
     failed.some((source) => source.needsHtml) ? "抓不到的網址，可以在上面的進度卡片按「上傳另存的網頁」補抓。" : "",
     batch.products.some((product) => !product.translated) ? "有品名沒翻譯成功，先保留日文，糯糯那邊會標黃色。" : "",
@@ -51,62 +46,54 @@ export function summarize(batch: OfficeBatch) {
   return lines.filter(Boolean).join("\n");
 }
 
-export default function StrawberryCollect({ ref, onTask }: { ref?: Ref<CollectHandle>; onTask: (task?: OfficeTask) => void }) {
+export default function StrawberryCollect({ onTask }: { onTask: (task?: OfficeTask) => void }) {
   const { batches } = useOfficeBatches();
-  const [running, setRunning] = useState<Record<string, string>>({});
+  const collect = useCollectRun();
+  const work = useWork("strawberry");
+  const [uploading, setUploading] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
-  const runningRef = useRef(new Set<string>());
+  const running: Record<string, string> = { ...collect.running, ...uploading };
 
   // 還沒處理完的（採集中／待上架／上架中／失敗）列在清單；已完成的收進「已完成」
   const pending = batches.filter((batch) => batch.status !== "done");
   const finished = batches.filter((batch) => batch.status === "done");
+  const doneOf = (batch: OfficeBatch) => batch.sources.filter((source) => source.status !== "pending").length;
 
-  async function run(start: OfficeBatch) {
-    if (runningRef.current.has(start.id)) return start;
-    runningRef.current.add(start.id);
-    let batch = start;
-    try {
-      for (let step = 0; step < OFFICE_BATCH_URL_LIMIT + 4; step += 1) {
-        const next = batch.sources.find((source) => source.status === "pending");
-        if (!next) break;
-        setRunning((current) => ({ ...current, [batch.id]: next.url }));
-        if (step > 0) await pause(700);
-        batch = (await batchAction({ action: "extract", id: batch.id, url: next.url })).batch;
-      }
-      setRunning((current) => ({ ...current, [batch.id]: "finish" }));
-      if (batch.status === "collecting") {
-        batch = (await batchAction({ action: "finish", id: batch.id })).batch;
-        if (batch.status === "ready") handOver(batch);
-      }
-      return batch;
-    } finally {
-      runningRef.current.delete(start.id);
-      setRunning((current) => {
-        const next = { ...current };
-        delete next[start.id];
-        return next;
-      });
-    }
+  /** 繼續抓停下來的批次單：別的批次單正在抓時，先問要怎麼做。 */
+  async function resume(batch: OfficeBatch) {
+    const left = batch.sources.length - doneOf(batch);
+    const choice = await askBeforeNewWork("strawberry", "莓莓", `繼續${batchLabel(batch)}（剩 ${left} 個網址）`);
+    if (!choice) return;
+    setNotice("");
+    scheduleWork("strawberry", choice, {
+      summary: `繼續${batchLabel(batch)}，剩 ${left} 個網址`,
+      start: () => runCollect(batch).then((result) => { if (!result.stopped) setNotice(summarize(result.batch)); })
+        .catch((error) => setNotice(error instanceof Error ? error.message : "採集中斷。")),
+    });
   }
 
-  useImperativeHandle(ref, () => ({
-    collect: async (urls) => {
-      const { batch } = await batchAction({ action: "create", urls });
-      const done = await run(batch);
-      return { batch: done, text: summarize(done) };
-    },
-  }));
+  async function giveUp(batch: OfficeBatch) {
+    setNotice("");
+    try {
+      const text = summarize(await skipRest(batch));
+      setNotice(text);
+      postToChat("strawberry", { text });
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "沒有成功，請再按一次「不做了」。");
+    }
+  }
 
   async function uploadHtml(batch: OfficeBatch, source: OfficeSource, file: File | undefined) {
     if (!file) return;
     if (file.size > 3_000_000) { setNotice("網頁檔不能超過 3 MB。"); return; }
     setNotice("");
-    setRunning((current) => ({ ...current, [batch.id]: source.url }));
+    setUploading((current) => ({ ...current, [batch.id]: source.url }));
+    let continueWith: OfficeBatch | null = null;
     try {
       const { batch: updated } = await batchAction({ action: "extract", id: batch.id, url: source.url, html: await file.text() });
       const result = updated.sources.find((item) => item.url === source.url);
       if (result?.status === "failed") setNotice(`還是讀不到：${result.reason}`);
-      else if (updated.status === "collecting" && !runningRef.current.has(updated.id)) await run(updated);
+      else if (updated.status === "collecting" && !collect.running[updated.id]) continueWith = updated;
       else {
         setNotice(`已補抓 ${result?.count ?? 0} 筆，${updated.status === "ready" ? "已交給糯糯" : "批次還在採集中"}。`);
         if (updated.status === "ready" && batch.status !== "ready") handOver(updated);
@@ -114,25 +101,31 @@ export default function StrawberryCollect({ ref, onTask }: { ref?: Ref<CollectHa
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "上傳失敗，請再試一次。");
     } finally {
-      setRunning((current) => {
+      setUploading((current) => {
         const next = { ...current };
         delete next[batch.id];
         return next;
       });
     }
+    // 補完這個網址後批次還在採集中：照「繼續」的方式接著抓剩下的
+    if (continueWith) await resume(continueWith);
   }
 
-  // 工位上的小徽章：採集中顯示進度；有網址等你補 HTML 時顯示「需要處理」
-  const collecting = batches.find((batch) => batch.status === "collecting");
+  // 工位上的小徽章：這個分頁正在採集時顯示進度；停下來（或上次中斷）、有網址等你補 HTML 時顯示「需要處理」
+  const collecting = batches.find((batch) => batch.status === "collecting" && collect.running[batch.id]);
+  const paused = batches.find((batch) => batch.status === "collecting" && !running[batch.id]);
   const stuck = batches.find((batch) => !batch.publish && batch.sources.some((source) => source.status === "failed" && source.needsHtml));
-  const badgeKey = collecting ? `w:${collecting.id}:${collecting.sources.filter((s) => s.status !== "pending").length}:${collecting.sources.length}`
-    : stuck ? `i:${stuck.id}` : "";
+  const badgeKey = collecting ? `w:${collecting.id}:${doneOf(collecting)}:${collecting.sources.length}`
+    : paused ? `p:${paused.id}:${doneOf(paused)}` : stuck ? `i:${stuck.id}` : "";
   useEffect(() => {
     if (collecting) {
       onTask({
         id: collecting.id, state: "working", kind: "import", title: `${batchLabel(collecting)} 採集中`, detail: "正在讀取商品網址",
-        sources: collecting.sourceUrls, done: collecting.sources.filter((source) => source.status !== "pending").length, total: collecting.sources.length,
+        sources: collecting.sourceUrls, done: doneOf(collecting), total: collecting.sources.length,
       });
+    } else if (paused) {
+      onTask({ id: paused.id, state: "issue", kind: "import", title: `${batchLabel(paused)} 採集停下來了`,
+        detail: `還有 ${paused.sources.length - doneOf(paused)} 個網址沒抓，點這裡選「繼續」或「不做了」`, sources: paused.sourceUrls });
     } else if (stuck) {
       onTask({ id: stuck.id, state: "issue", kind: "import", title: `${batchLabel(stuck)} 有網址抓不到`, detail: "請上傳另存的網頁 HTML", sources: stuck.sourceUrls });
     } else onTask(undefined);
@@ -144,13 +137,15 @@ export default function StrawberryCollect({ ref, onTask }: { ref?: Ref<CollectHa
     <OfficeBatchList station="strawberry" className="office-collect" label="莓莓的批次單" pending={pending} done={finished}
       empty="目前沒有批次單。在下面貼商品網址就會開一張。" renderItem={(batch) => {
         const active = running[batch.id];
-        const done = batch.sources.filter((source) => source.status !== "pending").length;
-        const paused = batch.status === "collecting" && !active;
+        const mine = Boolean(collect.running[batch.id]);
+        const done = doneOf(batch);
+        const left = batch.sources.length - done;
+        const isPaused = batch.status === "collecting" && !active;
         return (
           <details key={batch.id} className="office-collect-card" open={batch.status === "collecting" || batch.sources.some((s) => s.status === "failed" && s.needsHtml) || undefined}>
             <summary>
               <strong>{batchLabel(batch)}</strong>
-              <span className={`office-pill office-pill--${batch.status}`}>{batch.status === "collecting" ? `採集中 ${done}／${batch.sources.length}` : batch.publish ? batchStatusLabels[batch.status] : batch.status === "ready" ? "已交給糯糯" : batchStatusLabels[batch.status]}</span>
+              <span className={`office-pill office-pill--${isPaused ? "failed" : batch.status}`}>{batch.status === "collecting" ? `${isPaused ? "已停止" : "採集中"} ${done}／${batch.sources.length}` : batch.publish ? batchStatusLabels[batch.status] : batch.status === "ready" ? "已交給糯糯" : batchStatusLabels[batch.status]}</span>
               <small>{batch.products.length} 件商品</small>
             </summary>
             <ul className="office-collect-sources">
@@ -173,11 +168,25 @@ export default function StrawberryCollect({ ref, onTask }: { ref?: Ref<CollectHa
               })}
             </ul>
             {active === "finish" && <p className="office-collect-hint" role="status">正在翻譯品名、整理批次單…</p>}
-            {paused && <button type="button" className="office-small-button" onClick={() => void run(batch).then((result) => setNotice(summarize(result))).catch((error) => setNotice(error instanceof Error ? error.message : "採集中斷。"))}>繼續採集</button>}
+            {mine && active !== "finish" && left > 0 && (
+              <div className="office-work-stop">
+                <button type="button" className="office-stop-button" disabled={work.stopping} onClick={() => requestStop("strawberry")}>
+                  {work.stopping ? "做完這一件就停…" : "停止"}
+                </button>
+                {work.stopping && <small>這個網址抓完就停，剩下的網址留著</small>}
+              </div>
+            )}
+            {isPaused && (
+              <div className="office-work-stop">
+                <p className="office-collect-hint">已停止：抓完 {done} 個網址，還有 {left} 個沒抓；已抓到的 {batch.products.length} 件商品留著。</p>
+                <button type="button" className="office-small-button" onClick={() => void resume(batch)}>繼續</button>
+                <button type="button" className="office-small-button is-quiet" onClick={() => void giveUp(batch)}>不做了</button>
+              </div>
+            )}
           </details>
         );
       }}>
-      {notice && <p className="office-collect-notice" role="status">{notice}</p>}
+      {notice && <p className="office-collect-notice office-preserve-lines" role="status">{notice}</p>}
     </OfficeBatchList>
   );
 }

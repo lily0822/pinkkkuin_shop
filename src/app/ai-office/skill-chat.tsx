@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ProductDraftTool, WorkSettings } from "./work-tools";
-import StrawberryCollect, { type CollectHandle } from "./strawberry-collect";
+import StrawberryCollect, { summarize } from "./strawberry-collect";
+import { startCollect } from "./strawberry-runner";
+import { askBeforeNewWork, askChoice, getWork, isStopWords, requestStop, scheduleWork } from "./office-work";
 import GlassesPublish, { GlassesWizard } from "./glasses-publish";
-import { listenChat, type ChatPost } from "./office-chat-bus";
+import { listenChat, postToChat, type ChatPost } from "./office-chat-bus";
 import MatchaFill, { type MatchaFillHandle } from "./matcha-fill";
 import { detectSource, withoutBarcodes } from "./matcha-parsers";
 import { OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
@@ -77,7 +79,6 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
   const feedContent = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const [unseen, setUnseen] = useState(false);
-  const collector = useRef<CollectHandle>(null);
   const fillTable = useRef<MatchaFillHandle>(null);
   // 莓莓、糯糯的工位徽章由各自的面板依批次單狀態決定；箱箱由集運單確認表決定
   const panelOwnsTasks = id === "strawberry" || id === "glasses" || id === "matcha";
@@ -193,18 +194,65 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       append([...messages, reply(`我一次最多讀 ${OFFICE_BATCH_URL_LIMIT} 個網址，請分批貼給我。`)]);
       return;
     }
-    const target = collector.current;
-    if (!target) {
-      append([...messages, reply("採集面板還沒準備好，請稍等一下再貼一次。")]);
+    if (messages.length) append(messages);
+    // 莓莓正在抓別的批次：先問要停掉舊的、排在後面還是取消
+    const choice = await askBeforeNewWork("strawberry", name, `新批次單，${urls.length} 個網址`);
+    if (!choice) {
+      append([reply("好，這次的網址先不交代，手上的工作照常做。")]);
       return;
     }
-    append([...messages, reply(`收到 ${urls.length} 個網址，開一張新的批次單開始採集。進度在上面的卡片，抓完會自動交給糯糯。`)]);
-    try {
-      const result = await target.collect(urls);
-      append([{ ...reply(result.text), taskId: result.batch?.id }]);
-    } catch (error) {
-      append([reply(error instanceof Error ? error.message : "採集中斷了，請再貼一次網址。")]);
+    append([reply(choice === "now"
+      ? `收到 ${urls.length} 個網址，開一張新的批次單開始採集。進度在上面的卡片，抓完會自動交給糯糯。`
+      : choice === "replace"
+        ? `好，手上這個網址抓完就停，接著開新的批次單抓這 ${urls.length} 個網址。舊的批次單留著，之後可以按「繼續」。`
+        : `好，排在後面：手上的批次抓完，會自動開新的批次單抓這 ${urls.length} 個網址。`)]);
+    scheduleWork("strawberry", choice, {
+      summary: `新批次單，${urls.length} 個網址`,
+      start: () => startCollect(urls)
+        .then((result) => { if (!result.stopped) postToChat(id, { text: summarize(result.batch) }); })
+        .catch((error) => postToChat(id, { text: error instanceof Error ? error.message : "採集中斷了，請再貼一次網址。" })),
+    });
+  }
+
+  /** 箱箱：貼上訂單文字。正在填別的包裹時先問要停掉、排在後面還是取消。 */
+  async function loadOrder(text: string, label: string) {
+    const choice = await askBeforeNewWork("matcha", name, `整理${label}`);
+    if (!choice) {
+      append([reply("好，這次的訂單先不整理，手上的包裹照常填。")]);
+      return;
     }
+    if (choice === "queue") {
+      append([reply("好，排在後面：手上的包裹填完，會自動把這張訂單整理進確認表，再請你核對送出。")]);
+      scheduleWork("matcha", "queue", {
+        summary: `整理${label}`,
+        start: () => {
+          const answer = fillTable.current?.load(text);
+          postToChat(id, answer ? { kind: "fill", text: `接著整理剛才排隊的訂單：${answer}` } : { text: "剛才排隊的訂單格式讀不出包裹，請再貼一次。" });
+        },
+      });
+      return;
+    }
+    if (choice === "replace") requestStop("matcha", false);
+    const answer = fillTable.current?.load(text);
+    append([answer
+      ? { ...reply(choice === "replace" ? `${answer}（手上這個包裹填完就停，沒填的留著，可以在確認表按「繼續」。）` : answer), kind: "fill" }
+      : reply("這段文字的格式我讀不出包裹，請確認是完整的注文頁或範本表格。")]);
+  }
+
+  /** 聊天說「停」：正在工作時先確認，按「停止」才停（做完手上這一件）。 */
+  async function confirmStop() {
+    const work = getWork(id);
+    if (work.stopping) {
+      append([reply("已經在停了：做完手上這一件就停。")]);
+      return;
+    }
+    const value = await askChoice(`要停掉${name}的工作嗎？`, `要停掉「${work.summary}」嗎？\n會做完手上這一件才停；沒做的會留著，之後可以「繼續」或「不做了」。`, [
+      { value: "stop", label: "停止", tone: "danger" },
+      { value: "keep", label: "不要停，繼續做", tone: "quiet" },
+    ]);
+    if (value !== "stop") append([reply("好，我繼續做。")]);
+    else if (requestStop(id)) append([reply("好，做完手上這一件就停，停下來會告訴你做到哪裡。")]);
+    else append([reply(getWork(id).stopping ? "已經在停了：做完手上這一件就停。" : "手上的工作剛好做完了，不用停。")]);
   }
 
   async function respond(message: Message) {
@@ -257,14 +305,17 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     // 自己送出的訊息一定要看得到：捲回最下面
     atBottom.current = true;
     setUnseen(false);
+    // 「停」「不要做了」這類話：企鵝正在工作時用固定關鍵字判斷，不送 AI
+    if (isStopWords(text) && getWork(id).busy) {
+      append([{ role: "user", text }]);
+      void confirmStop();
+      return;
+    }
     // 箱箱：看得懂的訂單文字用固定規則整理成集運單，不送給 AI；聊天紀錄只留一行摘要
     const source = id === "matcha" ? detectSource(text) : null;
     if (source) {
-      const answer = fillTable.current?.load(text);
-      append([
-        { role: "user", text: `（貼上${source.label}，${text.split(/\r?\n/).length} 行）` },
-        answer ? { ...reply(answer), kind: "fill" } : reply("這段文字的格式我讀不出包裹，請確認是完整的注文頁或範本表格。"),
-      ]);
+      append([{ role: "user", text: `（貼上${source.label}，${text.split(/\r?\n/).length} 行）` }]);
+      void loadOrder(text, source.label);
       return;
     }
     const messages: Message[] = [{ role: "user", text }];
@@ -355,7 +406,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
           </details>}
         </div>
       </div>
-      {id === "strawberry" && <StrawberryCollect ref={collector} onTask={panelTask} />}
+      {id === "strawberry" && <StrawberryCollect onTask={panelTask} />}
       {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={taskRequest} />}
       {id === "matcha" && <MatchaFill ref={fillTable} onTask={panelTask} taskRequest={taskRequest} />}
       <div className="office-feed-wrap">

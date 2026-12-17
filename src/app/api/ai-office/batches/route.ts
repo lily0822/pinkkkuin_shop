@@ -647,6 +647,21 @@ async function finishPublish(batch: OfficeBatch) {
   return saved;
 }
 
+/**
+ * 上架停下來後按「不做了」：還沒做的商品（沒有任何結果）從上架清單拿掉。
+ * 有做過的（成功或失敗）照常整理結果；一件都沒做就回到「待上架」，已經建好的系列留著沿用。
+ */
+async function dropRestPublish(batch: OfficeBatch) {
+  if (batch.status !== "publishing" || !batch.publish) throw new BatchStateError("這張批次單不在上架中。");
+  const { items, results } = batch.publish;
+  const tried = items.filter((item) => results[item.productId]);
+  if (!tried.length) {
+    return updateBatch(batch.id, { status: "ready", publish: { ...batch.publish, items: [], results: {} }, error: "" }, ["publishing"]);
+  }
+  const trimmed = await updateBatch(batch.id, { publish: { ...batch.publish, items: tried } }, ["publishing"]);
+  return finishPublish(trimmed);
+}
+
 // ---------- 路由 ----------
 
 export async function GET(request: NextRequest) {
@@ -695,6 +710,15 @@ export async function POST(request: NextRequest) {
       }
       case "finish":
         return ok(await finishCollect(request, await getBatch(id)));
+      case "collect-skip": {
+        // 採集停下來後按「不做了」：還沒抓的網址標成「沒抓」，已抓到的商品照常整理、交給糯糯
+        const batch = await getBatch(id);
+        if (batch.status !== "collecting") return fail("這張批次單已經不在採集中。", 409);
+        const sources = batch.sources.map((source): OfficeSource => source.status === "pending"
+          ? { ...source, status: "skipped", reason: "停止採集，沒有抓" } : source);
+        const skipped = await updateBatch(batch.id, { sources }, ["collecting"]);
+        return ok(await finishCollect(request, skipped));
+      }
       case "translate": {
         const batch = await getBatch(id);
         const { products, failed } = await translateMissing(request, batch.products);
@@ -729,6 +753,8 @@ export async function POST(request: NextRequest) {
         return ok(await publishItem(await getBatch(id), clean(body.productId, 40)));
       case "publish-finish":
         return ok(await finishPublish(await getBatch(id)));
+      case "publish-drop":
+        return ok(await dropRestPublish(await getBatch(id)));
       case "discard": {
         const batch = await getBatch(id);
         await deleteBatch(id);
