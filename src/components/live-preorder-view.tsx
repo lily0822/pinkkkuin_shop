@@ -34,6 +34,7 @@ type MineItem = {
   status: string;
   statusLabel: string;
   statusTone: string;
+  paymentPending: boolean;
   productName: string;
   variantSpec: string | null;
   seriesName: string;
@@ -211,6 +212,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const [payLoaded, setPayLoaded] = useState(false);
   const [payLoading, setPayLoading] = useState(false);
   const [unpaidItems, setUnpaidItems] = useState<PayItem[]>([]);
+  const [pendingItems, setPendingItems] = useState<PayItem[]>([]);
   const [paidItems, setPaidItems] = useState<PayItem[]>([]);
   const [unpaidTotal, setUnpaidTotal] = useState(0);
   const [paidTotal, setPaidTotal] = useState(0);
@@ -327,10 +329,11 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     try {
       const response = await fetch(`/api/live/preorder/remittance?token=${encodeURIComponent(token)}`, { cache: "no-store" });
       const result = (await response.json().catch(() => null)) as
-        | { ok?: boolean; error?: string; unpaidItems?: PayItem[]; paidItems?: PayItem[]; unpaidTotal?: number; paidTotal?: number; banks?: Bank[] }
+        | { ok?: boolean; error?: string; unpaidItems?: PayItem[]; pendingItems?: PayItem[]; paidItems?: PayItem[]; unpaidTotal?: number; paidTotal?: number; banks?: Bank[] }
         | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款資料讀取失敗，請稍後再試。");
       setUnpaidItems(result.unpaidItems || []);
+      setPendingItems(result.pendingItems || []);
       setPaidItems(result.paidItems || []);
       setUnpaidTotal(result.unpaidTotal || 0);
       setPaidTotal(result.paidTotal || 0);
@@ -867,6 +870,9 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                         <div className="flex justify-center"><ChipBadge label={item.statusLabel} tone={item.statusTone} /></div>
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="mr-auto min-w-0 truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
+                          {item.paymentPending ? (
+                            <span className="shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">核對中</span>
+                          ) : null}
                           {item.cancellable ? (
                             <button
                               type="button"
@@ -927,6 +933,20 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                     ) : (
                       <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有待匯款的商品</p>
                     )}
+
+                    {pendingItems.length ? (
+                      <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
+                        {pendingItems.map((item) => (
+                          <div key={item.id} className="flex items-center gap-2 p-3 text-xs font-bold text-penguin-gray">
+                            <span className="min-w-0 flex-1 truncate">
+                              {item.productName} × {item.quantity}
+                            </span>
+                            <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">核對中</span>
+                            <span className="shrink-0 text-amber-600">{money(item.owed || 0)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
 
                     <div className="rounded-2xl border border-penguin-peach bg-white p-3">
                       <p className="text-xs font-bold text-gray-400">已勾選應匯金額</p>
