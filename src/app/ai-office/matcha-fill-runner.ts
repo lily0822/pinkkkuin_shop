@@ -122,7 +122,7 @@ async function loop() {
       counts.success && `成功 ${counts.success}`, counts.tried && `試填 ${counts.tried}`, counts.skipped && `跳過 ${counts.skipped}`,
       counts.notfound && `找不到單號 ${counts.notfound}`, counts.failed && `失敗 ${counts.failed}`,
     ].filter(Boolean).join("、");
-    postToChat("matcha", { text: `集運單${run.tryOnly ? "試填" : "填寫"}完成：${text || "沒有包裹"}。結果和截圖在上面的確認表下方。` });
+    postToChat("matcha", { kind: "fill", text: `集運單${run.tryOnly ? "試填" : "填寫"}完成：${text || "沒有包裹"}。結果和截圖在確認表裡。` });
     await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "notify", ...counts }) }).catch(() => undefined);
     set({ finishedAt: Date.now() });
   } finally {

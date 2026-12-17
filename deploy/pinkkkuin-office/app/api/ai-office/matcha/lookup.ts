@@ -57,17 +57,54 @@ export async function lookupJan(jan: string) {
   return found.filter((item) => !seen.has(item.url) && seen.add(item.url)).slice(0, 5);
 }
 
-/** 吉伊卡哇 market 的商品編號 → 商品網址（商店公開的搜尋建議）。 */
+const CHIIKAWA = "https://chiikawamarket.jp";
+
+async function chiikawaGet(path: string) {
+  // Node 的 fetch 預設會送 accept-language: *，吉伊卡哇 market 遇到任何 accept-language
+  // 都可能把商品當成「這個語系不賣」回 404／417，所以送空字串（等於不指定語系）。
+  return fetch(`${CHIIKAWA}${path}`, {
+    signal: AbortSignal.timeout(6_000), cache: "no-store", redirect: "follow", headers: { "accept-language": "" },
+  }).catch(() => null);
+}
+
+/** /products/{handle}.js 是 200 就是有這個商品。 */
+async function chiikawaHandleExists(handle: string) {
+  const response = await chiikawaGet(`/products/${encodeURIComponent(handle)}.js`);
+  if (!response?.ok) return false;
+  const body = await response.json().catch(() => null) as { handle?: unknown } | null;
+  return typeof body?.handle === "string";
+}
+
+/**
+ * 吉伊卡哇 market 的商品編號 → 商品網址（https://chiikawamarket.jp/products/{商品編號}）。
+ * 1. 直接用編號（例 4571609413806-01）驗 /products/{編號}.js；
+ * 2. 編號沒有 -01 這種尾巴就再試一次加 -01；
+ * 3. 還是沒有：搜尋頁找 /products/ 連結、再看 products.json 比對 sku／handle。
+ * 都找不到回空字串（畫面標黃色讓使用者自己貼）。
+ * （search/suggest.json 在雲端一律回 417 Unsupported buyer locale，所以不用它。）
+ */
 export async function lookupChiikawaSku(sku: string) {
   if (!/^[A-Za-z0-9-]{4,40}$/.test(sku)) return "";
-  const url = new URL("https://chiikawamarket.jp/search/suggest.json");
-  url.search = new URLSearchParams({ q: sku, "resources[type]": "product", "resources[limit]": "3" }).toString();
-  const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT), cache: "no-store", headers: { accept: "application/json" } }).catch(() => null);
-  if (!response?.ok) return "";
-  const body = await response.json().catch(() => null) as { resources?: { results?: { products?: { url?: string; handle?: string }[] } } } | null;
-  const products = body?.resources?.results?.products ?? [];
-  // 商品網址的 handle 通常就是商品編號（或編號加 -01）：對得上才用
-  const hit = products.find((product) => (product.handle ?? "").toLowerCase().startsWith(sku.toLowerCase()));
-  if (!hit?.url) return "";
-  return cleanUrl(new URL(hit.url, "https://chiikawamarket.jp").href);
+  const url = (handle: string) => `${CHIIKAWA}/products/${handle}`;
+  if (await chiikawaHandleExists(sku)) return url(sku);
+  if (!/-\d{2}$/.test(sku) && await chiikawaHandleExists(`${sku}-01`)) return url(`${sku}-01`);
+  const lower = sku.toLowerCase();
+  const search = await chiikawaGet(`/search?type=product&q=${encodeURIComponent(sku)}`);
+  if (search?.ok) {
+    const html = await search.text().catch(() => "");
+    const handles = [...new Set([...html.matchAll(/\/products\/([A-Za-z0-9-]+)/g)].map((match) => match[1]))];
+    const hit = handles.find((handle) => handle.toLowerCase().startsWith(lower));
+    if (hit && await chiikawaHandleExists(hit)) return url(hit);
+  }
+  for (let page = 1; page <= 4; page += 1) {
+    const response = await chiikawaGet(`/products.json?limit=250&page=${page}`);
+    if (!response?.ok) break;
+    const body = await response.json().catch(() => null) as { products?: { handle?: string; variants?: { sku?: string | null }[] }[] } | null;
+    const products = body?.products ?? [];
+    const hit = products.find((product) => (product.handle ?? "").toLowerCase().startsWith(lower)
+      || (product.variants ?? []).some((variant) => (variant.sku ?? "").toLowerCase() === lower));
+    if (hit?.handle) return url(hit.handle);
+    if (products.length < 250) break;
+  }
+  return "";
 }

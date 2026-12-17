@@ -54,8 +54,11 @@ async function lookup(body: Record<string, unknown>) {
     if (index && configured.rakuten) await new Promise((resolve) => setTimeout(resolve, 1_050));
     janResults[jan] = await lookupJan(jan).catch(() => []);
   }
+  // 吉伊卡哇：一次 4 個同時查
   const skuResults: Record<string, string> = {};
-  for (const sku of skus) skuResults[sku] = await lookupChiikawaSku(sku).catch(() => "");
+  for (let start = 0; start < skus.length; start += 4) {
+    await Promise.all(skus.slice(start, start + 4).map(async (sku) => { skuResults[sku] = await lookupChiikawaSku(sku).catch(() => ""); }));
+  }
   return NextResponse.json({ ok: true, configured, jans: janResults, skus: skuResults });
 }
 

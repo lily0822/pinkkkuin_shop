@@ -6,7 +6,8 @@
 export type ChatPost = {
   text: string;
   // wizard：糯糯的上架設定卡（最新的一張是可以操作的卡片，舊的只留文字）
-  kind?: "wizard";
+  // fill：箱箱的集運單訊息（後面帶「打開確認表」按鈕）
+  kind?: "wizard" | "fill";
   batchId?: string;
 };
 

@@ -506,6 +506,13 @@
 - 第三輪（商品列 hover 只亮單列、子表格 width:100%、移除規格說明文字、展開區只留 調整商品順序｜新增商品｜批量刪除）：子模組 16ce8d1、主倉 7378ed7，無 SQL。Production `pinkkkuin-shop-lkln7risa`（上一版 `pinkkkuin-shop-950e7vlcr`），Staging `pinkkkuin-shop-amzv7aaob`。子表格撐滿寬度實作者無法重現，只加防禦性 width:100%，待使用者確認。
 - 第四輪（排序）：商品＝上傳順序（created_at ASC，批量新增寫入時依照片順序明確給號）、系列＝新的排第 1（trigger prepend_preorder_series_sort）、排序視窗一律 index+1、商品 trigger 改 max+1；前台／LIFF 備援排序改 created_at ASC。主倉 9402e90／0ef6c91／93fb8e0，子模組 5d7333e，SQL 202612170001（使用者說 Staging＋Production 都已跑）。既有同批商品 created_at 相同時用 id 排，不一定是真正的照片順序。SQL 202612170004（系列 prepend trigger 補 WHERE，避免 safeupdate 擋下新增系列）已在 Staging＋Production 跑過。
 - 2026-12-16 LINE 預購視窗手機修正（commit 70a741e）：系列卡邊框改畫在圖片上方的 span（之前被 img 蓋住看不到）；沒有銀行帳號時整塊「匯到哪一家銀行」不顯示。**部署方式：以 93fb8e0 為底，只換 src/components/live-preorder-view.tsx 成 70a741e 版**，沒有帶上 AI 辦公室那批改動（ef8e7e6～0fb34ca，共 52 檔，含 /api/ai-office、upload route、backend-auth、SQL 170002／170003），那批還沒上購物網站。Production 目前 `pinkkkuin-shop-pag8l7rht`（同一份打包也產生了 qafwm540i；退版目標 `pinkkkuin-shop-6dodf12bz`），Staging `pinkkkuin-shop-os6za0mf9`。Staging LOGO 圖在 Cloudinary 已 404，要到 Staging 後台重新上傳。
+- **2026-12-17 緊急：LINE 預購下單＋匯款都壞了（同一種 SQL 錯誤：`select count(*) ... for update`，PostgreSQL 不允許）**
+  - 下單：202612160001 引入，商品有規格就失敗（正式站推測 12/16 起壞掉）。修正 SQL `202612170007_fix_preorder_registration_variant_lock.sql`（commit 9487f4a，我寫的）。**Staging＋Production 都已跑。**
+  - 匯款：202612040001 起就壞（從沒成功過）。同時改規則成「客人申報＝核對中，後台核對完成才算已付款，退回可重新申報」。SQL `202612170006_preorder_remittance_review.sql`；程式主倉 4383a55／8d8aa12／f4052e6／19abbb3／8871b14，子模組 0de3e6b。**Staging＋Production SQL 都已跑**（Production 用 pg_get_functiondef 驗證 4 項 true）。
+  - 部署：打包 `.tmp-preorder-remit-fix-8871b14/bundle`（以 93fb8e0 為底只換 5 個匯款檔＋子模組 5d7333e 套 0de3e6b 的 diff，沒帶 AI 辦公室與 170005 規格日圓欄）。Staging `pinkkkuin-shop-jr8sj7xiw`，**Production `pinkkkuin-shop-o234g8ncg`（2026-12-17，退版目標 `pinkkkuin-shop-pag8l7rht`；注意退版後程式不讀 status 欄，但 SQL 已改成核對制，舊程式的後台「核對完成」只會寫 reviewed_at、不會補 paid_amount，所以不要退版）**。
+  - Staging 端對端測試（下單→確認購買→申報→核對中→核對完成／退回→重新申報）18 項全過。
+  - 測試殘留：Staging 訂單 PKP26121700001／PKP26121700002（user_id 已 null、出貨進度表已刪、庫存已還原）service_role 沒權限刪，要使用者在 Staging SQL Editor 刪。
+  - 已知舊問題（待改清單）：「我的訂單」金額卡只有打開過「匯款」分頁才會載入，直接點會顯示 0；後台系列存檔錯誤被包成「請稍後再試」看不到真正原因。
 - **沒人實際點過**：後台這頁全部互動、規格關閉後官網／LINE 預購視窗是否真的隱藏與擋單、商品關再開後規格是否回原狀態、黑名單／集運帳表欄寬。
 - 舊的「預購商品管理」頁還沒拿掉；使用者確認新頁好用之後才拿掉。
 
@@ -591,12 +598,13 @@
 - 已測：本機用 Edge 跑 `openCaptcha()` 兩次（截驗證碼 1～1.8 秒）、加密解密來回正確、辦公室打包檔建置通過。**沒測**：真的登入（要使用者輸入驗證碼）、Vercel 上實際跑（要部署修正後的 commit）、權杖多久失效、好購運有沒有擋機器人。
 
 
-## 七之七、AI 辦公室：📦 箱箱 自動填集運單（第 2 步，2026-12-17，commit 在 official-next，**沒有部署、沒有用真實好購運測過**）
+## 七之七、AI 辦公室：📦 箱箱 自動填集運單（第 2 步＋吉伊卡哇修改第 1 輪，2026-12-17，commit 在 official-next，**沒有用真實好購運測過**）
 
 - 流程：聊天框貼上訂單文字，或用「上傳廠商表格」上傳 .xlsx／.csv／.tsv／.txt → 用固定規則（不用 AI，不送聊天 API）整理成「集運單確認表」→ 使用者核對、修改 → 按「確認送出」→ 雲端機器人一個包裹一個請求去好購運填寫。按確認送出之前，機器人什麼都不做。
 - 解析：`src/app/ai-office/matcha-parsers.ts`，`PARSERS` 依序是樂天注文詳細、吉伊卡哇注文、廠商條碼表、範本表格。要支援新來源就加一個 `{ id, label, detect, parse }`。規則從 `Desktop\warehouse-fill-helper\panel.js` 搬來（那個資料夾只讀、沒有改）。`checkParcel()` 判斷黃色：沒單號、沒快遞公司、條碼找不到商品、缺名稱／單價／數量這些會擋送出；沒網址只是提醒，不擋送出。Excel 在瀏覽器裡用 fflate 讀第一個分頁（`matcha-files.ts`），檔案不會上傳。
 - 卡號檢查：箱箱的聊天框和上傳的表格會先用 `withoutBarcodes()` 拿掉合法的日本 JAN 條碼（45／49 開頭、檢查碼正確），再跑 `containsCardNumber`，真的卡號照樣擋。
-- 確認表：`matcha-fill.tsx`，放在箱箱面板，上方是好購運登入卡（`matcha-login.tsx`）。確認表存 localStorage `pinkkkuin_office_matcha_parcels_v1`（只存包裹欄位，不存截圖）。版面用 container query：表格寬度 ≤640px 時商品列改成上下排（桌機的企鵝面板也很窄）。「試填」預設是勾的（`pinkkkuin_office_matcha_try_only_v1`）：填好、截圖，不按 Ok，關掉瀏覽器就不會存。使用者同意後取消勾選才會真的按 Ok。已經填成功的包裹不會再送。
+- 吉伊卡哇注文頁：訂單編號（「注文 (#CHIIKAWA-5004439)」）填進每個包裹的備註。商品連結在整理確認表時就查（`lookup` 動作，同一個編號在分頁內只查一次）：`/products/{編號}.js` 是 200 就用 `https://chiikawamarket.jp/products/{編號}`；不是的話依序試 `{編號}-01`、搜尋頁、`products.json` 前 4 頁；都找不到就標黃色「找不到商品連結」，請使用者自己貼。**一定要送 `accept-language: ""`**：Node 的 fetch 預設送 `*`，吉伊卡哇遇到任何 accept-language 都可能回 404／417（`search/suggest.json` 的 417 Unsupported buyer locale 也是這個原因，已不用它）。
+- 確認表：`matcha-fill.tsx`。確認表本身是大視窗（`dialog.office-publish-dialog.office-fill-dialog`，跟糯糯的商品表同一款；桌機最寬 1180px，手機全螢幕），可以縮小。箱箱面板只留登入卡（`matcha-login.tsx`）和一行摘要（「打開確認表」、「上傳廠商表格」）。貼上訂單後會自動打開視窗；聊天紀錄只留一行摘要＋「打開確認表」按鈕（訊息 kind `fill`）。點工位上的箱箱徽章也會打開確認表（`taskRequest`）。填到一半要重新登入時，視窗開著就把登入卡放進視窗裡。確認表存 localStorage `pinkkkuin_office_matcha_parcels_v1`（只存包裹欄位，不存截圖）。版面用 container query：確認表寬度 ≤640px 時商品列改成上下排。「試填」預設是勾的（`pinkkkuin_office_matcha_try_only_v1`）：填好、截圖，不按 Ok，關掉瀏覽器就不會存。使用者同意後取消勾選才會真的按 Ok。已經填成功的包裹不會再送。
 - 迴圈：`matcha-fill-runner.ts`，放在模組層級，縮小視窗也會繼續跑，工位徽章會顯示進度（skill-chat 的 `panelOwnsTasks` 已加 matcha）。登入失效時會停下來、剩下的包裹留著，畫面請使用者輸入驗證碼；`MatchaLogin` 登入成功時呼叫 `onLoggedIn` → `resumeFill()` 接著填。全部跑完會呼叫 notify 發一次推播，內容只有各狀態的包裹數。
 - API：`deploy/pinkkkuin-office/app/api/ai-office/matcha/fill/route.ts`（只在辦公室獨立站）。
   - `fill`：參數 `parcel`、`tryOnly`，`tryOnly` 沒傳就當作試填。
@@ -621,7 +629,8 @@
   - 頁內程式：用 Edge 在本機假頁面跑過：試填不存、按 Ok 正確存、已有商品列跳過、要搜尋才找得到、找不到、單號不符不填。
   - 主站 dev 畫面：桌機和手機都跑過（貼上、上傳、修改、新增／刪除列、取消勾選、送出、結果、徽章）。
   - `npm run build` 和辦公室打包建置都通過。
-- **沒測**：真實好購運的「我的包裹」和編輯視窗（要使用者輸入驗證碼）、真實的吉伊卡哇注文頁（吉伊卡哇的解析目前是照擴充功能搬的，同一包裹多件商品時要用真頁確認）、真實廠商表格、樂天／Yahoo API。
+- 吉伊卡哇修改第 1 輪已測：真的打吉伊卡哇 market，4947864126506、4571609413806-01、4571609413806 都查得到，亂打的編號查不到。大視窗在桌機和手機都跑過：打開、縮小、聊天按鈕打開、徽章打開、試填結果（lookup／fill 用假回應，主站沒有箱箱 API）。
+- **沒測**：真實好購運的「我的包裹」和編輯視窗（要使用者輸入驗證碼）；真實的吉伊卡哇注文頁（CHIIKAWA-5004439 還沒拿到，同一包裹多件商品要用真頁確認拆得對不對）；真實廠商表格；樂天／Yahoo API。
 
 ---
 

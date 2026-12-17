@@ -21,7 +21,7 @@ type Teaching = { draft: OfficeSkill; original?: OfficeSkill; review: boolean };
 // 都是其中一筆，照發生時間（at）接在最後面，一起存進 sessionStorage。
 type Message = {
   role: "user" | "assistant"; text: string; draft?: ProductDraft; taskId?: string;
-  at?: number; kind?: "wizard"; batchId?: string;
+  at?: number; kind?: "wizard" | "fill"; batchId?: string;
 };
 type ChatSession = { messages: Message[]; teaching?: Teaching; pendingSkill?: string; tasks?: OfficeTask[] };
 
@@ -261,7 +261,10 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     const source = id === "matcha" ? detectSource(text) : null;
     if (source) {
       const answer = fillTable.current?.load(text);
-      append([{ role: "user", text: `（貼上${source.label}，${text.split(/\r?\n/).length} 行）` }, reply(answer ?? "這段文字的格式我讀不出包裹，請確認是完整的注文頁或範本表格。")]);
+      append([
+        { role: "user", text: `（貼上${source.label}，${text.split(/\r?\n/).length} 行）` },
+        answer ? { ...reply(answer), kind: "fill" } : reply("這段文字的格式我讀不出包裹，請確認是完整的注文頁或範本表格。"),
+      ]);
       return;
     }
     const messages: Message[] = [{ role: "user", text }];
@@ -354,7 +357,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       </div>
       {id === "strawberry" && <StrawberryCollect ref={collector} onTask={panelTask} />}
       {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={taskRequest} />}
-      {id === "matcha" && <MatchaFill ref={fillTable} onTask={panelTask} />}
+      {id === "matcha" && <MatchaFill ref={fillTable} onTask={panelTask} taskRequest={taskRequest} />}
       <div className="office-feed-wrap">
       <div ref={feed} className="office-skill-feed" role="log" aria-label="聊天紀錄" onScroll={onFeedScroll}>
       <div ref={feedContent} className="office-feed-content">
@@ -378,6 +381,9 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
           return (
             <article className={`office-chat-message ${message.role}`} key={key}>
               <p className="office-preserve-lines">{message.text}</p>
+              {message.kind === "fill" && id === "matcha" && (
+                <button type="button" className="office-chat-action" onClick={() => fillTable.current?.open()}>打開確認表</button>
+              )}
               {message.draft && <DraftResult draft={message.draft} />}
             </article>
           );

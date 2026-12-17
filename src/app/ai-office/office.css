@@ -617,7 +617,13 @@
 }
 
 /* 📦 箱箱：集運單確認表（文字預設 #4f5a45 系；黃色＝讀不到要補） */
-.office-fill { max-height: 70vh; overflow-y: auto; container: office-fill / inline-size; }
+.office-fill { display: grid; gap: 10px; padding: 10px 0 0; container: office-fill / inline-size; }
+.office-fill-dialog { color: #3f4a36; }
+.office-chat-action { display: block; min-height: 36px; margin-top: 6px; padding: 0 14px; border: 0; border-radius: 10px; background: #5d8a3e; color: #fff; font-weight: 800; cursor: pointer; }
+@media (max-width: 720px) { .office-chat-action { min-height: 44px; } }
+.office-fill-dialog .office-publish-head .office-pill { margin-left: auto; }
+.office-fill-dialog .office-publish-head .office-minimize { margin-left: 0; }
+.office-fill-dialog .office-matcha { margin: 0; }
 .office-fill-card { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid #c9dbb8; border-radius: 10px; background: #fff; }
 .office-fill-card.is-warn { border-color: #e8c547; background: #fffdf0; }
 .office-fill-card.is-off { opacity: .55; }
@@ -646,7 +652,7 @@
 .office-fill-notfound { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid #e3b0b8; border-radius: 10px; background: #fff4f5; }
 .office-fill-notfound ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .office-fill-notfound li { display: flex; align-items: center; gap: 10px; font-family: ui-monospace, Consolas, monospace; color: #4f5a45; }
-.office-fill-foot { position: sticky; bottom: -10px; display: grid; gap: 6px; margin: 0 -12px -10px; padding: 8px 12px 10px; border-top: 1px solid #c9dbb8; background: #f7fbf2; }
+.office-fill-foot { display: grid; gap: 6px; margin-inline: -14px; }
 /* 版面看確認表本身的寬度（桌機的企鵝面板也很窄），窄的時候商品列改成上下排 */
 @container office-fill (max-width: 640px) {
   .office-fill-fields { grid-template-columns: 1fr 1fr; }
@@ -663,10 +669,9 @@
   .office-fill-row > .office-trash { align-self: end; }
 }
 @media (max-width: 720px) {
-  .office-fill { max-height: none; }
   .office-fill input:not([type="checkbox"]), .office-fill select { min-height: 44px; font-size: 16px; }
   .office-fill-check input { width: 20px; height: 20px; }
-  .office-fill-foot { position: static; margin: 0; padding: 8px 0 0; }
+  .office-fill-foot { margin-inline: -10px; }
 }
 
 /* 👓 糯糯：聊天框問答 */

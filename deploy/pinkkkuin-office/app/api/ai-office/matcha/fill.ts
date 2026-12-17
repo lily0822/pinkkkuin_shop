@@ -84,7 +84,7 @@ export async function fillParcel(state: StorageState, data: FillPageData, tryOnl
 
     at("截圖");
     if (tryOnly) {
-      return done({ status: "tried", reason: "試填完成：已填好但沒有按 Ok，好購運不會存。", log: outcome.log, screenshot: await shot(page) });
+      return done({ status: "tried", reason: "已填好但沒有按 Ok，好購運不會存。", log: outcome.log, screenshot: await shot(page) });
     }
 
     at("按 Ok");

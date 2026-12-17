@@ -11,8 +11,10 @@ export type ParcelItem = {
   qty: string;
   // 廠商表格才有：條碼（JAN），送出前要先查商品網址和價格
   jan?: string;
-  // 吉伊卡哇注文頁才有：商品編號，送出前用它找商品網址
+  // 吉伊卡哇注文頁才有：商品編號，整理時就用它組商品網址
   sku?: string;
+  // 商品連結查詢狀態：pending 查詢中、missing 查不到（要使用者自己貼）
+  lookup?: "pending" | "missing";
   // 條碼查到的其他候選（可以在確認表切換）
   candidates?: { site: string; shop: string; title: string; price: string; url: string }[];
   // 這一列的問題（例如條碼找不到）：有問題的不能送出
@@ -77,6 +79,8 @@ const chiikawa: Parser = {
   },
   parse: (raw) => {
     const lines = unglueChiikawa(raw).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    // 訂單編號（「注文 (#CHIIKAWA-5004439)」）放進每個包裹的備註
+    const orderNo = raw.match(/注文\s*[（(]?\s*#\s*([A-Za-z0-9-]+)/)?.[1] ?? "";
     const groups = new Map<string, Omit<Parcel, "id" | "include" | "source">>();
     // 商品名稱前後會夾雜「商品に関する注意事項への同意」「同意します」之類的行，不能當成名稱
     const NOT_NAME = /^(商品に関する|同意|発送日|荷物を追跡|注文|小計|配送|税|合計|商品\t|ご注文|お支払い|送料)/;
@@ -86,8 +90,12 @@ const chiikawa: Parser = {
       if (SKU_LINE.test(line)) {
         const parts = line.split("\t");
         const key = tracking;
-        if (!groups.has(key)) groups.set(key, { company: carrier, tracking, note: "", items: [], warns: [] });
-        groups.get(key)!.items.push(item({ name: candidate || name || prev, qty: cleanNum(parts[2]), price: cleanNum(parts[1]), sku: parts[0] }));
+        if (!groups.has(key)) groups.set(key, { company: carrier, tracking, note: orderNo, items: [], warns: [] });
+        const sku = parts[0];
+        groups.get(key)!.items.push(item({
+          name: candidate || name || prev, qty: cleanNum(parts[2]), price: cleanNum(parts[1]), sku,
+          lookup: /^[A-Za-z0-9-]{4,40}$/.test(sku) ? "pending" : "missing",
+        }));
         name = ""; candidate = ""; tracking = ""; carrier = "";
       } else if (/^発送日/.test(line)) {
         name = prev;
@@ -227,13 +235,14 @@ export function checkParcel(parcel: Parcel): Parcel {
   if (!parcel.company.trim()) warns.push("沒有快遞公司，請補上。");
   if (!parcel.items.length) warns.push("沒有商品列。");
   const items = parcel.items.map((row) => {
-    let warn = row.jan && !row.url.trim() ? "條碼找不到商品，請補商品網址和單價。" : "";
+    let warn = row.jan && !row.url.trim() ? "條碼找不到商品，請補商品網址和單價。"
+      : row.sku && !row.url.trim() && row.lookup === "missing" ? "找不到商品連結，請自己貼上商品網址。" : "";
     if (!warn) {
       const missing = [!row.name.trim() && "名稱", !cleanNum(row.price) && "單價", !cleanNum(row.qty) && "數量"].filter(Boolean);
       if (missing.length) warn = `缺少${missing.join("、")}。`;
       else if (row.url.trim() && !/^https?:\/\//i.test(row.url.trim())) warn = "網址要以 http 開頭。";
     }
-    const hint = !warn && !row.url.trim() ? "沒有商品網址（可以留空，或自己補上）。" : "";
+    const hint = warn || row.url.trim() ? "" : row.lookup === "pending" ? "正在查商品連結…" : "沒有商品網址（可以留空，或自己補上）。";
     return { ...row, warn, hint };
   });
   return { ...parcel, items, warns };
