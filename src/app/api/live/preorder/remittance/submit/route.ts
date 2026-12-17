@@ -67,10 +67,12 @@ export async function POST(request: NextRequest) {
     }
 
     // 白名單：這個客人「已確認購買/已到貨且還欠款」的項目 id，跟前端
-    // 傳來的 orderItemIds 取交集，不是整批信任。
+    // 傳來的 orderItemIds 取交集，不是整批信任。核對中（remittance_id
+    // 指向一筆還是 pending 的申報）的商品也要排除，不然客人可以在
+    // RPC 擋下來之前就把同一批商品重複送出好幾次申報。
     const { data: eligibleRows } = await supabase
       .from("order_items")
-      .select("id,unit_price,quantity,orders!inner(user_id,order_type),preorder_item_fulfillments!inner(status,paid_amount)")
+      .select("id,unit_price,quantity,orders!inner(user_id,order_type),preorder_item_fulfillments!inner(status,paid_amount,remittance_id,preorder_remittances(status))")
       .eq("orders.user_id", memberLink.user_id)
       .eq("orders.order_type", "preorder")
       .is("orders.preorder_deleted_at", null)
@@ -80,11 +82,18 @@ export async function POST(request: NextRequest) {
       id: string;
       unit_price: number;
       quantity: number;
-      preorder_item_fulfillments: { paid_amount: number } | { paid_amount: number }[] | null;
+      preorder_item_fulfillments:
+        | { paid_amount: number; remittance_id: string | null; preorder_remittances: { status: string } | { status: string }[] | null }
+        | { paid_amount: number; remittance_id: string | null; preorder_remittances: { status: string } | { status: string }[] | null }[]
+        | null;
     };
     const eligibleIds = ((eligibleRows as unknown as EligibleRow[] | null) || [])
       .filter((row) => {
         const fulfillment = Array.isArray(row.preorder_item_fulfillments) ? row.preorder_item_fulfillments[0] : row.preorder_item_fulfillments;
+        const remittance = fulfillment
+          ? (Array.isArray(fulfillment.preorder_remittances) ? fulfillment.preorder_remittances[0] : fulfillment.preorder_remittances)
+          : null;
+        if (fulfillment?.remittance_id && remittance?.status === "pending") return false;
         const owed = Number(row.unit_price || 0) * Number(row.quantity || 0) - Number(fulfillment?.paid_amount || 0);
         return owed > 0;
       })
@@ -108,8 +117,13 @@ export async function POST(request: NextRequest) {
     });
 
     if (error) {
+      // 只記錯誤代碼/訊息，不記客人資料（line_user_id、金額等）。
+      console.error("submit_preorder_remittance RPC failed:", error.code, error.message);
       if (error.message?.includes("already_remitted")) {
         return NextResponse.json({ ok: false, error: "這些商品已經完成匯款了，請重新整理頁面確認。" }, { status: 409 });
+      }
+      if (error.message?.includes("pending_review")) {
+        return NextResponse.json({ ok: false, error: "這些商品已經申報過，正在核對中。" }, { status: 409 });
       }
       return NextResponse.json({ ok: false, error: "匯款申報失敗，請稍後再試一次。" }, { status: 500 });
     }
@@ -117,7 +131,8 @@ export async function POST(request: NextRequest) {
     await notifyAdminCommunityPreorderRemittanceSubmitted(payload.lineUserId, amount);
 
     return NextResponse.json({ ok: true });
-  } catch {
+  } catch (error) {
+    console.error("preorder remittance submit failed:", error instanceof Error ? error.message : error);
     return NextResponse.json({ ok: false, error: "匯款申報失敗，請稍後再試一次。" }, { status: 500 });
   }
 }

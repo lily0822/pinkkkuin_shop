@@ -18,6 +18,8 @@ type CatalogProduct = {
 type Fulfillment = {
   status: string;
   catalog_snapshot: { seriesName?: string | null; imageUrl?: string | null } | null;
+  remittance_id: string | null;
+  preorder_remittances: { status: string } | { status: string }[] | null;
 };
 
 type ItemRow = {
@@ -83,7 +85,7 @@ export async function GET(request: NextRequest) {
     const { data, error } = await supabase
       .from("order_items")
       .select(
-        "id,product_name,variant_spec,quantity,unit_price,orders!inner(status,user_id,order_type),preorder_item_fulfillments(status,catalog_snapshot),products(deadline,image_url,product_series(name),product_variants(count))",
+        "id,product_name,variant_spec,quantity,unit_price,orders!inner(status,user_id,order_type),preorder_item_fulfillments(status,catalog_snapshot,remittance_id,preorder_remittances(status)),products(deadline,image_url,product_series(name),product_variants(count))",
       )
       .eq("orders.user_id", memberLink.user_id)
       .eq("orders.order_type", "preorder")
@@ -101,11 +103,19 @@ export async function GET(request: NextRequest) {
       const variantCount = product?.product_variants?.[0]?.count ?? 0;
       const status = order?.status === "cancelled" ? "cancelled" : fulfillment?.status || "pending";
       const cancellable = status === "pending" && !isPreorderDeadlinePassed(product?.deadline);
+      const remittance = fulfillment ? firstOf(fulfillment.preorder_remittances) : null;
+      // 核對中：這個商品項目掛著一筆還沒核對完成的匯款申報——跟匯款
+      // 分頁「核對中」區塊同一個判斷依據（remittance_id 指到的申報還是
+      // pending），不是另外發明一套狀態。只在列表上加標籤，不影響
+      // status/statusLabel 本身（篩選下拉選單還是照「已確認購買／
+      // 已到貨」那組既有狀態做）。
+      const paymentPending = !!fulfillment?.remittance_id && remittance?.status === "pending";
       return {
         id: row.id,
         status,
         statusLabel: STATUS_LABELS[status] || "預購中",
         statusTone: STATUS_TONES[status] || "pending",
+        paymentPending,
         productName: row.product_name,
         variantSpec: variantCount > 1 ? row.variant_spec?.trim() || null : null,
         seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
