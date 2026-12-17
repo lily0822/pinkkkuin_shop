@@ -684,6 +684,14 @@
 - 批次 API 新增 `preview`（只數件數，不開批次單）。
 - 翻譯品名改用 JSON 物件格式＋修正「」寫法＋失敗重試一次（qwen 有時把字串寫成「…」，整批翻譯會失敗）。
 
+## 七之十二、📦 箱箱「預購訂單統整」（2026-12-17，commit 在 official-next，沒有新表／SQL）
+
+- 打開：箱箱面板「訂單統整」［打開］；聊天打「統整訂單」「幫我統整 OO 系列的訂單」由程式關鍵字直接打開（不送 AI），有系列名就先勾（`orders-summary.tsx` 的 `summaryRequest`／`matchSeries`）。
+- 資料：`/api/ai-office/orders-summary`（officeGuard、service_role 只讀）→ `src/lib/office/preorder-summary.ts`。算法同後台 LINE 預購訂單頁：order_type=preorder、未軟刪除、有 preorder_item_fulfillments；排除訂單取消、品項 cancelled／unavailable。已付＝品項掛的匯款回報 status=approved。訂購人只給名稱（LINE 綁定暱稱／IG，沒有就訂單名字）。
+- 日幣：規格 original_price_jpy → 商品 original_price_jpy → 空白黃底。還沒跑 202612170008 的資料庫會自動退回只用商品日幣。
+- 複製＝Tab 分隔；下載 Excel 用自寫的 `xlsx-writer.ts`（不裝套件）：總表＋每系列一張＋訂購人明細。
+- Staging 測試殘留：6 筆已軟刪除的 TEST 訂單 PKP26121700003～008（service_role 不能刪 orders），清理 SQL：`supabase/manual-fixes/202612170009_cleanup_test_preorder_summary_orders.sql`（只在 Staging 跑）。
+
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。

@@ -8,6 +8,7 @@ import { askBeforeNewWork, askChoice, getWork, isStopWords, requestStop, schedul
 import GlassesPublish, { GlassesWizard } from "./glasses-publish";
 import { listenChat, postToChat, type ChatPost } from "./office-chat-bus";
 import MatchaFill, { type MatchaFillHandle } from "./matcha-fill";
+import OrdersSummary, { summaryRequest, type OrdersSummaryHandle } from "./orders-summary";
 import { detectSource, withoutBarcodes } from "./matcha-parsers";
 import { batchLabel, OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
 import { containsCardNumber } from "./chat-input";
@@ -206,6 +207,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
   const atBottom = useRef(true);
   const [unseen, setUnseen] = useState(false);
   const fillTable = useRef<MatchaFillHandle>(null);
+  const ordersSummary = useRef<OrdersSummaryHandle>(null);
   // 莓莓、糯糯的工位徽章由各自的面板依批次單狀態決定；箱箱由集運單確認表決定
   const panelOwnsTasks = id === "strawberry" || id === "glasses" || id === "matcha";
   const panelTask = useCallback((task?: OfficeTask) => onTaskChange(id, task), [id, onTaskChange]);
@@ -530,6 +532,13 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       void loadOrder(text, source.label);
       return;
     }
+    // 箱箱：「統整訂單」「幫我統整 OO 系列的訂單」用固定關鍵字直接打開訂單統整，不送 AI（客人資料不經過 AI）
+    const summaryHint = id === "matcha" ? summaryRequest(text) : null;
+    if (summaryHint !== null) {
+      append([{ role: "user", text }, reply(summaryHint ? `好，打開訂單統整，先幫你勾「${summaryHint}」。` : "好，打開訂單統整，先勾要統整的系列。")]);
+      ordersSummary.current?.open(summaryHint);
+      return;
+    }
     const messages: Message[] = [{ role: "user", text }];
     const start = text.match(/^現在教你一個新技能\s*[:：]\s*([^\n]+)(?:\n([\s\S]*))?$/);
     const edit = text.match(/^修改(?:技能)?\s*[:：]?\s*(.+)$/);
@@ -623,6 +632,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
       {id === "strawberry" && <StrawberryCollect onTask={panelTask} taskRequest={request} />}
       {id === "glasses" && <GlassesPublish onTask={panelTask} taskRequest={request} />}
       {id === "matcha" && <MatchaFill ref={fillTable} onTask={panelTask} taskRequest={request} />}
+      {id === "matcha" && <OrdersSummary ref={ordersSummary} />}
       <div className="office-feed-wrap">
       <div ref={feed} className="office-skill-feed" role="log" aria-label="聊天紀錄" onScroll={onFeedScroll}>
       <div ref={feedContent} className="office-feed-content">

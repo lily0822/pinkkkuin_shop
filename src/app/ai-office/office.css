@@ -1136,3 +1136,54 @@ summary.office-line-row { cursor: pointer; }
 /* 莓莓「開始採集」確認卡：件數 */
 .office-proposal-title { font-weight: 800; }
 .office-proposal-count { display: block; margin-top: 2px; color: #7d2343; font-size: 13px; }
+
+/* 📦 箱箱：預購訂單統整（同集運單確認表的大視窗；黃色＝缺日幣單價） */
+.office-summary-dialog .office-publish-head .office-icon-button { margin-left: auto; }
+.office-summary-pick, .office-summary-result { display: grid; gap: 10px; padding: 10px 0 16px; }
+.office-summary-dialog .office-summary-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.office-summary-search { flex: 1 1 220px; min-height: 36px; padding: 0 10px; border: 1px solid #c9dbb8; border-radius: 8px; background: #fff; color: #3f4a36; font-size: 14px; }
+.office-summary-count { font-size: 13px; font-weight: 800; color: #4f5a45; white-space: nowrap; }
+.office-summary-spacer { flex: 1; }
+.office-summary-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.office-summary-options label { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 2px 8px; padding: 8px 10px; border: 1px solid #c9dbb8; border-radius: 10px; background: #fff; cursor: pointer; }
+.office-summary-options label.is-picked { border-color: #5d8a3e; background: #f1f8ea; }
+.office-summary-options input { width: 16px; height: 16px; margin: 0; accent-color: #5d8a3e; }
+.office-summary-options small { grid-column: 2 / 4; font-size: 12px; color: #6b7660; }
+.office-summary-option-name { font-weight: 800; color: #3f4a36; overflow-wrap: anywhere; }
+.office-summary-tag { padding: 1px 8px; border-radius: 999px; background: #eceee8; color: #6b7660; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.office-summary-tag.is-open { background: #dcefd0; color: #2f6b2a; }
+.office-summary-block { display: grid; gap: 6px; padding: 10px; border: 1px solid #c9dbb8; border-radius: 12px; background: #fff; }
+.office-summary-block > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; color: #4f5a45; font-size: 13px; font-weight: 700; }
+.office-summary-block > header h3 { margin: 0; font-size: 16px; font-weight: 850; color: #3f4a36; }
+.office-summary-block > header .is-warn { padding: 1px 8px; border-radius: 999px; background: #fff6c9; color: #6c5110; }
+.office-summary-scroll { overflow-x: auto; }
+.office-summary-table { width: 100%; border-collapse: collapse; font-size: 14px; color: #3f4a36; }
+.office-summary-table th, .office-summary-table td { padding: 6px 8px; border-bottom: 1px solid #e3ecd9; text-align: center; vertical-align: middle; white-space: nowrap; }
+.office-summary-table thead th { background: #eef5e6; font-size: 13px; font-weight: 800; }
+.office-summary-table td.office-summary-name { text-align: left; white-space: normal; min-width: 220px; }
+.office-summary-table td small { display: block; font-size: 12px; color: #6b7660; }
+.office-summary-table td.is-missing { background: #fff6c9; }
+.office-summary-table img, .office-summary-noimg { display: block; width: 44px; height: 44px; margin: auto; border-radius: 6px; object-fit: cover; background: #f1f3ee; }
+.office-summary-row { cursor: pointer; }
+.office-summary-row:hover { background: #f7fbf3; }
+.office-summary-arrow { display: inline-block; margin-right: 6px; color: #5d8a3e; transition: transform .15s; }
+.office-summary-row.is-open .office-summary-arrow { transform: rotate(90deg); }
+.office-summary-buyers > td { padding: 4px 8px 10px 60px; background: #fafcf7; }
+.office-summary-buyers table { border-collapse: collapse; font-size: 13px; }
+.office-summary-buyers th, .office-summary-buyers td { padding: 3px 12px; text-align: center; white-space: nowrap; }
+.office-summary-buyers th { color: #6b7660; font-weight: 800; }
+.office-summary-paid { padding: 1px 8px; border-radius: 999px; background: #fde4e4; color: #a33a3a; font-weight: 800; }
+.office-summary-paid.is-paid { background: #dcefd0; color: #2f6b2a; }
+.office-summary-table tfoot td { border-bottom: 0; font-weight: 850; background: #f4f8ef; }
+@media (max-width: 720px) {
+  .office-summary-options { grid-template-columns: 1fr; }
+  .office-summary-tools button { flex: 1 1 40%; justify-content: center; min-height: 44px; padding: 0 10px; }
+  .office-summary-tools .office-summary-spacer { display: none; }
+  .office-summary-pick .office-summary-tools button { flex: 0 0 auto; }
+  .office-summary-search { flex-basis: 100%; }
+  .office-summary-search { min-height: 44px; }
+  .office-summary-table { font-size: 13px; }
+  .office-summary-table th, .office-summary-table td { padding: 5px 6px; }
+  .office-summary-table td.office-summary-name { min-width: 160px; }
+  .office-summary-buyers > td { padding-left: 10px; }
+}
