@@ -706,6 +706,16 @@
 - 預購規格的「數量」現在會寫成該規格的數量上限（空白＝不限）；現貨還是一定要填庫存。
 - 辦公室打包：`prepare.ps1` 第二個清單要有 `app/ai-office/office-publish-form.ts`（伺服器路由用 @/ 路徑匯入）。
 
+## 七之十五、👓 糯糯「品名批次整理」（2026-12-18，commit 在 official-next，沒有 SQL）
+
+- 聊天工具 `propose_rename_products`（chat-tools.ts／chat/route.ts `proposeRename`）：刪字 remove、換字 replace、前加 prefix、後加 suffix 由程式算（`src/lib/office/rename-products.ts`）；只有「一般說法」(mode=ai) 才叫 `rewriteNames`（ai.ts）。範圍：`numbers`（第幾件）、`contains`（品名含某字），沒指定＝整批。
+- 畫面送出前先列「改前／改後」：`rename-dialog.tsx`（縮圖｜原品名｜→｜可手改的新品名｜勾選；刪掉的字紅色刪除線、新加的字綠色；沒變動的不列）。按「確認修改」才打 `/api/ai-office/batches` 的 `rename-products`，同時把新品名寫進瀏覽器上架表草稿（`pinkkkuin_office_publish_form_v2_<批次 id>`）。
+- 草稿裡的品名以聊天請求的 `drafts` 帶給伺服器（只收 ready／failed 批次），整理時以草稿目前的名字為準。
+- 已上架、上架中、已開始上架（publish.items 有值）、採集中的批次一律拒絕：「已上架的要到後台改」。只改商品品名，不動規格名稱。
+- FAKE_WORK 加了「改好／改完／刪掉了…」，並放行「已上架的…」這種說明句（`上架(?!的)`）。
+- 辦公室打包：`prepare.ps1` 第一個清單加 `rename-dialog.tsx`，第二個清單加 `lib/office/rename-products.ts`。
+- 已知：若上架表視窗正開著時才整理品名，表格自己的暫存會蓋掉；關掉再開才會看到新名字。
+
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。

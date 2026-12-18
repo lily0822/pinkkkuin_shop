@@ -344,6 +344,25 @@ function assertEditable(batch: OfficeBatch) {
   if (publishStarted(batch)) throw new BatchStateError("這張批次單已經開始上架，不能再合併或拆開規格。");
 }
 
+/** 糯糯「品名批次整理」她按確認後：把新品名寫進批次單的商品（和已存在的上架設定）。只改品名，不動規格。 */
+async function renameProducts(batch: OfficeBatch, body: Record<string, unknown>) {
+  if (batch.status !== "ready" && batch.status !== "failed") throw new BatchStateError("這張批次單目前不能改品名，已上架的要到後台改。");
+  if (publishStarted(batch)) throw new BatchStateError("這張批次單已經開始上架，已上架的要到後台改。");
+  const raw = Array.isArray(body.renames) ? body.renames.slice(0, 200) : [];
+  const names = new Map<string, string>();
+  for (const entry of raw) {
+    const productId = clean((entry as { productId?: unknown })?.productId, 40);
+    const name = clean((entry as { name?: unknown })?.name, 200);
+    if (!productId || !name) throw new BatchStateError("新品名不能是空的。");
+    if (!batch.products.some((product) => product.id === productId)) throw new BatchStateError("有商品已經不在這張批次單裡，請重新整理後再試。");
+    names.set(productId, name);
+  }
+  if (!names.size) throw new BatchStateError("沒有要改的品名。");
+  const products = batch.products.map((product) => names.has(product.id) ? { ...product, name: names.get(product.id) as string, translated: true } : product);
+  const publish = batch.publish ? { ...batch.publish, items: batch.publish.items.map((item) => names.has(item.productId) ? { ...item, name: names.get(item.productId) as string } : item) } : batch.publish;
+  return updateBatch(batch.id, { products, publish }, ["ready", "failed"]);
+}
+
 /** 勾選的幾列合併成一個商品，每一列變成一個規格（合併前的那一列原樣留著，拆開時還原）。 */
 async function mergeProducts(batch: OfficeBatch, body: Record<string, unknown>) {
   assertEditable(batch);
@@ -828,6 +847,8 @@ export async function POST(request: NextRequest) {
         await dropVariantImage(batch, clean(body.publicId, 300));
         return ok(batch);
       }
+      case "rename-products":
+        return ok(await renameProducts(await getBatch(id), body));
       case "merge":
         return ok(await mergeProducts(await getBatch(id), body));
       case "split":

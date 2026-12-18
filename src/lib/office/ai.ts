@@ -188,3 +188,44 @@ export async function translateBatch(token: string, names: string[], withSeries 
 export async function translateProductNames(token: string, names: string[]) {
   return (await translateBatch(token, names)).names;
 }
+
+/**
+ * 糯糯「品名批次整理」的一般說法（縮短、拿掉尺寸…）：AI 依她的話改每個品名。
+ * 回傳的陣列和輸入一樣長；不需要改的原樣回傳；失敗的那一件是 null。
+ */
+export async function rewriteNames(token: string, names: string[], instruction: string): Promise<{ names: (string | null)[]; cost: number }> {
+  const out: (string | null)[] = [];
+  let cost = 0;
+  for (let start = 0; start < names.length; start += 40) {
+    const chunk = names.slice(start, start + 40);
+    let done: (string | null)[] | null = null;
+    for (let attempt = 0; attempt < 2 && !done; attempt += 1) {
+      try {
+        const response = await callGateway(token, {
+          max_completion_tokens: 3000,
+          reasoning_effort: "low",
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "system",
+              content: [
+                "你是商品品名整理員。依「指示」改下面每個商品品名。",
+                "只改指示要改的部分，其他字完全不動；不需要改的品名一字不改原樣回傳；不要自己加新資訊；日文原文保留，其餘用台灣繁體中文。",
+                "只輸出 JSON 物件：{\"names\":[\"改好的品名\",…]}，每個值都要用英文雙引號，順序、數量和輸入的 names 完全一樣，不要任何說明。",
+              ].join("\n"),
+            },
+            { role: "user", content: JSON.stringify({ instruction: instruction.slice(0, 300), names: chunk }) },
+          ],
+        }, 40_000);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const json = await response.json();
+        cost += await estimateCost(typeof json.model === "string" ? json.model : DEFAULT_OFFICE_MODEL, json.usage as Usage);
+        const parsed = parseLooseJson(aiText(json.choices?.[0]?.message)) as { names?: unknown };
+        if (!Array.isArray(parsed.names) || parsed.names.length !== chunk.length) throw new Error("數量不符");
+        done = parsed.names.map((item) => typeof item === "string" && item.trim() ? item.trim().slice(0, 200) : null);
+      } catch { /* 再試一次 */ }
+    }
+    out.push(...(done ?? chunk.map(() => null)));
+  }
+  return { names: out, cost };
+}

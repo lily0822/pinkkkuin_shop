@@ -2,12 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { containsCardNumber, redactCardNumbers } from "@/app/ai-office/chat-input";
 import { OFFICE_BATCH_URL_LIMIT } from "@/app/ai-office/office-batch-types";
 import { officeGuard } from "@/lib/office/guard";
-import { aiText, callGateway, estimateCost, gatewayToken, officeModel, type Usage } from "@/lib/office/ai";
+import { aiText, callGateway, estimateCost, gatewayToken, officeModel, rewriteNames, type Usage } from "@/lib/office/ai";
 import {
   CLIENT_TOOLS, clipResult, queryData, readWebpage, TOOL_STATUS, toolsFor, webSearch, type Station,
 } from "@/lib/office/chat-tools";
 import { publicImportUrl } from "@/lib/backend/import-public-file";
 import { findUrls, normalizeUrl } from "@/lib/office/urls";
+import { listBatches } from "@/lib/office/batches";
+import { nameWithoutNotes } from "@/app/ai-office/office-batch-types";
+import { applyRule, inScope, NAME_LIMIT, type RenameRow, type RenameRule } from "@/lib/office/rename-products";
 import { backendRateLimit } from "@/lib/backend-security";
 
 // AI 辦公室聊天：企鵝是通用 AI 助理，自己決定要用哪些工具（最多 MAX_STEPS 輪）。
@@ -27,7 +30,7 @@ const stations: Record<Station, string> = { strawberry: "莓莓", glasses: "糯�
 
 const roles: Record<Station, string> = {
   strawberry: "採集員：她貼商品網址，你（用程式）抓日文原名、日幣價格、圖片、款式，台幣定價預設日幣×0.3 四捨五入到十位，整理成批次單交給糯糯。她要你抓網址時用 propose_collect。",
-  glasses: "上架員：莓莓交來的批次單由你整理成上架表，她核對後按「確認上架」才寫進商品後台。上架一定要她在上架表上按確認，你可以用 open_publish 幫她打開。",
+  glasses: "上架員：莓莓交來的批次單由你整理成上架表，她核對後按「確認上架」才寫進商品後台。上架一定要她在上架表上按確認，你可以用 open_publish 幫她打開。她要批次改某張批次單的品名（刪字、換字、前後加字、縮短…）時一定要呼叫 propose_rename_products，畫面會列改前／改後等她按確認；你不能說「已經改好了」，只能說「請按確認」。",
   matcha: "集運與匯款：你幫她把吉伊卡哇／樂天訂單整理成集運單，在好購運（集運倉）幫包裹填商品資料（她核對後才送出）。好購運「我的包裹」用 list_warehouse_parcels 讀；集運單確認表用 open_fill_table 打開。",
 };
 
@@ -104,6 +107,7 @@ export async function POST(request: NextRequest) {
   const profile = tidy(body.profile, 6_000);
   const name = tidy(body.name, 80) || stations[station];
   const todos = Array.isArray(body.todos) ? body.todos.slice(0, 60) : [];
+  const drafts = draftNames(body.drafts);
   if ([name, profile, ...messages.map((item) => item.content ?? "")].some(containsCardNumber)) {
     return fail("請移除信用卡號，再送出訊息。", 400);
   }
@@ -181,7 +185,7 @@ export async function POST(request: NextRequest) {
               continue;
             }
             send({ type: "status", text: TOOL_STATUS[toolName] ?? "正在處理…" });
-            const result = await runTool(toolName, args, { token, todos, send, station, wantsCollect, addCost: (extra) => { cost += extra; } });
+            const result = await runTool(toolName, args, { token, todos, send, station, wantsCollect, drafts, addCost: (extra) => { cost += extra; } });
             const toolMessage: ApiMessage = { role: "tool", tool_call_id: call.id, content: clipResult(result) };
             convo.push(toolMessage);
             turn.push(toolMessage);
@@ -208,9 +212,71 @@ type ToolContext = {
   todos: unknown[];
   send: (event: Record<string, unknown>) => void;
   addCost: (value: number) => void;
+  // 糯糯上架表草稿裡的品名（批次單 id → 商品 id → 品名）：整理品名時以草稿目前的名字為準
+  drafts: Record<string, Record<string, string>>;
   station: Station;
   wantsCollect: boolean;
 };
+
+/** 前端送來的上架表草稿品名：只收字串，限制批次數和件數。 */
+function draftNames(value: unknown) {
+  const result: Record<string, Record<string, string>> = {};
+  if (!value || typeof value !== "object") return result;
+  for (const [batchId, names] of Object.entries(value as Record<string, unknown>).slice(0, 10)) {
+    if (!names || typeof names !== "object" || !/^[0-9a-f-]{36}$/i.test(batchId)) continue;
+    result[batchId] = Object.fromEntries(Object.entries(names as Record<string, unknown>).slice(0, 200)
+      .flatMap(([productId, name]) => typeof name === "string" ? [[tidy(productId, 60), name.slice(0, NAME_LIMIT)]] : []));
+  }
+  return result;
+}
+
+/** 糯糯：整批改品名。規則簡單的用程式算；一般說法才叫 AI。這裡只列「改前／改後」，她在畫面按確認才會真的改。 */
+async function proposeRename(args: Record<string, unknown>, context: ToolContext) {
+  const batchNo = Number(args.batch_no);
+  if (!Number.isInteger(batchNo) || batchNo < 1) return { error: "批次號碼不對。" };
+  const mode = String(args.mode);
+  if (!["remove", "replace", "prefix", "suffix", "ai"].includes(mode)) return { error: "不支援這種整理方式。" };
+  const find = tidy(args.find, 100);
+  const text = tidy(args.text, 100);
+  const instruction = tidy(args.instruction, 300);
+  if ((mode === "remove" || mode === "replace") && !find) return { error: "要刪掉或換掉哪一段字？請她再說一次。" };
+  if ((mode === "prefix" || mode === "suffix") && !text) return { error: "要加什麼字？請她再說一次。" };
+  if (mode === "ai" && !instruction) return { error: "要怎麼整理？請她再說一次。" };
+  const batch = (await listBatches(200).catch(() => [])).find((item) => item.batchNo === batchNo);
+  if (!batch) return { error: `找不到批次 #${batchNo}。` };
+  if (batch.status === "done") return { error: "這批已經上架，已上架的要到後台改。" };
+  if (batch.status === "publishing") return { error: "這批正在上架，已上架的要到後台改。" };
+  if (batch.status === "collecting") return { error: "這批還在採集，採集完才能整理品名。" };
+  if (batch.publish?.items.length) return { error: "這批已經開始上架，已上架的要到後台改。" };
+  const numbers = (Array.isArray(args.numbers) ? args.numbers : []).map(Number).filter((value) => Number.isInteger(value) && value > 0).slice(0, 200);
+  const contains = tidy(args.contains, 100);
+  const draft = context.drafts[batch.id] ?? {};
+  // 目前的品名＝上架表草稿裡的；沒有草稿就用批次單上的（跟上架表預設一樣）
+  const candidates = batch.products.flatMap((product, index) => {
+    const from = draft[product.id] ?? (product.name || nameWithoutNotes(product.originalName));
+    return inScope(index, from, { numbers, contains }) ? [{ product, no: index + 1, from }] : [];
+  });
+  if (!candidates.length) return { error: numbers.length || contains ? "她指定的範圍內沒有商品。" : "這批沒有商品。" };
+  let results: (string | null)[];
+  if (mode === "ai") {
+    const out = await rewriteNames(context.token, candidates.map((item) => item.from), instruction);
+    context.addCost(out.cost);
+    results = out.names;
+    if (results.every((item) => item === null)) return { error: "AI 暫時整理不出來，請稍後再試。" };
+  } else {
+    const rule: RenameRule = { mode: mode as RenameRule["mode"], find, text };
+    results = candidates.map((item) => applyRule(item.from, rule));
+  }
+  const rows: RenameRow[] = [];
+  candidates.forEach((item, index) => {
+    const to = (results[index] ?? "").trim().slice(0, NAME_LIMIT);
+    if (!to || to === item.from || containsCardNumber(to)) return;
+    rows.push({ productId: item.product.id, no: item.no, image: item.product.coverImage || item.product.images[0] || "", from: item.from, to });
+  });
+  if (!rows.length) return { error: mode === "ai" ? "AI 覺得這些品名不用改。" : "沒有任何品名會變動（可能品名裡沒有那段字）。" };
+  context.send({ type: "proposal", kind: "rename", batchId: batch.id, batchNo, rows });
+  return { ok: true, note: `已在畫面列出 ${rows.length} 件品名的改前／改後，等她按確認（還沒改）。你只要回一兩句：「已列出 N 件改前／改後，請在視窗按『確認修改』才會真的改」，不要說已經改好。範圍內共 ${candidates.length} 件，其餘沒變動。` };
+}
 
 // 她要「抓／採集」商品：不准用讀網頁／搜尋代替採集（只拿得到第一頁、也不會建批次單）
 function collectOnly(station: Station) {
@@ -269,6 +335,8 @@ async function runTool(name: string, args: Record<string, unknown>, context: Too
       context.send({ type: "action", name: "open_publish", batchNo });
       return { ok: true, note: "已請畫面打開這張批次單（找不到時畫面會提示）。" };
     }
+    case "propose_rename_products":
+      return proposeRename(args, context);
     case "open_fill_table":
       context.send({ type: "action", name: "open_fill_table" });
       return { ok: true, note: "已在畫面打開集運單確認表。" };
@@ -290,7 +358,7 @@ function foundData(turn: ApiMessage[]) {
 
 // AI 自己不會做任何寫入（都要她按確認卡），所以「正在採集」「已新增」「批次 #16」這類話，
 // 沒有查到資料時一定是編的
-const FAKE_WORK = /批次\s*[#＃]\s*\d+|正在(採集|抓取?|上架|新增|寫入|填寫|建立)|(採集|上架|填寫)中|(我|幫你|馬上)(已經?|先)?開始(採集|抓|上架)|已(經)?(幫你)?(採集|抓(取|好|下來)|新增|加入白板|加到白板|上架|寫入|送出|建立|開(了|好)(一張)?批次|標記完成)|進度會自動/;
+const FAKE_WORK = /批次\s*[#＃]\s*\d+|正在(採集|抓取?|上架|新增|寫入|填寫|建立)|(採集|上架|填寫)中|(我|幫你|馬上)(已經?|先)?開始(採集|抓|上架)|已(經)?(幫你)?(採集|抓(取|好|下來)|新增|加入白板|加到白板|上架(?!的)|寫入|送出|建立|開(了|好)(一張)?批次|標記完成|改(好|完|成)|修改(好|完)|更名|刪(掉|除)了|換(好|成)了)|進度會自動/;
 
 async function askAgain(convo: ApiMessage[], token: string, addCost: (value: number) => void, hint: string) {
   try {

@@ -13,6 +13,8 @@ import OrdersSummary, { summaryRequest, type OrdersSummaryHandle } from "./order
 import { detectSource, withoutBarcodes } from "./matcha-parsers";
 import { batchLabel, OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
 import { containsCardNumber } from "./chat-input";
+import RenameDialog from "./rename-dialog";
+import type { RenameRow } from "@/lib/office/rename-products";
 import { refreshLogin } from "./matcha-fill-runner";
 import { batchAction, useOfficeBatches } from "./office-batches-client";
 import { addTodo, completeTodo, OWNER_LABELS, PRIORITY_LABELS, todosForAi, type TodoOwner, type TodoPriority } from "./todo-store";
@@ -30,7 +32,8 @@ type Teaching = { draft: OfficeSkill; original?: OfficeSkill; review: boolean };
 type Proposal =
   | { kind: "todo"; title: string; priority: TodoPriority; due: string; owner: TodoOwner; note: string }
   | { kind: "todo-done"; id: string; title: string }
-  | { kind: "collect"; urls: string[]; pid?: string; counting?: boolean; previews?: CollectPreview[] };
+  | { kind: "collect"; urls: string[]; pid?: string; counting?: boolean; previews?: CollectPreview[] }
+  | { kind: "rename"; batchId: string; batchNo: number; rows: RenameRow[] };
 // 採集前先數件數：分類頁共幾件、這批從第幾件起抓幾件（不是分類頁就只有 url）
 type CollectPreview = { url: string; total?: number; take?: number; from?: number; capped?: boolean };
 type Message = {
@@ -129,9 +132,22 @@ function CollectSummary({ proposal }: { proposal: Extract<Proposal, { kind: "col
   );
 }
 
+/** 糯糯上架表草稿裡的品名（瀏覽器暫存）：整理品名時以她在表格上改過的名字為準。 */
+function draftNamesFor(batches: { id: string; status: string }[]) {
+  const result: Record<string, Record<string, string>> = {};
+  for (const batch of batches.filter((item) => item.status === "ready" || item.status === "failed").slice(0, 10)) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(`pinkkkuin_office_publish_form_v2_${batch.id}`) || "null") as { items?: Record<string, { name?: unknown }> } | null;
+      const names = Object.entries(saved?.items ?? {}).flatMap(([productId, item]) => typeof item?.name === "string" ? [[productId, item.name]] : []);
+      if (names.length) result[batch.id] = Object.fromEntries(names);
+    } catch { /* 讀不到就用批次單上的品名 */ }
+  }
+  return result;
+}
+
 function ProposalCard({ proposal, decided, onDecide }: { proposal: Proposal; decided?: Message["decided"]; onDecide: (ok: boolean) => void }) {
   const [label, cancel] = proposal.kind === "todo" ? ["新增到白板", "不用了"]
-    : proposal.kind === "todo-done" ? ["標記完成", "不用了"] : ["開始採集", "不用了"];
+    : proposal.kind === "todo-done" ? ["標記完成", "不用了"] : proposal.kind === "rename" ? ["檢視並確認", "不用了"] : ["開始採集", "不用了"];
   return (
     <div className="office-proposal">
       {proposal.kind === "todo" && <dl>
@@ -143,6 +159,10 @@ function ProposalCard({ proposal, decided, onDecide }: { proposal: Proposal; dec
       </dl>}
       {proposal.kind === "todo-done" && <p>把「{proposal.title}」標記完成</p>}
       {proposal.kind === "collect" && <CollectSummary proposal={proposal} />}
+      {proposal.kind === "rename" && <>
+        <p className="office-proposal-title">批次 #{proposal.batchNo} 品名整理，共 {proposal.rows.length} 件會變動</p>
+        <ul>{proposal.rows.slice(0, 3).map((row) => <li key={row.productId}>{row.from} → {row.to}</li>)}{proposal.rows.length > 3 && <li>…還有 {proposal.rows.length - 3} 件</li>}</ul>
+      </>}
       {decided ? <p className="office-proposal-state">{decided === "done" ? "✓ 已完成" : "已取消"}</p> : (
         <div className="office-proposal-buttons">
           <button type="button" className="is-primary" onClick={() => onDecide(true)}>{label}</button>
@@ -194,6 +214,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
   const [ownRequest, setOwnRequest] = useState<OfficeTaskRequest>();
   const ownCount = useRef(0);
   const { batches } = useOfficeBatches();
+  const [renameOpen, setRenameOpen] = useState<Proposal | null>(null);
   // 企鵝在聊天裡要打開某張批次單：序號接在辦公室最新的請求後面（辦公室下一次請求一定比較新）
   const request = ownRequest && (!taskRequest || ownRequest.sequence > taskRequest.sequence) ? ownRequest : taskRequest;
   const [inputNotice, setInputNotice] = useState("");
@@ -425,10 +446,25 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     } else if (proposal.kind === "todo-done") {
       const saved = completeTodo(proposal.id);
       mark(saved ? "done" : undefined, [reply(saved ? `已把「${proposal.title}」標記完成。` : "白板上找不到這件事了，可能已經刪掉。")]);
+    } else if (proposal.kind === "rename") {
+      setRenameOpen(proposal);
     } else {
       mark("done");
       void collectFromChat([], proposal.urls);
     }
+  }
+
+  /** 品名整理視窗關掉：改了 count 件（0＝取消，什麼都沒改）。 */
+  function closeRename(count: number) {
+    const proposal = renameOpen;
+    setRenameOpen(null);
+    if (!proposal || proposal.kind !== "rename") return;
+    setSession((current) => {
+      const at = current.messages.findIndex((item) => item.proposal === proposal);
+      if (at < 0 || current.messages[at].decided) return current;
+      const extra = stampNow([reply(count ? `已修改批次 #${proposal.batchNo} 的 ${count} 件品名，打開上架表就會看到新品名。` : "好，品名沒有改。")]);
+      return { ...current, messages: [...current.messages.map((item, index) => index === at ? { ...item, decided: count ? "done" as const : "cancelled" as const } : item), ...extra].slice(-40) };
+    });
   }
 
   function doAction(event: Extract<StreamEvent, { type: "action" }>) {
@@ -449,6 +485,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
         role, text: index === items.length - 1 ? text : text.slice(0, 2400),
       })).filter(({ text }) => !containsCardNumber(text)),
       todos: todosForAi(),
+      drafts: id === "glasses" ? draftNamesFor(batches) : undefined,
       profile: JSON.stringify({
         rules: profile.rules,
         examples: profile.examples.slice(0, 4),
@@ -479,7 +516,10 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
             const { type: _type, ...proposal } = event;
             void _type;
             if (proposal.kind === "collect") proposeCollect(proposal.urls);
-            else append([{ role: "assistant", kind: "proposal", text: "", proposal: proposal as Proposal }]);
+            else {
+              append([{ role: "assistant", kind: "proposal", text: "", proposal: proposal as Proposal }]);
+              if (proposal.kind === "rename") setRenameOpen(proposal as Proposal);
+            }
           } else if (event.type === "action") doAction(event);
           else if (event.type === "client") next = event;
           else if (event.type === "done") { append([reply(event.text)]); finished = true; }
@@ -711,6 +751,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
         )}
       </div>
       </div>
+      {renameOpen?.kind === "rename" && <RenameDialog proposal={renameOpen} onClose={() => closeRename(0)} onDone={closeRename} />}
       {unseen && <button type="button" className="office-new-messages" onClick={scrollToBottom}>有新訊息 ↓</button>}
       </div>
       <form className="office-skill-composer" onSubmit={send}>

@@ -146,6 +146,15 @@ const STATION_TOOLS: Record<Station, ReturnType<typeof tool>[]> = {
     tool("open_publish", "在畫面打開某張批次單的上架設定或上架表（用 query_data 的 office_batches 查批次號碼和狀態）。", {
       batch_no: { type: "integer" },
     }, ["batch_no"]),
+    tool("propose_rename_products", "她要批次整理某張批次單的商品品名時一定要呼叫（刪掉某些字、換字、每個品名前面／後面加字、或一般說法如縮短、拿掉尺寸）。畫面會列出改前／改後，她按確認才會改；已上架的批次不能改。只改商品品名，不改規格名稱。只用文字回答的話畫面不會有確認視窗。", {
+      batch_no: { type: "integer", description: "批次號碼（她說的 #13 就是 13）" },
+      mode: { type: "string", enum: ["remove", "replace", "prefix", "suffix", "ai"], description: "remove 刪掉 find 這段字；replace 把 find 換成 text；prefix／suffix 在品名前面／後面加 text；其他一般說法（縮短、拿掉尺寸、整理格式…）用 ai" },
+      find: { type: "string", description: "remove／replace 要處理的字（照她打的原字，不要改寫）" },
+      text: { type: "string", description: "replace 換成的字；prefix／suffix 要加的字" },
+      instruction: { type: "string", description: "mode=ai 時，她的原話" },
+      numbers: { type: "array", items: { type: "integer" }, description: "只改第幾件（從 1 開始，跟上架表的 # 一樣）；省略＝整批" },
+      contains: { type: "string", description: "只改品名含這段字的商品" },
+    }, ["batch_no", "mode"]),
   ],
   matcha: [
     tool("list_warehouse_parcels", "用保存的好購運登入，讀「我的包裹」列表（單號、快遞公司、到倉日、狀態、商品資料欄）。登入失效時會請她輸入驗證碼。"),
@@ -167,6 +176,7 @@ export const TOOL_STATUS: Record<string, string> = {
   propose_complete_todo: "正在整理待辦…",
   propose_collect: "正在整理網址…",
   open_publish: "正在打開上架表…",
+  propose_rename_products: "正在整理品名…",
   list_warehouse_parcels: "正在讀好購運的包裹…",
   open_fill_table: "正在打開確認表…",
 };
