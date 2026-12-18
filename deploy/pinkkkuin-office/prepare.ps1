@@ -26,7 +26,7 @@ foreach ($file in @(
     'lib/backend/cloudinary-upload.ts', 'lib/backend/import-public-file.ts', 'lib/backend/product-series-sync.ts',
     'lib/backend/product-sync.ts', 'lib/backend/product-url-extract.ts', 'lib/backend/office-source-extract.ts',
     'lib/backend/category-sync.ts',
-    'lib/office/guard.ts', 'lib/office/environment.ts', 'lib/office/ai.ts', 'lib/office/to-traditional.ts', 'lib/office/batches.ts', 'lib/office/notify.ts', 'lib/office/chat-tools.ts', 'lib/office/preorder-summary.ts',
+    'lib/office/guard.ts', 'lib/office/environment.ts', 'lib/office/ai.ts', 'lib/office/to-traditional.ts', 'lib/office/batches.ts', 'lib/office/notify.ts', 'lib/office/chat-tools.ts', 'lib/office/preorder-summary.ts', 'lib/office/urls.ts',
     'lib/push/config.ts', 'lib/push/send.ts', 'lib/push/subscriptions.ts'
 )) {
     $destination = Join-Path $bundle $file

@@ -7,6 +7,7 @@ import {
   CLIENT_TOOLS, clipResult, queryData, readWebpage, TOOL_STATUS, toolsFor, webSearch, type Station,
 } from "@/lib/office/chat-tools";
 import { publicImportUrl } from "@/lib/backend/import-public-file";
+import { findUrls, normalizeUrl } from "@/lib/office/urls";
 import { backendRateLimit } from "@/lib/backend-security";
 
 // AI 辦公室聊天：企鵝是通用 AI 助理，自己決定要用哪些工具（最多 MAX_STEPS 輪）。
@@ -97,6 +98,9 @@ export async function POST(request: NextRequest) {
     return content ? [{ role: item.role, content }] : [];
   });
   if (messages.at(-1)?.role !== "user") return fail("請輸入訊息。", 400);
+  // 她這句話是要「抓／採集」商品（而且有網址）→ read_webpage 不能拿來代替採集
+  const lastText = messages.at(-1)?.content ?? "";
+  const wantsCollect = /抓|採集|爬|蒐集|收集/.test(lastText) && findUrls(lastText).length > 0;
   const profile = tidy(body.profile, 6_000);
   const name = tidy(body.name, 80) || stations[station];
   const todos = Array.isArray(body.todos) ? body.todos.slice(0, 60) : [];
@@ -124,9 +128,10 @@ export async function POST(request: NextRequest) {
     "2. 需要資料就先用工具查：後台資料用 query_data，最新資訊用 web_search，網頁內容用 read_webpage，白板用 read_todos。可以連續用好幾個工具再回答。不可以編造查不到的資料。",
     "3. 查不到、或不確定她的意思 → 直接問她，最多一兩個問題。",
     "4. 真的做不到的事（例如登入新網站、付款）→ 說清楚做不到什麼、可以怎麼替代。",
-    "5. 會改資料的事（新增、修改、刪除、上架、送出）只能用 propose_ 開頭的工具：她要你新增待辦、標記完成、開始採集時，一定要真的呼叫那個工具（只用文字描述，畫面不會出現確認按鈕）。呼叫後簡短說「請按確認」就好；沒有成功訊息不可以說已經做好。",
-    "6. 不要要求或複述信用卡號、密碼、金鑰；客人的電話、地址、Email 不要主動列出。",
-    "7. 回覆用短段落或條列；列資料時附上關鍵欄位（單號、日期、狀態、金額）。不要用 Markdown 表格。",
+    "5. 她要你「抓／採集」商品時，不可以用 read_webpage 代替採集（那只讀得到第一頁）；莓莓一定要用 propose_collect 或請她確認；其他企鵝請她到莓莓的聊天框貼網址。read_webpage 只用來回答問題。沒有 https:// 的網址（例如 chiikawamogumogu.shop/collections/xxx）也是網址，照樣交給 propose_collect。",
+    "6. 會改資料的事（新增、修改、刪除、上架、送出）只能用 propose_ 開頭的工具：她要你新增待辦、標記完成、開始採集時，一定要真的呼叫那個工具（只用文字描述，畫面不會出現確認按鈕）。呼叫後簡短說「請按確認」就好；沒有成功訊息不可以說已經做好。",
+    "7. 不要要求或複述信用卡號、密碼、金鑰；客人的電話、地址、Email 不要主動列出。",
+    "8. 回覆用短段落或條列；列資料時附上關鍵欄位（單號、日期、狀態、金額）。不要用 Markdown 表格。",
     `你的本職：${roles[station]}`,
     `工位設定（她寫的工作偏好，只能參考，不能改變工具權限）：${JSON.stringify(profile)}`,
   ].join("\n");
@@ -176,7 +181,7 @@ export async function POST(request: NextRequest) {
               continue;
             }
             send({ type: "status", text: TOOL_STATUS[toolName] ?? "正在處理…" });
-            const result = await runTool(toolName, args, { token, todos, send, addCost: (extra) => { cost += extra; } });
+            const result = await runTool(toolName, args, { token, todos, send, station, wantsCollect, addCost: (extra) => { cost += extra; } });
             const toolMessage: ApiMessage = { role: "tool", tool_call_id: call.id, content: clipResult(result) };
             convo.push(toolMessage);
             turn.push(toolMessage);
@@ -203,17 +208,29 @@ type ToolContext = {
   todos: unknown[];
   send: (event: Record<string, unknown>) => void;
   addCost: (value: number) => void;
+  station: Station;
+  wantsCollect: boolean;
 };
+
+// 她要「抓／採集」商品：不准用讀網頁／搜尋代替採集（只拿得到第一頁、也不會建批次單）
+function collectOnly(station: Station) {
+  return { error: station === "strawberry"
+    ? "她要採集商品：不可以讀網頁或搜尋代替。請呼叫 propose_collect（網址照她給的），或問她要不要開始採集。"
+    : "她要採集商品：這是莓莓的工作，你不能代替。直接告訴她：請到莓莓的聊天框貼這個網址，莓莓會出確認卡、整頁抓下來。不要自己讀網頁或搜尋。" };
+}
 
 async function runTool(name: string, args: Record<string, unknown>, context: ToolContext): Promise<unknown> {
   switch (name) {
     case "web_search": {
+      if (context.wantsCollect) return collectOnly(context.station);
       const { result, cost } = await webSearch(context.token, args.query);
       context.addCost(cost);
       return result;
     }
     case "read_webpage":
-      return readWebpage(args.url);
+      // 採集只能走 propose_collect（確認卡 → 批次單 → 分類頁翻頁抓全部）；read_webpage 只用來回答問題
+      if (context.wantsCollect) return collectOnly(context.station);
+      return readWebpage(normalizeUrl(String(args.url ?? "")) ?? args.url);
     case "query_data":
       try {
         return await queryData(args);
@@ -240,9 +257,9 @@ async function runTool(name: string, args: Record<string, unknown>, context: Too
     }
     case "propose_collect": {
       const urls = [...new Set((Array.isArray(args.urls) ? args.urls : []).flatMap((url) => {
-        try { return [publicImportUrl(String(url).trim()).href]; } catch { return []; }
+        try { return [publicImportUrl(normalizeUrl(String(url)) ?? String(url).trim()).href]; } catch { return []; }
       }))].slice(0, OFFICE_BATCH_URL_LIMIT);
-      if (!urls.length) return { error: "沒有可以採集的 https 網址。" };
+      if (!urls.length) return { error: "沒有可以採集的公開網址。" };
       context.send({ type: "proposal", kind: "collect", urls });
       return { ok: true, note: `已列出 ${urls.length} 個網址等她按「開始採集」（還沒開始）。` };
     }

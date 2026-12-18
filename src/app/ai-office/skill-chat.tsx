@@ -8,6 +8,7 @@ import { askBeforeNewWork, askChoice, getWork, isStopWords, requestStop, schedul
 import GlassesPublish, { GlassesWizard } from "./glasses-publish";
 import { listenChat, postToChat, type ChatPost } from "./office-chat-bus";
 import MatchaFill, { type MatchaFillHandle } from "./matcha-fill";
+import { findUrls } from "@/lib/office/urls";
 import OrdersSummary, { summaryRequest, type OrdersSummaryHandle } from "./orders-summary";
 import { detectSource, withoutBarcodes } from "./matcha-parsers";
 import { batchLabel, OFFICE_BATCH_URL_LIMIT } from "./office-batch-types";
@@ -155,11 +156,6 @@ function ProposalCard({ proposal, decided, onDecide }: { proposal: Proposal; dec
 // 離最底下這麼近，就當作使用者在看最新訊息，有新訊息時自動捲下去
 const NEAR_BOTTOM_PX = 48;
 
-function productUrls(text: string) {
-  return [...new Set((text.match(/https:\/\/[^\s<>"'。。，、；！？（）【】「」]+/gi) || [])
-    .map((url) => url.replace(/[\])},.!?;]+$/, ""))
-    .filter((url) => URL.canParse(url) && !new URL(url).username && !new URL(url).password))];
-}
 
 function nextQuestion(skill: OfficeSkill) {
   const missing = missingFields(skill);
@@ -543,7 +539,8 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     const start = text.match(/^現在教你一個新技能\s*[:：]\s*([^\n]+)(?:\n([\s\S]*))?$/);
     const edit = text.match(/^修改(?:技能)?\s*[:：]?\s*(.+)$/);
     const run = text.match(/^用\s*(.+?)\s*處理這筆資料(?:\s*[:：]\s*|[ \t]*\r?\n|\s*$)([\s\S]*)$/);
-    const urls = productUrls(text);
+    // 沒有 https:// 的網域/路徑也認得，自動補成 https://（http:// 一律改 https://）
+    const urls = findUrls(text);
 
     if (start) {
       if (profile.skills.some((skill) => skill.name === start[1].trim())) {

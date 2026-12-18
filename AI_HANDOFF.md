@@ -692,6 +692,12 @@
 - 複製＝Tab 分隔；下載 Excel 用自寫的 `xlsx-writer.ts`（不裝套件）：總表＋每系列一張＋訂購人明細。
 - Staging 測試殘留：6 筆已軟刪除的 TEST 訂單 PKP26121700003～008（service_role 不能刪 orders），清理 SQL：`supabase/manual-fixes/202612170009_cleanup_test_preorder_summary_orders.sql`（只在 Staging 跑）。
 
+## 七之十三、莓莓小修：網址沒打 https:// 也認得（2026-12-18，commit 在 official-next，沒有 SQL）
+
+- 共用 `src/lib/office/urls.ts`：`findUrls`（聊天文字找網址：http→https、沒 scheme 的「網域/路徑」補 https://；只認已知頂級網域、網域要有英文字母，「3.5 點」、v1.2、file.txt、Email 不算）、`normalizeUrl`。
+- 前端 skill-chat 莓莓用 findUrls；伺服器 batches `parseUrls`、chat 的 propose_collect／read_webpage 都先 normalizeUrl 再檢查。
+- 她這句話有網址又說「抓／採集」時，chat 的 read_webpage、web_search 會回錯誤：莓莓要用 propose_collect，其他企鵝請她到莓莓貼網址（`collectOnly`）。系統提示也加了這條規則。
+
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。

@@ -7,6 +7,7 @@ import { BatchStateError, createBatch, deleteBatch, getBatch, lastPreorderRate, 
 import { notifyOffice } from "@/lib/office/notify";
 import { extractOfficeSource, isSupportedOfficeHost, previewOfficeSource, SourceBlockedError } from "@/lib/backend/office-source-extract";
 import { publicImportUrl, readPublicImportFile } from "@/lib/backend/import-public-file";
+import { normalizeUrl } from "@/lib/office/urls";
 import { configureCloudinary, destroyImages, uploadBuffer } from "@/lib/backend/cloudinary-upload";
 import { BackendProductSaveError, saveBackendProduct, type BackendProductPayload } from "@/lib/backend/product-sync";
 import { listBackendSeries, saveBackendSeries } from "@/lib/backend/product-series-sync";
@@ -110,7 +111,7 @@ function parseUrls(value: unknown) {
     const raw = clean(item, 2048);
     if (!raw) continue;
     let url: URL;
-    try { url = publicImportUrl(raw); } catch { throw new BatchStateError(`這不是可以讀取的公開網址：${raw}`); }
+    try { url = publicImportUrl(normalizeUrl(raw) ?? raw); } catch { throw new BatchStateError(`這不是可以讀取的公開網址：${raw}`); }
     if (!urls.includes(url.href)) urls.push(url.href);
   }
   return urls;

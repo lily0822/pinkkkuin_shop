@@ -105,7 +105,7 @@ const COMMON_TOOLS = [
   tool("web_search", "上網搜尋最新資訊（新聞、商品發售日、價格、一般知識不確定時）。回傳摘要和來源網址。", {
     query: { type: "string", description: "搜尋字詞，可以用日文或英文搜日本商品" },
   }, ["query"]),
-  tool("read_webpage", "讀一個公開網頁（https）的文字內容。", { url: { type: "string" } }, ["url"]),
+  tool("read_webpage", "讀一個公開網頁的文字內容，只用來回答問題；她要抓／採集商品時不可以用這個代替（只讀得到第一頁）。", { url: { type: "string" } }, ["url"]),
   tool("query_data", `唯讀查 Pinkkkuin 後台資料。可查：${SOURCE_HELP}。用 filters 篩選、search 關鍵字搜尋，回傳筆數和資料。`, {
     source: { type: "string", enum: Object.keys(SOURCES) },
     search: { type: "string", description: "關鍵字（名稱、暱稱、訂單編號、末五碼…）" },
@@ -139,7 +139,7 @@ const COMMON_TOOLS = [
 const STATION_TOOLS: Record<Station, ReturnType<typeof tool>[]> = {
   strawberry: [
     tool("propose_collect", "提議開一張批次單，採集（抓商品名、價格、圖片）這些商品網址。她按確認才會開始。", {
-      urls: { type: "array", items: { type: "string" }, description: "https 網址，一次最多 24 個；分類頁貼一個網址就會抓整頁（一批最多 80 件商品）" },
+      urls: { type: "array", items: { type: "string" }, description: "商品或分類頁網址（沒有 https:// 也可以，會自動補），一次最多 24 個；分類頁貼一個網址就會抓整頁（一批最多 80 件商品）" },
     }, ["urls"]),
   ],
   glasses: [
