@@ -8,11 +8,12 @@ import { notifyOffice } from "@/lib/office/notify";
 import { extractOfficeSource, isSupportedOfficeHost, previewOfficeSource, SourceBlockedError } from "@/lib/backend/office-source-extract";
 import { publicImportUrl, readPublicImportFile } from "@/lib/backend/import-public-file";
 import { normalizeUrl } from "@/lib/office/urls";
-import { configureCloudinary, destroyImages, uploadBuffer } from "@/lib/backend/cloudinary-upload";
+import { configureCloudinary, destroyImagePrefix, destroyImages, uploadBuffer } from "@/lib/backend/cloudinary-upload";
 import { BackendProductSaveError, saveBackendProduct, type BackendProductPayload } from "@/lib/backend/product-sync";
 import { listBackendSeries, saveBackendSeries } from "@/lib/backend/product-series-sync";
 import { listBackendCategories } from "@/lib/backend/category-sync";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { CUSTOM_VARIANT_KEY } from "@/app/ai-office/office-publish-form";
 import { containsCardNumber } from "@/app/ai-office/chat-input";
 import {
   emptySeriesPlan, nameNotes, nameWithoutNotes, OFFICE_BATCH_PRODUCT_LIMIT, OFFICE_BATCH_URL_LIMIT, priceWarning, productSourceKeys,
@@ -27,6 +28,9 @@ export const maxDuration = 300;
 const IMAGE_LIMIT = 8 * 1024 * 1024;
 const IMAGE_MIME = "image/jpeg,image/png,image/webp";
 const MAX_IMAGES_PER_PRODUCT = 12;
+const MAX_VARIANTS_PER_PRODUCT = 100;
+// 使用者在「多規格設定」丟進來的規格圖，暫存在這個資料夾（後面接批次單 id）
+const VARIANT_FOLDER = "products/office-variants";
 const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const clean = (value: unknown, limit: number) => typeof value === "string" ? value.trim().slice(0, limit) : "";
 
@@ -401,14 +405,19 @@ type ItemInput = {
 };
 
 /** 有規格的商品：每個規格的名稱、價格、庫存檢查。 */
-function parseVariants(product: OfficeProduct, raw: unknown, name: string, productType: "stock" | "preorder"): OfficePublishVariant[] {
+function parseVariants(batch: OfficeBatch, product: OfficeProduct, raw: unknown, name: string, productType: "stock" | "preorder"): OfficePublishVariant[] {
   const list = Array.isArray(raw) ? raw as VariantInput[] : [];
   if (!list.length) throw new BatchStateError(`「${name}」至少要有一個規格。`);
+  if (list.length > MAX_VARIANTS_PER_PRODUCT) throw new BatchStateError(`「${name}」一個商品最多 ${MAX_VARIANTS_PER_PRODUCT} 個規格。`);
   const seen = new Set<string>();
+  const seenKeys = new Set<string>();
   return list.map((input) => {
     const key = clean(input.key, 2048);
+    if (seenKeys.has(key)) throw new BatchStateError(`「${name}」的規格重複了，請重新整理。`);
+    seenKeys.add(key);
     const variant = product.variants?.find((item) => item.key === key);
-    if (!variant) throw new BatchStateError(`「${name}」的規格和批次單對不上，請重新整理。`);
+    // 使用者在「多規格設定」自己新增的規格：key 是 u＋英數字，連結用商品來源
+    if (!variant && !CUSTOM_VARIANT_KEY.test(key)) throw new BatchStateError(`「${name}」的規格和批次單對不上，請重新整理。`);
     const spec = clean(input.name, 100);
     if (!spec) throw new BatchStateError(`「${name}」有規格沒有填名稱。`);
     if (seen.has(spec)) throw new BatchStateError(`「${name}」有兩個規格都叫「${spec}」。`);
@@ -422,9 +431,47 @@ function parseVariants(product: OfficeProduct, raw: unknown, name: string, produ
     if ([jpy, cost, quantity].some((value) => Number.isNaN(value))) throw new BatchStateError(`「${name}」的規格「${spec}」數字欄位格式不對。`);
     if (productType === "stock" && quantity === null) throw new BatchStateError(`「${name}」的規格「${spec}」請填庫存。`);
     const image = clean(input.image, 2048);
-    if (image && !product.images.includes(image)) throw new BatchStateError(`「${name}」的規格圖片不在莓莓抓到的清單裡。`);
-    return { key, name: spec, jpy, cost, twd, quantity: productType === "stock" ? quantity : null, image, link: variant.origin?.sourceUrl ?? product.sourceUrl };
+    if (image && !product.images.includes(image) && !stagedVariantImage(batch, image)) throw new BatchStateError(`「${name}」的規格圖片不在莓莓抓到的清單裡。`);
+    // 預購規格的數量＝數量上限（空白＝不限）；現貨＝庫存
+    return { key, name: spec, jpy, cost, twd, quantity, image, link: variant?.origin?.sourceUrl ?? product.sourceUrl };
   });
+}
+
+/** 是不是這張批次單自己上傳的規格圖（網址要在這張批次單的暫存資料夾裡）。 */
+function stagedVariantImage(batch: OfficeBatch, url: string) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname === "res.cloudinary.com" && parsed.pathname.includes(`/${VARIANT_FOLDER}/${batch.id}/`);
+  } catch {
+    return false;
+  }
+}
+
+/** 使用者在「多規格設定」丟進來的規格圖：存到 Cloudinary 暫存資料夾（products/ 底下），只回網址和 public_id，不存 Base64。 */
+async function uploadVariantImage(batch: OfficeBatch, body: Record<string, unknown>) {
+  if (batch.status !== "ready" && batch.status !== "failed") throw new BatchStateError("這張批次單目前不能新增規格圖。");
+  const data = typeof body.data === "string" ? body.data : "";
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > 3_300_000) throw new BatchStateError("規格圖請小於 3 MB。");
+  if (!raster(bytes)) throw new BatchStateError("規格圖請用 JPG、PNG 或 WebP。");
+  configureCloudinary();
+  const upload = await uploadBuffer(bytes, `${VARIANT_FOLDER}/${batch.id}`);
+  return { url: upload.secure_url, publicId: upload.public_id };
+}
+
+/** 規格刪掉、或換掉圖片時，清掉已經上傳但沒用到的暫存圖。 */
+async function dropVariantImage(batch: OfficeBatch, publicId: string) {
+  if (!publicId.startsWith(`${VARIANT_FOLDER}/${batch.id}/`) || publicId.includes("..")) throw new BatchStateError("不是這張批次單的規格圖。");
+  configureCloudinary();
+  await destroyImages([publicId]);
+}
+
+/** 暫存的規格圖整個資料夾清掉（刪除批次單、上架完成時）。 */
+async function cleanVariantImages(batch: OfficeBatch) {
+  try {
+    configureCloudinary();
+    await destroyImagePrefix(`${VARIANT_FOLDER}/${batch.id}/`);
+  } catch { /* 沒設 Cloudinary 就沒東西可清 */ }
 }
 
 function tagIds(value: unknown) {
@@ -480,7 +527,7 @@ async function startPublish(batch: OfficeBatch, body: Record<string, unknown>) {
     const description = clean(raw.description, 4000);
     if (!name) throw new BatchStateError(`「${label}」請填商品名稱。`);
     if (containsCardNumber(`${name} ${description}`)) throw new BatchStateError("內容不可以包含信用卡號。");
-    const variants = product.variants?.length ? parseVariants(product, raw.variants, name, productType) : undefined;
+    const variants = product.variants?.length || (Array.isArray(raw.variants) && raw.variants.length) ? parseVariants(batch, product, raw.variants, name, productType) : undefined;
     // 有規格時，商品層級的價格是最便宜那個規格的（跟後台存檔的代表值一樣）；庫存是全部規格加總
     const cheapest = variants?.reduce((low, variant) => variant.twd < low.twd ? variant : low, variants[0]);
     const twd = cheapest ? cheapest.twd : integer(raw.twd, 1, 99_999_999);
@@ -611,7 +658,8 @@ async function publishItem(batch: OfficeBatch, productId: string) {
     const variants = item.variants?.map((variant, index) => ({
       id: variantIds[index], spec: variant.name, price: variant.twd, costPrice: variant.cost ?? 0,
       // 預購規格不限名額＝null（unlimitedQuota），跟後台「不限名額」一樣
-      quantity: publish.productType === "preorder" ? null : variant.quantity ?? 0,
+      // 預購：有填數字＝這個規格的數量上限，空白＝不限（null）
+      quantity: publish.productType === "preorder" ? variant.quantity ?? null : variant.quantity ?? 0,
       link: variant.link, visible: true,
       // 每個規格自己的日圓（202612170005；資料庫還沒有這個欄位時 product-sync 會自動略過）
       originalPriceJpy: variant.jpy,
@@ -653,6 +701,8 @@ async function finishPublish(batch: OfficeBatch) {
     error: failed ? `${failed} 筆上架失敗，可以修改後重試。` : "",
     completedAt: new Date().toISOString(),
   }, ["publishing"]);
+  // 全部上架成功：規格圖已經複製到各商品的資料夾，暫存的整個清掉；有失敗的先留著，重試還要用
+  if (!failed) await cleanVariantImages(batch);
   await notifyOffice({
     penguin: "glasses", batchNo: saved.batchNo, kind: failed ? "publish-failed" : "published",
     title: failed ? "上架有失敗，需要處理" : "上架完成",
@@ -769,6 +819,15 @@ export async function POST(request: NextRequest) {
         return ok(await savePlan(await getBatch(id), body.plan));
       case "series-cover":
         return ok(await uploadSeriesCover(await getBatch(id), body));
+      case "variant-image": {
+        const batch = await getBatch(id);
+        return ok(batch, { upload: await uploadVariantImage(batch, body) });
+      }
+      case "variant-image-drop": {
+        const batch = await getBatch(id);
+        await dropVariantImage(batch, clean(body.publicId, 300));
+        return ok(batch);
+      }
       case "merge":
         return ok(await mergeProducts(await getBatch(id), body));
       case "split":
@@ -785,6 +844,7 @@ export async function POST(request: NextRequest) {
         const batch = await getBatch(id);
         await deleteBatch(id);
         await dropUnusedCover(batch).catch(() => undefined);
+        await cleanVariantImages(batch);
         return NextResponse.json({ ok: true });
       }
       default:

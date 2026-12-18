@@ -28,6 +28,17 @@ export async function destroyImages(publicIds: string[]) {
   }));
 }
 
+// 糯糯「多規格設定」使用者丟進來的規格圖，先放在 products/office-variants/<批次 id>/ 暫存；
+// 整批刪掉或上架完成後，整個資料夾一起清掉。只接受這個前綴，避免誤刪別的圖。失敗只記錄、不 throw。
+export async function destroyImagePrefix(prefix: string) {
+  if (!/^products\/office-variants\/[0-9a-f-]{36}\/$/i.test(prefix)) return;
+  try {
+    await cloudinary.api.delete_resources_by_prefix(prefix, { resource_type: "image", invalidate: true });
+  } catch (error) {
+    console.error("Cloudinary prefix cleanup failed", error instanceof Error ? error.message : "unknown");
+  }
+}
+
 export function uploadBuffer(buffer: Buffer, folder: string, publicId: string = randomUUID()) {
   return new Promise<UploadApiResponse>((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(

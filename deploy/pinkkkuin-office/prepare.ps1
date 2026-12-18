@@ -9,11 +9,12 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'next.config.ts') -Destination $
 # Office region: Tokyo (hnd1). Office bundle only; the main site keeps its own settings.
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vercel.json') -Destination $bundle
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app') -Destination $bundle -Recurse
-foreach ($file in 'office.tsx', 'office.css', 'office-tasks.ts', 'todo-board.tsx', 'work-profile.ts', 'work-tools.tsx', 'skill-chat.tsx', 'chat-input.ts', 'skill-learning.ts', 'office-batch-types.ts', 'office-batches-client.ts', 'strawberry-collect.tsx', 'glasses-publish.tsx', 'office-publish-runner.ts', 'office-chat-bus.ts', 'office-batch-list.tsx', 'matcha-login.tsx', 'matcha-fill.tsx', 'matcha-fill-runner.ts', 'matcha-parsers.ts', 'matcha-files.ts', 'office-environment.ts', 'office-work.ts', 'office-ask.tsx', 'strawberry-runner.ts', 'office-work-frames.tsx', 'matcha-jobs.ts', 'todo-store.ts', 'orders-summary.tsx', 'xlsx-writer.ts') {
+foreach ($file in 'office.tsx', 'office.css', 'office-tasks.ts', 'todo-board.tsx', 'work-profile.ts', 'work-tools.tsx', 'skill-chat.tsx', 'chat-input.ts', 'skill-learning.ts', 'office-batch-types.ts', 'office-batches-client.ts', 'strawberry-collect.tsx', 'glasses-publish.tsx', 'office-publish-runner.ts', 'office-chat-bus.ts', 'office-batch-list.tsx', 'matcha-login.tsx', 'matcha-fill.tsx', 'matcha-fill-runner.ts', 'matcha-parsers.ts', 'matcha-files.ts', 'office-environment.ts', 'office-work.ts', 'office-ask.tsx', 'strawberry-runner.ts', 'office-work-frames.tsx', 'matcha-jobs.ts', 'todo-store.ts', 'orders-summary.tsx', 'xlsx-writer.ts', 'variant-setup.tsx', 'office-publish-form.ts', 'office-thumb.tsx', 'office-image-file.ts') {
     Copy-Item -LiteralPath (Join-Path $repo "src/app/ai-office/$file") -Destination (Join-Path $bundle 'app')
 }
 foreach ($file in @(
     'app/ai-office/product-url-data.ts',
+    'app/ai-office/office-publish-form.ts',
     'app/ai-office/chat-input.ts',
     'app/ai-office/chiikawa-preorder.ts',
     'app/ai-office/office-batch-types.ts',

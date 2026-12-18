@@ -1,13 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { batchAction, proxiedImage, useOfficeBatches } from "./office-batches-client";
+import { batchAction, useOfficeBatches } from "./office-batches-client";
 import {
   batchLabel, batchStatusLabels, BOX_PRICE_NOTE, costFromYen, deadlinePassed, deadlineShortcut, emptySeriesPlan, formatDeadline,
   mergedNames, nameWithoutNotes, OFFICE_DEFAULT_RATE, parseDeadlineInput, priceWarning, taipeiNow, twdFromYen, variantTwd,
   type OfficeBatch, type OfficeProduct, type OfficeProductType, type OfficeSeriesCover, type OfficeSeriesPlan,
 } from "./office-batch-types";
 import { postToChat } from "./office-chat-bus";
+import { digits, isInt, type FormState, type ItemForm, type VariantForm } from "./office-publish-form";
+import { Thumb } from "./office-thumb";
+import { fileToBase64 } from "./office-image-file";
+import VariantSetup from "./variant-setup";
 import { OFFICE_BACKEND_URL, officeBackendName, useOfficeEnvironment } from "./office-environment";
 import OfficeBatchList, { deleteOfficeBatch } from "./office-batch-list";
 import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
@@ -26,21 +30,9 @@ type Series = { id: string; name: string; sortOrder: number; deadline: string; d
 type Tag = { id: string; name: string; type: "ip" | "category" };
 type Meta = { series: Series[]; categories: Tag[]; duplicates: string[]; lastRate: number | null };
 
-type ItemForm = {
-  include: boolean; allowDuplicate: boolean; name: string; jpy: string; cost: string; costTouched: boolean;
-  twd: string; limit: string; quantity: string; ipTagIds: string[]; categoryTagIds: string[]; description: string;
-  // 勾選的圖片，第一張是主圖
-  images: string[];
-  // 有規格的商品：每個規格一列（價格、庫存都填在規格上）
-  variants?: VariantForm[];
-};
-type VariantForm = { key: string; name: string; jpy: string; cost: string; costTouched: boolean; twd: string; quantity: string; image: string };
-type FormState = { rate: string; items: Record<string, ItemForm> };
 
 const formKey = (id: string) => `pinkkkuin_office_publish_form_v2_${id}`;
 const ACK_KEY = "pinkkkuin_office_publish_seen_v1";
-const digits = (value: string) => value.replace(/[^\d]/g, "");
-const isInt = (value: string, min = 0) => /^\d+$/.test(value.trim()) && Number(value) >= min;
 // 上架中的批次單超過這麼久沒有進度、這個分頁也沒在跑，就當作上次中斷了
 const STALE_MS = 45_000;
 
@@ -340,24 +332,6 @@ function CoverPicker({ batch, cover, onPick, onFile, onClose }: {
   );
 }
 
-async function fileToBase64(file: File) {
-  // 太大的圖先在瀏覽器縮小成 2000px 內的 JPEG，再送到伺服器上傳（不存 Base64）
-  let blob: Blob = file;
-  if (file.size > 2_500_000) {
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
-    canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => result ? resolve(result) : reject(new Error("圖片縮小失敗")), "image/jpeg", 0.9));
-  }
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  return btoa(binary);
-}
-
 type CardForm = {
   productType: OfficeProductType; mode: "existing" | "new"; existingId: string;
   name: string; ipTagId: string; deadlineInput: string; shipYear: string; shipMonth: string; shipUnknown: boolean;
@@ -568,10 +542,14 @@ function defaultVariants(product: OfficeProduct): VariantForm[] | undefined {
   });
 }
 
-/** 暫存的規格要跟批次單上的規格一一對得上，對不上（合併／拆開過）就用預設值。 */
-function sameVariants(product: OfficeProduct, variants: VariantForm[] | undefined) {
-  const keys = (product.variants ?? []).map((variant) => variant.key);
-  return (variants ?? []).length === keys.length && (variants ?? []).every((variant, index) => variant.key === keys[index]);
+/**
+ * 暫存的規格要對得上批次單：採集抓到的規格（不是 custom 的）一定要還在批次單的規格裡，
+ * 對不上（合併／拆開過）就用預設值。使用者自己新增的規格（custom）、換順序、刪掉規格都可以。
+ */
+function variantsStillValid(product: OfficeProduct, variants: VariantForm[] | undefined) {
+  if (!variants?.length) return !product.variants?.length;
+  const keys = new Set((product.variants ?? []).map((variant) => variant.key));
+  return variants.every((variant) => variant.custom || keys.has(variant.key));
 }
 
 function defaultItem(product: OfficeProduct, duplicate: boolean): ItemForm {
@@ -598,19 +576,11 @@ function initialForm(batch: OfficeBatch, duplicates: Set<string>, lastRate: numb
       ...(prior.variants ? { variants: prior.variants.map((variant) => ({
         key: variant.key, name: variant.name, jpy: variant.jpy ? String(variant.jpy) : "", cost: variant.cost != null ? String(variant.cost) : "",
         costTouched: variant.cost != null, twd: String(variant.twd), quantity: variant.quantity != null ? String(variant.quantity) : "", image: variant.image,
+        ...(product.variants?.some((entry) => entry.key === variant.key) ? {} : { custom: true }),
       })) } : {}),
     } : defaultItem(product, duplicates.has(product.id));
   }
   return { rate: String(publish?.exchangeRate ?? lastRate ?? OFFICE_DEFAULT_RATE), items };
-}
-
-function Thumb({ url, alt }: { url: string; alt: string }) {
-  // 直接讀不到（防盜連）才改走代理。記的是「哪個網址失敗」而不是圖片網址本身：
-  // 換主圖時 url 一變就馬上顯示新圖（以前用 useState(url) 記住第一次的網址，換了也不會更新）。
-  const [failed, setFailed] = useState("");
-  const src = failed === url ? proxiedImage(url) : url;
-  // eslint-disable-next-line @next/next/no-img-element
-  return <img key={url} src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => { if (failed !== url) setFailed(url); }} />;
 }
 
 function TagPicker({ label, tags, value, onChange, yellow }: { label: string; tags: Tag[]; value: string[]; onChange: (next: string[]) => void; yellow?: boolean }) {
@@ -634,6 +604,7 @@ function itemMissing(item: ItemForm, type: OfficeProductType) {
   const missing: string[] = [];
   if (!item.name.trim()) missing.push("商品名稱");
   if (!item.images.length) missing.push("圖片");
+  if (item.multi && (item.variants?.length ?? 0) < 2) missing.push("規格（多規格至少 2 個）");
   if (item.variants?.length) {
     const names = item.variants.map((variant) => variant.name.trim());
     if (names.some((name) => !name)) missing.push("規格名稱");
@@ -796,6 +767,8 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
   // 規格預設展開；按「N 個規格」收起
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [picker, setPicker] = useState("");
+  // 「多規格設定／定價」視窗（資料直接存在這張商品表的草稿裡）
+  const [variantSetup, setVariantSetup] = useState(false);
   const run = usePublishRuns()[batch.id];
   const work = useWork("glasses");
   const running = Boolean(run?.running);
@@ -815,9 +788,9 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
   const form = useMemo(() => {
     if (!meta) return draft;
     const base = initialForm(batch, new Set(meta.duplicates), meta.lastRate ?? null);
-    const fix = (product: OfficeProduct, item: ItemForm) => product.variants?.length && !sameVariants(product, item.variants)
-      ? { ...item, variants: base.items[product.id].variants }
-      : product.variants?.length ? item : { ...item, variants: undefined };
+    const fix = (product: OfficeProduct, item: ItemForm): ItemForm => variantsStillValid(product, item.variants)
+      ? item
+      : { ...item, variants: base.items[product.id].variants, multi: undefined, variantsDone: false };
     if (draft) {
       return { ...draft, items: Object.fromEntries(batch.products.map((product) => [product.id, draft.items[product.id] ? fix(product, draft.items[product.id]) : base.items[product.id]])) };
     }
@@ -955,7 +928,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
           twd: item.twd, limit: item.limit || null, quantity: item.quantity || null, ipTagIds: item.ipTagIds, categoryTagIds: item.categoryTagIds,
           // 照勾選順序送出，第一張是主圖
           description: item.description, images: item.images.filter((image) => product.images.includes(image)), allowDuplicate: item.allowDuplicate,
-          ...(product.variants?.length && item.variants ? { variants: item.variants.map((variant) => ({
+          ...(item.variants?.length ? { variants: item.variants.map((variant) => ({
             key: variant.key, name: variant.name.trim(), jpy: variant.jpy || null, cost: variantCost(variant) || null,
             twd: variant.twd, quantity: variant.quantity || null, image: variant.image,
           })) } : {}),
@@ -1035,8 +1008,9 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
               <button type="button" className="office-primary" disabled={merging.length < 2 || starting} onClick={() => void mergePicked()}>合併成 1 個商品</button>
               <button type="button" className="office-text-button" onClick={() => setMerging(null)}>取消</button>
             </> : <>
+              <button type="button" className="office-primary office-vs-open" onClick={() => setVariantSetup(true)}>設定多規格／定價</button>
               <button type="button" className="office-text-button" onClick={() => { setMerging([]); setMessage(""); }}>合併成規格</button>
-              <small>同一個商品的尺寸、盲盒單抽／整盒，可以勾幾列合成一個商品＋多個規格</small>
+              <small>先點圖選出多規格的商品、確認全部定價，再幫它們新增規格（可以丟規格圖）；同一個商品的尺寸、盲盒單抽／整盒也可以勾幾列合併</small>
             </>}
           </div>
         )}
@@ -1061,7 +1035,7 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
               const editable = !locked && !done && item.include;
               const open = Boolean(expanded[product.id]) || Boolean(result && !result.ok);
               const nameYellow = !item.name.trim() || (!product.translated && (item.name === product.originalName || item.name === nameWithoutNotes(product.originalName)));
-              const hasVariants = Boolean(product.variants?.length && item.variants);
+              const hasVariants = Boolean(item.variants?.length);
               const lowestJpy = hasVariants ? Math.min(...(item.variants ?? []).map((variant) => Number(variant.jpy) || Infinity)) : Number(item.jpy);
               const priceNote = done ? "" : priceWarning(product, Number.isFinite(lowestJpy) && lowestJpy > 0 ? lowestJpy : null);
               const variantTwdMissing = hasVariants && (item.variants ?? []).some((variant) => !isInt(variant.twd, 1));
@@ -1190,6 +1164,8 @@ function PublishDialog({ batch, onClose }: { batch: OfficeBatch; onClose: () => 
           </div>
         </footer>
       </>}
+      {variantSetup && form && type && <VariantSetup batch={batch} products={products.filter((product) => !results[product.id]?.ok)}
+        form={form} type={type} discount={discount} update={update} onClose={() => setVariantSetup(false)} />}
       {pickerProduct && form && <ImagePicker product={pickerProduct} item={form.items[pickerProduct.id]}
         onChange={(images) => patchItem(pickerProduct.id, { images })} onClose={() => setPicker("")} />}
       {variantPickerProduct && variantPickerForm && variantPicker && (
@@ -1232,7 +1208,7 @@ function StockCards({ batch, form, locked, duplicates, ipTags, categoryTags, pat
         const missing = item.include && !done ? itemMissing(item, "stock") : [];
         const duplicate = duplicates.has(product.id) && !batch.publish?.items.some((entry) => entry.productId === product.id);
         const editable = !locked && !done && item.include;
-        const hasVariants = Boolean(product.variants?.length && item.variants);
+        const hasVariants = Boolean(item.variants?.length);
         return (
           <li key={product.id} id={`office-card-${product.id}`} className={`office-card${item.include ? "" : " is-off"}${missing.length ? " is-incomplete" : ""}${done ? " is-done" : ""}`}>
             <div className="office-card-head">

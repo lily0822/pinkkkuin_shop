@@ -1187,3 +1187,101 @@ summary.office-line-row { cursor: pointer; }
   .office-summary-table td.office-summary-name { min-width: 160px; }
   .office-summary-buyers > td { padding-left: 10px; }
 }
+
+/* 👓 糯糯：多規格設定視窗（電腦版置中大視窗、手機版全螢幕；黃底＝沒填） */
+.office-publish-dialog > .office-vs { margin: auto; }
+.office-vs { width: min(1100px, calc(100vw - 24px)); max-width: none; height: min(820px, calc(100dvh - 24px)); max-height: none; padding: 0; border: 1px solid #e5bdba; border-radius: 18px; background: #fffaf6; color: #5b3041; overflow: hidden; }
+.office-vs[open] { display: flex; flex-direction: column; }
+.office-vs::backdrop { background: rgb(56 32 38 / 55%); }
+.office-vs-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; background: linear-gradient(135deg, #f8cbd2, #f2a9b8); }
+.office-vs-top h2 { flex: 1 1 auto; margin: 0; font-size: 18px; font-weight: 850; white-space: nowrap; }
+.office-vs-steps { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.office-vs-steps li { padding: 3px 10px; border-radius: 999px; background: rgb(255 255 255 / 60%); white-space: nowrap; }
+.office-vs-steps li.is-on { background: #be5673; color: #fff; font-weight: 800; }
+.office-vs-main { flex: 1; min-height: 0; padding: 14px; overflow-y: auto; }
+.office-vs-hint { margin: 0 0 10px; font-size: 14px; color: #7a5a66; }
+.office-vs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.office-vs-tile { position: relative; aspect-ratio: 1; padding: 0; border: 3px solid transparent; border-radius: 14px; overflow: hidden; background: #f7ece8; cursor: pointer; }
+.office-vs-tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.office-vs-name { position: absolute; inset: auto 0 0; padding: 18px 8px 6px; background: linear-gradient(transparent, rgb(0 0 0 / 62%)); color: #fff; font-size: 13px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.office-vs-tile.is-sel { border-color: #be5673; }
+.office-vs-tile.is-sel::after { content: "✓"; position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #be5673; color: #fff; font-weight: 800; }
+.office-vs-badge { position: absolute; top: 8px; left: 8px; z-index: 1; padding: 2px 8px; border-radius: 999px; background: #fff; color: #be5673; font-size: 12px; font-weight: 800; }
+.office-vs-noimg { display: grid; place-items: center; width: 100%; height: 100%; color: #9a7a86; font-size: 13px; }
+.office-vs-rate { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 10px; padding: 8px 12px; border: 1px solid #e5bdba; border-radius: 12px; background: #fff; }
+.office-vs-rate input { width: 90px; min-height: 38px; padding: 4px 8px; border: 1px solid #d6a6ad; border-radius: 8px; background: #fff; font-size: 15px; }
+.office-vs-rate small { color: #7a5a66; }
+.office-vs-rows { display: grid; gap: 8px; }
+.office-vs-row { display: grid; grid-template-columns: 28px 64px minmax(0, 1.8fr) minmax(0, 1fr) minmax(0, .9fr) minmax(0, 1fr); gap: 10px; align-items: center; padding: 6px 10px; border: 1px solid #ead7dc; border-radius: 12px; background: #fff; }
+.office-vs-rows.is-variants .office-vs-row { grid-template-columns: 28px 64px minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, .9fr) minmax(0, 1fr) minmax(0, .8fr); }
+.office-vs-row.is-head { padding-block: 0; border: 0; background: none; font-size: 13px; font-weight: 800; color: #7a5a66; text-align: center; white-space: nowrap; }
+.office-vs-no { font-weight: 800; color: #be5673; text-align: center; }
+.office-vs-thumb { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 10px; overflow: hidden; background: #f7ece8; color: #9a7a86; font-size: 12px; text-align: center; }
+.office-vs-thumb.is-big { width: 72px; height: 72px; }
+.office-vs-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.office-vs-pname { min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.office-vs-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; background: #fbe3ea; color: #be5673; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.office-vs-cell { display: grid; gap: 0; }
+.office-vs-label { display: none; font-size: 12px; color: #7a5a66; }
+.office-vs-cell input, .office-vs-ro { width: 100%; min-width: 0; min-height: 38px; padding: 4px 8px; border: 1px solid #d6a6ad; border-radius: 8px; background: #fff; font-size: 15px; }
+.office-vs-ro { display: flex; align-items: center; justify-content: center; border-color: transparent; background: none; color: #7a5a66; }
+.office-vs-cell.is-yellow input { border-color: #e2b93b; background: #fff6c9; }
+.office-vs-tabs { display: flex; gap: 8px; margin-bottom: 12px; padding-bottom: 4px; overflow-x: auto; }
+.office-vs-tabs button { display: flex; flex: none; align-items: center; gap: 8px; min-height: 44px; padding: 4px 12px 4px 4px; border: 1px solid #e5bdba; border-radius: 10px; background: #fff; color: #5b3041; cursor: pointer; }
+.office-vs-tabs button.is-on { border-color: #be5673; background: #fbe3ea; }
+.office-vs-tabs img, .office-vs-tabs .office-vs-noimg { width: 34px; height: 34px; border-radius: 8px; object-fit: cover; }
+.office-vs-ok { color: #be5673; font-weight: 800; }
+.office-vs-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 12px; }
+.office-vs-title { flex: 1 1 200px; min-width: 0; }
+.office-vs-title h3 { margin: 0; font-size: 19px; overflow-wrap: anywhere; }
+.office-vs-title p { margin: 0; font-size: 14px; color: #7a5a66; }
+.office-vs-add { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; margin-left: auto; }
+.office-vs-add input { width: 64px; min-height: 46px; padding: 0 8px; border: 1px solid #d6a6ad; border-radius: 10px; background: #fff; font-size: 16px; text-align: center; }
+.office-vs-drop { position: relative; display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 8px 12px; min-height: 110px; margin-bottom: 12px; padding: 16px; border: 2px dashed #be5673; border-radius: 16px; background: #fbe3ea; }
+.office-vs-drop.is-over { background: #fff; }
+.office-vs-drop p { flex: 1 1 280px; align-self: center; margin: 0; text-align: center; }
+.office-vs-choose { position: relative; display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; border-radius: 10px; background: #be5673; color: #fff; font-weight: 800; cursor: pointer; }
+.office-vs-choose input, .office-vs-empty input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.office-vs-order { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.office-vs-vimg { padding: 6px; border: 1px solid #ead7dc; border-radius: 14px; background: #fff; cursor: grab; user-select: none; }
+.office-vs-vimg.is-drag { opacity: .4; }
+.office-vs-vimg.is-target { outline: 3px dashed #be5673; }
+.office-vs-vimg.is-failed { border-color: #d9444f; background: #fff3f3; }
+.office-vs-ph { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: #f7ece8; }
+.office-vs-ph img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.office-vs-num { position: absolute; top: 6px; left: 6px; display: grid; place-items: center; min-width: 26px; height: 26px; border-radius: 999px; background: #be5673; color: #fff; font-size: 14px; font-weight: 800; }
+.office-vs-empty { position: relative; display: grid; place-items: center; align-content: center; width: 100%; height: 100%; border: 2px dashed #ead7dc; border-radius: 10px; background: repeating-linear-gradient(45deg, #fffaf6 0 10px, #fff 10px 20px); color: #7a5a66; font-size: 13px; text-align: center; cursor: pointer; }
+.office-vs-state { position: absolute; inset: auto 0 0; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 4px; background: rgb(91 48 65 / 78%); color: #fff; font-size: 13px; font-weight: 700; }
+.office-vs-state.is-bad { background: #d9444f; }
+.office-vs-state button { min-height: 28px; padding: 0 10px; border-radius: 8px; background: #fff; color: #d9444f; font-weight: 800; cursor: pointer; }
+.office-vs-ctl { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+.office-vs-ctl button:not(.office-trash) { flex: 1; min-height: 36px; padding: 0; border: 1px solid #e5bdba; border-radius: 8px; background: #fff; color: #5b3041; font-size: 15px; cursor: pointer; }
+.office-vs-ctl button:disabled { opacity: .4; cursor: not-allowed; }
+.office-vs-ctl .office-trash { flex: none; width: 36px; height: 36px; margin: 0; }
+.office-vs-tools { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 8px; }
+.office-vs-notice { margin: 0; padding: 6px 14px; background: #fff6c9; color: #6c5110; font-size: 14px; font-weight: 700; }
+.office-vs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-top: 1px solid #ead7dc; background: #fff; }
+.office-vs-info { flex: 1 1 200px; color: #7a5a66; font-size: 14px; }
+.office-vs-open { min-height: 38px; padding: 0 16px; font-size: 14px; }
+@media (max-width: 700px) {
+  .office-vs { width: 100vw; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
+  .office-vs-steps { display: none; }
+  .office-vs-main { padding: 10px; }
+  .office-vs-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .office-vs-name { font-size: 12px; }
+  .office-vs-order { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .office-vs-row.is-head { display: none; }
+  .office-vs-row, .office-vs-rows.is-variants .office-vs-row { grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "img nm nm" "img c1 c2" "img c3 c4"; }
+  .office-vs-no { display: none; }
+  .office-vs-row > .office-vs-thumb { grid-area: img; align-self: start; }
+  .office-vs-row > .office-vs-pname, .office-vs-row > .office-vs-c-name { grid-area: nm; }
+  .office-vs-row > :nth-child(4) { grid-area: c1; }
+  .office-vs-row > :nth-child(5) { grid-area: c2; }
+  .office-vs-row > :nth-child(6) { grid-area: c3; }
+  .office-vs-row > :nth-child(7) { grid-area: c4; }
+  .office-vs-label { display: block; }
+  .office-vs-cell input, .office-vs-ro { min-height: 44px; }
+  .office-vs-add { width: 100%; margin-left: 0; }
+  .office-vs-add .office-primary { flex: 1; }
+  .office-vs-bar .office-primary { min-height: 46px; }
+}

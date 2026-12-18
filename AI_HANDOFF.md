@@ -698,6 +698,14 @@
 - 前端 skill-chat 莓莓用 findUrls；伺服器 batches `parseUrls`、chat 的 propose_collect／read_webpage 都先 normalizeUrl 再檢查。
 - 她這句話有網址又說「抓／採集」時，chat 的 read_webpage、web_search 會回錯誤：莓莓要用 propose_collect，其他企鵝請她到莓莓貼網址（`collectOnly`）。系統提示也加了這條規則。
 
+## 七之十四、👓 糯糯「多規格設定」視窗（2026-12-18，commit 在 official-next，沒有 SQL）
+
+- 入口：糯糯商品表「設定多規格／定價」→ `variant-setup.tsx`（4 步：點圖選多規格→全部定價→新增規格排順序→填規格價格）。資料直接寫進商品表草稿（`ItemForm.multi／variantsDone`、`VariantForm.custom／imageId`，型別在 `office-publish-form.ts`），存在 localStorage，重新整理還在；視窗裡不上架。
+- 規格可以是使用者新增的（key 為 u＋英數字）；`variantsStillValid` 取代舊的 sameVariants：採集抓到的規格要還在批次單裡，自己新增的、換順序、刪規格都保留。
+- 規格圖：伺服器 action `variant-image`（Base64 只是傳輸）→ Cloudinary `products/office-variants/<批次 id>/` 暫存；上架時 publish-item 讀暫存圖複製到 `products/<legacyId>/`（存 secure_url＋public_id）。刪規格 → `variant-image-drop`；整批刪掉、上架全部成功 → `destroyImagePrefix` 整個暫存資料夾清掉。伺服器只接受「這張批次單暫存資料夾」的網址。
+- 預購規格的「數量」現在會寫成該規格的數量上限（空白＝不限）；現貨還是一定要填庫存。
+- 辦公室打包：`prepare.ps1` 第二個清單要有 `app/ai-office/office-publish-form.ts`（伺服器路由用 @/ 路徑匯入）。
+
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。
