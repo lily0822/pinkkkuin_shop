@@ -56,7 +56,11 @@ function internalSecret() {
 }
 
 export function internalHeaders() {
-  return { "x-office-internal": internalSecret(), "content-type": "application/json" };
+  const headers: Record<string, string> = { "x-office-internal": internalSecret(), "content-type": "application/json" };
+  // 辦公室開著 Vercel 登入保護：伺服器打自己要帶 Automation Bypass（Vercel 自動提供；本機沒有就不加）
+  const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+  if (bypass) headers["x-vercel-protection-bypass"] = bypass;
+  return headers;
 }
 
 export function isInternalRequest(request: Request) {
@@ -152,21 +156,43 @@ export async function promote(station: Station, origin: string) {
 
 /** 叫醒一段：內部呼叫 run，run 馬上回 202，實際工作在它自己的 after() 裡做。 */
 export async function kick(id: string, origin: string) {
-  try {
-    await fetch(`${origin}/api/ai-office/jobs`, {
-      method: "POST", headers: internalHeaders(), body: JSON.stringify({ action: "run", id }), signal: AbortSignal.timeout(15_000),
-    });
-  } catch {
-    // 叫不到就等下一次打開辦公室時的接手
+  let reason = "";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch(`${origin}/api/ai-office/jobs`, {
+        method: "POST", headers: internalHeaders(), body: JSON.stringify({ action: "run", id }), signal: AbortSignal.timeout(15_000),
+      });
+      if (response.ok) return true;
+      reason = response.status === 401 || response.status === 403
+        ? `伺服器叫不動自己（HTTP ${response.status}，可能是登入保護沒放行）`
+        : `伺服器叫不動自己（HTTP ${response.status}）`;
+    } catch (error) {
+      reason = `伺服器叫不動自己（${error instanceof Error ? error.message.slice(0, 80) : "連線失敗"}）`;
+    }
   }
+  // 叫不到不能默默吞掉：標成失敗，畫面上看得到原因
+  console.error("office job kick failed", reason);
+  const job = await getJob(id).catch(() => null);
+  if (job && job.status === "running") {
+    await patchJob(id, { status: "failed", lock_until: null, error: reason, finished_at: iso(), stop_requested: false }).catch(() => undefined);
+    await addChatMessage(job.station, "assistant", `工作中斷：${reason}`, {}).catch(() => undefined);
+  }
+  return false;
 }
 
 /** 打開辦公室時呼叫：進行中但鎖已經過期（上一段被砍掉）的工作接起來，排隊中的叫起來。 */
 export async function resumeStale(origin: string) {
   const now = iso();
-  const { data } = await db().from("office_jobs").select("id,station,lock_until")
+  const { data } = await db().from("office_jobs").select("id,station,lock_until,stop_requested,result")
     .eq("status", "running").or(`lock_until.is.null,lock_until.lt.${now}`).limit(10);
-  for (const job of data ?? []) await kick(job.id, origin);
+  for (const job of data ?? []) {
+    if (job.stop_requested) {
+      // 要停的，但沒有任何一段在跑：直接停，不等一個不會來的段落
+      await patchJob(job.id, { status: "stopped", stop_requested: false, lock_until: null, result: { ...(job.result as Record<string, unknown>), held: !(job.result as Record<string, unknown>).noHold } });
+      continue;
+    }
+    await kick(job.id, origin);
+  }
   for (const station of ["strawberry", "glasses", "matcha"] as Station[]) await promote(station, origin);
 }
 
@@ -190,6 +216,8 @@ async function internal(origin: string, path: string, body: Record<string, unkno
     method: "POST", headers: internalHeaders(), body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
   });
   const json = await response.json().catch(() => null) as Record<string, unknown> | null;
+  if (response.status === 401 || response.status === 403) throw new Error(`內部呼叫被擋下（HTTP ${response.status}，登入保護沒放行）`);
+  if (response.status >= 500 && !json) throw new Error(`內部呼叫失敗（HTTP ${response.status}）`);
   return { ok: response.ok && json?.ok !== false, status: response.status, json: json ?? {} };
 }
 

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ProductDraftTool, WorkSettings } from "./work-tools";
+import { getJobs } from "./office-jobs-client";
 import StrawberryCollect from "./strawberry-collect";
 import { createCollect, runCollect, startCollect } from "./strawberry-runner";
 import { askBeforeNewWork, askChoice, getWork, isStopWords, requestStop, scheduleWork } from "./office-work";
@@ -367,8 +368,12 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
   // 伺服器自己寫進來的訊息（工作做完的通知、別的視窗送的）每幾秒收一次
   useEffect(() => {
     if (!historyReady) return;
+    // 有工作在做才每 4 秒收；閒置 20 秒一次（三隻企鵝各一個聊天框，不要一直打）
+    let tick = 0;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
+      tick += 1;
+      if (tick % 5 !== 0 && !getJobs().active.some((job) => job.station === id)) return;
       void fetchChat(id, lastServerId.current).then((rows) => {
         if (!rows?.length) return;
         lastServerId.current = rows.at(-1)?.id ?? lastServerId.current;

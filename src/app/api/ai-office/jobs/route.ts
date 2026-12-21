@@ -152,6 +152,9 @@ export async function POST(request: NextRequest) {
         await patchJob(id, { status: "stopped", finished_at: new Date().toISOString(), result: { ...job.result, held: false, message: "已取消（還沒開始）。" } });
       } else if (job.status === "waiting") {
         await patchJob(id, { status: "stopped", result: { ...job.result, held: true } });
+      } else if (job.status === "running" && (!job.lock_until || new Date(job.lock_until).getTime() < Date.now())) {
+        // 沒有任何一段在跑（沒有鎖或鎖已過期）：直接停
+        await patchJob(id, { status: "stopped", stop_requested: false, lock_until: null, result: { ...job.result, held: body?.hold !== false } });
       } else if (job.status === "running") {
         // hold=false（「停掉舊的，先做新的」）：停下來後不擋住排隊的工作
         await patchJob(id, { stop_requested: true, result: { ...job.result, noHold: body?.hold === false } });
