@@ -10,6 +10,7 @@ import { taskLabels, type OfficeTask, type OfficeTaskRequest } from "./office-ta
 import { OfficeEnvironmentContext, type OfficeEnvironment } from "./office-environment";
 import OfficeAsk from "./office-ask";
 import OfficeWorkFrames from "./office-work-frames";
+import { fetchHealth } from "./office-jobs-client";
 import { requestStop, useWork } from "./office-work";
 
 const profileKey = "pinkkkuin_ai_office_work_profiles_v1";
@@ -174,6 +175,13 @@ function ConversationPanel({
 export default function Office({ environment }: { environment: OfficeEnvironment }) {
   const [selectedId, setSelectedId] = useState<string>();
   const [chatOpen, setChatOpen] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
+  // 打開辦公室就自我檢查一次：伺服器叫不到自己，工作會卡住，不要等卡住才發現
+  useEffect(() => {
+    let alive = true;
+    void fetchHealth().then((list) => { if (alive) setProblems(list); });
+    return () => { alive = false; };
+  }, []);
   const [profiles, setProfiles] = useState<Record<string, WorkProfile>>({});
   const [tasks, setTasks] = useState<Record<string, OfficeTask | undefined>>({});
   const [greetings, setGreetings] = useState<Record<string, number | undefined>>({});
@@ -274,6 +282,11 @@ export default function Office({ environment }: { environment: OfficeEnvironment
     <main className="ai-office-page">
       {/* 連 Staging 一定要看得到 STAGING（比照主站）；連正式站不顯示 */}
       {environment === "staging" && <div className="office-staging-badge" role="note" aria-label="目前連線測試站（Staging）">STAGING</div>}
+      {problems.length > 0 && (
+        <div className="office-health-alert" role="alert">
+          {problems.map((text) => <p key={text}>{text}</p>)}
+        </div>
+      )}
       <header><h1>Pinkkkuin AI 辦公室</h1></header>
       <div className={`ai-office-shell${chatOpen ? " mobile-chat-open" : ""}`}>
         <div className="ai-office-main">

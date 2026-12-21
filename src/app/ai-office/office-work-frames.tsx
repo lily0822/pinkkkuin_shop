@@ -6,7 +6,7 @@ import { batchLabel, type OfficeBatch } from "./office-batch-types";
 import { useCollectRun } from "./strawberry-runner";
 import { usePublishRuns } from "./office-publish-runner";
 import { statusLabels, type FillStatus } from "./matcha-fill-runner";
-import { fetchHistory, fetchJob, useJobs, type JobView } from "./office-jobs-client";
+import { fetchHistory, fetchJob, jobAction, useJobs, type JobView } from "./office-jobs-client";
 import { useFillPending } from "./matcha-jobs";
 import { requestStop, useWork } from "./office-work";
 
@@ -130,8 +130,23 @@ function ItemRow({ item, station }: { item: Item; station: Station }) {
   );
 }
 
-function Frame({ station, name, working, waiting, done, onHistory }: {
-  station: Station; name: string; working: Item[]; waiting: Item[]; done: Item[]; onHistory: () => void;
+function StuckRow({ job }: { job: JobView }) {
+  const [busy, setBusy] = useState(false);
+  const run = (action: "retry" | "stop") => {
+    setBusy(true);
+    void jobAction({ action, id: job.id }).catch(() => undefined).finally(() => setBusy(false));
+  };
+  return (
+    <div className="office-frame-stuck" role="alert">
+      <span>卡住了：{job.title}（{job.stuck}）</span>
+      <button type="button" disabled={busy} onClick={() => run("retry")}>重試</button>
+      <button type="button" disabled={busy} onClick={() => run("stop")}>停止</button>
+    </div>
+  );
+}
+
+function Frame({ station, name, working, waiting, done, onHistory, stuck }: {
+  station: Station; name: string; working: Item[]; waiting: Item[]; done: Item[]; onHistory: () => void; stuck: JobView[];
 }) {
   return (
     <section className={`office-frame office-frame--${station}`} aria-label={`${name}的工作`}>
@@ -142,6 +157,7 @@ function Frame({ station, name, working, waiting, done, onHistory }: {
       </header>
       <div className="office-frame-section is-working">
         <h3>進行中</h3>
+        {stuck.map((job) => <StuckRow key={job.id} job={job} />)}
         {working.length ? <ul>{working.map((item) => <ItemRow key={item.key} item={item} station={station} />)}</ul> : <p>目前沒有</p>}
       </div>
       <div className="office-frame-section is-waiting">
@@ -266,6 +282,7 @@ export default function OfficeWorkFrames({ names, onOpen }: { names: Record<Stat
   const collect = useCollectRun();
   const runs = usePublishRuns();
   const { active, recent } = useJobs();
+  const stuckOf = (station: Station) => active.filter((job) => job.station === station && job.stuck);
   const pending = useFillPending();
   const mogu = useWork("strawberry");
   const glasses = useWork("glasses");
@@ -361,9 +378,9 @@ export default function OfficeWorkFrames({ names, onOpen }: { names: Record<Stat
 
   return (
     <div className="office-frames" aria-label="三隻企鵝的工作">
-      <Frame station="strawberry" name={names.strawberry} working={moguWorking} waiting={moguWaiting} done={doneItems("strawberry")} onHistory={() => setHistory("strawberry")} />
-      <Frame station="glasses" name={names.glasses} working={glassesWorking} waiting={glassesWaiting} done={doneItems("glasses")} onHistory={() => setHistory("glasses")} />
-      <Frame station="matcha" name={names.matcha} working={matchaWorking} waiting={matchaWaiting} done={doneItems("matcha")} onHistory={() => setHistory("matcha")} />
+      <Frame station="strawberry" name={names.strawberry} working={moguWorking} waiting={moguWaiting} done={doneItems("strawberry")} onHistory={() => setHistory("strawberry")} stuck={stuckOf("strawberry")} />
+      <Frame station="glasses" name={names.glasses} working={glassesWorking} waiting={glassesWaiting} done={doneItems("glasses")} onHistory={() => setHistory("glasses")} stuck={stuckOf("glasses")} />
+      <Frame station="matcha" name={names.matcha} working={matchaWorking} waiting={matchaWaiting} done={doneItems("matcha")} onHistory={() => setHistory("matcha")} stuck={stuckOf("matcha")} />
       {detail && <FillDetail id={detail} onClose={() => setDetail("")} />}
       {history && <HistoryDialog station={history} name={names[history]} onClose={() => setHistory(null)} onPick={openJob} />}
     </div>

@@ -22,6 +22,8 @@ export type JobView = {
   updatedAt: string;
   // 使用者按停止停下來、還在等「繼續」或「不做了」
   held: boolean;
+  // 卡住了的原因（空字串＝沒卡住）
+  stuck: string;
   message: string;
   tryOnly: boolean;
   parcelIds: string[];
@@ -110,6 +112,19 @@ export async function jobAction(body: Record<string, unknown>): Promise<JobView>
   if (!response.ok || !reply?.ok) throw new JobRequestError(reply?.error || "工作操作失敗，請稍後再試。");
   void refreshJobs();
   return reply.job as JobView;
+}
+
+/** 辦公室自我檢查：回傳要顯示在最上方的問題（空陣列＝正常）。主站沒有這支 API 就當沒問題。 */
+export async function fetchHealth(): Promise<string[]> {
+  try {
+    const response = await fetch("/api/ai-office/health", { cache: "no-store" });
+    if (response.status === 404) return [];
+    const reply = await response.json().catch(() => null) as { ok?: boolean; problems?: string[] } | null;
+    if (!reply) return [`伺服器連不到自己，工作會卡住：自我檢查沒有回應（HTTP ${response.status}）`];
+    return (reply.problems ?? []).map((text) => text.startsWith("伺服器連不到自己") ? `伺服器連不到自己，工作會卡住：${text.replace(/^伺服器連不到自己：/, "")}` : text);
+  } catch {
+    return ["伺服器連不到自己，工作會卡住：自我檢查連不上辦公室伺服器"];
+  }
 }
 
 /** 歷史紀錄／單件詳細（不放進輪詢的 store）。 */

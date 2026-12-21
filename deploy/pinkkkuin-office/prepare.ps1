@@ -23,6 +23,7 @@ foreach ($file in @(
     'app/api/ai-office/batches/route.ts',
     'app/api/ai-office/orders-summary/route.ts',
     'app/api/ai-office/jobs/route.ts',
+    'app/api/ai-office/health/route.ts',
     'app/api/ai-office/chat-history/route.ts',
     'app/api/ai-office/memories/route.ts',
     'app/api/ai-office/series/route.ts',

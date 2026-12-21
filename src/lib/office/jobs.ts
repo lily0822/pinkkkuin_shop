@@ -131,6 +131,27 @@ export async function createJob(input: {
   return data;
 }
 
+/** 自我檢查：三張工作表都讀得到嗎？回傳讀不到的表名。 */
+export async function missingTables() {
+  const missing: string[] = [];
+  for (const table of ["office_jobs", "office_chat_messages", "office_memories"]) {
+    const { error } = await db().from(table).select("*", { head: true, count: "exact" }).limit(1);
+    if (error) missing.push(table);
+  }
+  return missing;
+}
+
+/** 卡住偵測：進行中但鎖過期沒人接手，或超過 5 分鐘沒有任何更新。回傳原因；沒卡住回傳空字串。 */
+export function stuckReason(job: Pick<JobRow, "status" | "lock_until" | "updated_at" | "started_at">) {
+  if (job.status !== "running") return "";
+  const now = Date.now();
+  const lock = job.lock_until ? Date.parse(job.lock_until) : 0;
+  const touched = Date.parse(job.updated_at) || Date.parse(job.started_at ?? "") || now;
+  if (now - touched > 5 * 60_000) return "超過 5 分鐘沒有任何進度";
+  if (now - touched > 60_000 && lock < now - 30_000) return "沒有人在做這件工作（上一段中斷了）";
+  return "";
+}
+
 /** 同一個批次單已經有進行中／排隊中的同類工作就不要再開。 */
 export async function existingJobFor(kind: JobKind, batchId: string) {
   const { data, error } = await db().from("office_jobs").select(JOB_COLUMNS).eq("kind", kind).eq("batch_id", batchId)

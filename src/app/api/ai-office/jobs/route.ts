@@ -3,7 +3,7 @@ import { officeGuard } from "@/lib/office/guard";
 import { getBatch } from "@/lib/office/batches";
 import {
   activeJobs, createJob, existingJobFor, getJob, historyJobs, isInternalRequest, kick, patchJob, promote, recentDone,
-  resumeStale, runSegment, type JobKind, type JobRow, type Station,
+  resumeStale, runSegment, stuckReason, type JobKind, type JobRow, type Station,
 } from "@/lib/office/jobs";
 
 // AI 辦公室工作：建立、停止、繼續、查現況／歷史。實際工作在伺服器一段一段做（lib/office/jobs.ts）。
@@ -26,6 +26,7 @@ function view(job: JobRow, detail = false) {
     id: job.id, station: job.station, kind: job.kind, title: job.title, status: job.status, batchId: job.batch_id,
     progress: job.progress, error: job.error, stopRequested: job.stop_requested, queuedAt: job.queued_at,
     startedAt: job.started_at, finishedAt: job.finished_at, createdAt: job.created_at, updatedAt: job.updated_at,
+    stuck: stuckReason(job),
     held: job.status === "stopped" && job.result.held !== false,
     message: typeof job.result.message === "string" ? job.result.message : "",
     tryOnly: job.payload.tryOnly !== false,
@@ -74,6 +75,12 @@ export async function POST(request: NextRequest) {
   const action = typeof body?.action === "string" ? body.action : "";
   const origin = new URL(request.url).origin;
   try {
+    // 自我檢查用：內部呼叫打得到自己就回 ok
+    if (action === "ping") {
+      if (!isInternalRequest(request)) return fail("不支援的操作。", 403);
+      return NextResponse.json({ ok: true });
+    }
+
     // 內部呼叫：做一段。馬上回 202，實際的工作放在 after()
     if (action === "run") {
       if (!isInternalRequest(request)) return fail("不支援的操作。", 403);
@@ -152,14 +159,22 @@ export async function POST(request: NextRequest) {
         await patchJob(id, { status: "stopped", finished_at: new Date().toISOString(), result: { ...job.result, held: false, message: "已取消（還沒開始）。" } });
       } else if (job.status === "waiting") {
         await patchJob(id, { status: "stopped", result: { ...job.result, held: true } });
-      } else if (job.status === "running" && (!job.lock_until || new Date(job.lock_until).getTime() < Date.now())) {
-        // 沒有任何一段在跑（沒有鎖或鎖已過期）：直接停
+      } else if (job.status === "running" && (!job.lock_until || new Date(job.lock_until).getTime() < Date.now() || stuckReason(job))) {
+        // 沒有任何一段在跑（沒有鎖、鎖已過期、或卡住了）：直接停
         await patchJob(id, { status: "stopped", stop_requested: false, lock_until: null, result: { ...job.result, held: body?.hold !== false } });
       } else if (job.status === "running") {
         // hold=false（「停掉舊的，先做新的」）：停下來後不擋住排隊的工作
         await patchJob(id, { stop_requested: true, result: { ...job.result, noHold: body?.hold === false } });
       }
       return NextResponse.json({ ok: true, job: view((await getJob(id)) ?? job) });
+    }
+
+    // 重試：卡住的或失敗的，從斷掉的地方接著做
+    if (action === "retry") {
+      if (job.status !== "running" && job.status !== "failed") return fail("這件工作不需要重試。");
+      const updated = await patchJob(id, { status: "running", stop_requested: false, lock_until: null, error: "", finished_at: null, result: { ...job.result, held: undefined } });
+      await kick(id, origin);
+      return NextResponse.json({ ok: true, job: updated ? view(updated) : view(job) });
     }
 
     // 繼續：停住的（使用者按停止）或等驗證碼的（登入後）接著做
