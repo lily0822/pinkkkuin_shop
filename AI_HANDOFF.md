@@ -716,6 +716,15 @@
 - 辦公室打包：`prepare.ps1` 第一個清單加 `rename-dialog.tsx`，第二個清單加 `lib/office/rename-products.ts`。
 - 已知：若上架表視窗正開著時才整理品名，表格自己的暫存會蓋掉；關掉再開才會看到新名字。
 
+## 七之十六、企鵝選項按鈕＋「請按確認」保險（2026-12-21，commit 在 official-next，沒有 SQL）
+
+- 新工具 `ask_choices`（三隻企鵝共用）：問題＋2～5 個選項（＋「其他，我自己打」）。畫面在泡泡下方出像素風按鈕（`.office-choices`），點了等於她送出那個選項文字，點過整組變灰；叫完這一輪就結束。對話歷史會把選項一起帶給 AI，所以回「1」也接得上。
+- 保險（`chat/route.ts` `guardReply`、純函式在 `src/lib/office/chat-guard.ts`）：
+  - AI 沒用工具卻列「1. 2. 3.」（或最後在問她的「・」條列）→ 程式自動變按鈕。
+  - 回覆有「請按確認」之類，但這一輪沒有任何 propose_* 確認卡：莓莓且對話裡有網址 → 程式補出採集確認卡；其他情況換成「我還沒準備好確認按鈕，請再說一次要做什麼」。
+- 防編造：系統提示加 6a／6b／6c；FAKE_WORK 加「抓過 N 頁」「已交給糯糯」。
+- 辦公室打包：`prepare.ps1` 第二個清單加 `lib/office/chat-guard.ts`。
+
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。

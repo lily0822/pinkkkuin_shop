@@ -9,6 +9,7 @@ import {
 import { publicImportUrl } from "@/lib/backend/import-public-file";
 import { findUrls, normalizeUrl } from "@/lib/office/urls";
 import { listBatches } from "@/lib/office/batches";
+import { ASKS_CONFIRM, listToChoices } from "@/lib/office/chat-guard";
 import { nameWithoutNotes } from "@/app/ai-office/office-batch-types";
 import { applyRule, inScope, NAME_LIMIT, type RenameRow, type RenameRule } from "@/lib/office/rename-products";
 import { backendRateLimit } from "@/lib/backend-security";
@@ -134,6 +135,9 @@ export async function POST(request: NextRequest) {
     "4. 真的做不到的事（例如登入新網站、付款）→ 說清楚做不到什麼、可以怎麼替代。",
     "5. 她要你「抓／採集」商品時，不可以用 read_webpage 代替採集（那只讀得到第一頁）；莓莓一定要用 propose_collect 或請她確認；其他企鵝請她到莓莓的聊天框貼網址。read_webpage 只用來回答問題。沒有 https:// 的網址（例如 chiikawamogumogu.shop/collections/xxx）也是網址，照樣交給 propose_collect。",
     "6. 會改資料的事（新增、修改、刪除、上架、送出）只能用 propose_ 開頭的工具：她要你新增待辦、標記完成、開始採集時，一定要真的呼叫那個工具（只用文字描述，畫面不會出現確認按鈕）。呼叫後簡短說「請按確認」就好；沒有成功訊息不可以說已經做好。",
+    "6a. 要她在幾個選項裡選的時候，一定要呼叫 ask_choices（畫面會出現按鈕），不要只用文字列「1. 2. 3.」。她回很短的答案（「1」「好」「對」）時，接著上一則你問的選項做事。",
+    "6b. 你說「請按確認」之前，這一輪一定要真的呼叫了 propose_ 開頭的工具；沒呼叫就不可以叫她按確認，先呼叫工具。",
+    "6c. 不可以編造進度：「已經抓過幾頁」「已經交給糯糯」「批次 #N 已經…」這類話，只能根據這一輪用 query_data 查到的批次資料說，查不到就不要說；提到舊批次一定附批次號碼。分類頁的翻頁是程式在做，你不知道頁數。",
     "7. 不要要求或複述信用卡號、密碼、金鑰；客人的電話、地址、Email 不要主動列出。",
     "8. 回覆用短段落或條列；列資料時附上關鍵欄位（單號、日期、狀態、金額）。不要用 Markdown 表格。",
     `你的本職：${roles[station]}`,
@@ -144,7 +148,13 @@ export async function POST(request: NextRequest) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (event: Record<string, unknown>) => controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      let proposed = false;
+      let asked = false;
+      const send = (event: Record<string, unknown>) => {
+        if (event.type === "proposal") proposed = true;
+        if (event.type === "choices") asked = true;
+        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
       let cost = startCost;
       let usedModel = model;
       const convo: ApiMessage[] = [{ role: "system", content: system }, ...messages, ...state];
@@ -170,7 +180,9 @@ export async function POST(request: NextRequest) {
           const calls: NonNullable<ApiMessage["tool_calls"]> = Array.isArray(message.tool_calls) ? message.tool_calls.slice(0, 8) : [];
           const text = aiText(message);
           if (!calls.length || last) {
-            send({ type: "done", text: await finalText(text, convo, token, (extra) => { cost += extra; }, foundData(turn)), cost, model: usedModel });
+            const final = await finalText(text, convo, token, (extra) => { cost += extra; }, foundData(turn));
+            const checked = await guardReply(final, { proposed, asked, station, messages, send, token, todos, drafts, addCost: (extra) => { cost += extra; } });
+            send({ type: "done", text: checked, cost, model: usedModel });
             return;
           }
           const assistant: ApiMessage = { role: "assistant", content: text || null, tool_calls: calls.map((call) => ({ id: call.id, type: "function", function: { name: call.function?.name, arguments: call.function?.arguments || "{}" } })) };
@@ -189,6 +201,11 @@ export async function POST(request: NextRequest) {
             const toolMessage: ApiMessage = { role: "tool", tool_call_id: call.id, content: clipResult(result) };
             convo.push(toolMessage);
             turn.push(toolMessage);
+          }
+          // 問她選擇：按鈕已經在畫面上，這一輪到此結束（等她點，不要再多說一遍選項）
+          if (asked) {
+            send({ type: "done", text: "", cost, model: usedModel });
+            return;
           }
           if (pending.length) {
             send({ type: "status", text: TOOL_STATUS[pending[0].name] ?? "正在處理…" });
@@ -329,6 +346,13 @@ async function runTool(name: string, args: Record<string, unknown>, context: Too
       context.send({ type: "proposal", kind: "collect", urls });
       return { ok: true, note: `已列出 ${urls.length} 個網址等她按「開始採集」（還沒開始）。` };
     }
+    case "ask_choices": {
+      const question = tidy(args.question, 200);
+      const options = [...new Set((Array.isArray(args.options) ? args.options : []).map((item) => tidy(item, 60)).filter(Boolean))].slice(0, 5);
+      if (!question || options.length < 2) return { error: "要有問題和至少 2 個選項。" };
+      context.send({ type: "choices", question, options, allowOther: args.allow_other === true });
+      return { ok: true, note: "選項按鈕已經顯示在畫面上，等她點，這一輪不要再多說。" };
+    }
     case "open_publish": {
       const batchNo = Number(args.batch_no);
       if (!Number.isInteger(batchNo) || batchNo < 1) return { error: "批次號碼不對。" };
@@ -345,6 +369,36 @@ async function runTool(name: string, args: Record<string, unknown>, context: Too
   }
 }
 
+/**
+ * 回覆送出前的保險：
+ * - 沒呼叫 ask_choices 卻列了「1. 2. 3.」又在問她 → 程式自己變成按鈕
+ * - 說「請按確認」但這一輪沒有任何確認卡 → 莓莓有網址就自己補採集確認卡，其他情況換成「還沒準備好」，不留假的「請按確認」
+ */
+async function guardReply(text: string, ctx: {
+  proposed: boolean; asked: boolean; station: Station; messages: ApiMessage[];
+  send: (event: Record<string, unknown>) => void; token: string; todos: unknown[];
+  drafts: Record<string, Record<string, string>>; addCost: (value: number) => void;
+}) {
+  if (!ctx.asked && !ctx.proposed) {
+    const choices = listToChoices(text);
+    if (choices) {
+      ctx.send({ type: "choices", question: choices.question, options: choices.options, allowOther: false });
+      return "";
+    }
+  }
+  if (ctx.proposed || !ASKS_CONFIRM.test(text)) return text;
+  if (ctx.station === "strawberry" && /採集|抓|爬/.test(text)) {
+    const url = [...ctx.messages].reverse().filter((item) => item.role === "user").flatMap((item) => findUrls(item.content ?? "")).at(0);
+    if (url) {
+      const out = await runTool("propose_collect", { urls: [url] }, {
+        token: ctx.token, todos: ctx.todos, send: ctx.send, addCost: ctx.addCost, drafts: ctx.drafts, station: ctx.station, wantsCollect: true,
+      }) as { ok?: boolean };
+      if (out.ok) return "已列出採集確認卡，請按「開始採集」。";
+    }
+  }
+  return "我還沒準備好確認按鈕，請再說一次要做什麼。";
+}
+
 // 查資料的工具：這一輪有成功查到東西，AI 才可以描述批次、狀態
 const DATA_TOOLS = new Set(["query_data", "read_todos", "web_search", "read_webpage", "list_warehouse_parcels"]);
 
@@ -358,7 +412,7 @@ function foundData(turn: ApiMessage[]) {
 
 // AI 自己不會做任何寫入（都要她按確認卡），所以「正在採集」「已新增」「批次 #16」這類話，
 // 沒有查到資料時一定是編的
-const FAKE_WORK = /批次\s*[#＃]\s*\d+|正在(採集|抓取?|上架|新增|寫入|填寫|建立)|(採集|上架|填寫)中|(我|幫你|馬上)(已經?|先)?開始(採集|抓|上架)|已(經)?(幫你)?(採集|抓(取|好|下來)|新增|加入白板|加到白板|上架(?!的)|寫入|送出|建立|開(了|好)(一張)?批次|標記完成|改(好|完|成)|修改(好|完)|更名|刪(掉|除)了|換(好|成)了)|進度會自動/;
+const FAKE_WORK = /批次\s*[#＃]\s*\d+|正在(採集|抓取?|上架|新增|寫入|填寫|建立)|(採集|上架|填寫)中|(我|幫你|馬上)(已經?|先)?開始(採集|抓|上架)|已(經)?(幫你)?(採集|抓(取|好|下來)|新增|加入白板|加到白板|上架(?!的)|寫入|送出|建立|開(了|好)(一張)?批次|標記完成|改(好|完|成)|修改(好|完)|更名|刪(掉|除)了|換(好|成)了)|進度會自動|(已經?|剛才)抓過\s*\d+\s*頁|已經?交給(了)?糯糯/;
 
 async function askAgain(convo: ApiMessage[], token: string, addCost: (value: number) => void, hint: string) {
   try {

@@ -40,10 +40,13 @@ type Message = {
   role: "user" | "assistant"; text: string; draft?: ProductDraft; taskId?: string;
   at?: number; kind?: "wizard" | "fill" | "proposal"; batchId?: string;
   proposal?: Proposal; decided?: "done" | "cancelled";
+  // 企鵝問她選擇：泡泡下方的選項按鈕；picked＝她點了哪個（點過就全部變灰）
+  choices?: { options: string[]; allowOther: boolean; picked?: string };
 };
 type StreamEvent =
   | { type: "status"; text: string }
   | ({ type: "proposal" } & Proposal)
+  | { type: "choices"; question: string; options: string[]; allowOther: boolean }
   | { type: "action"; name: "open_publish"; batchNo: number }
   | { type: "action"; name: "open_fill_table" }
   | { type: "client"; calls: { id: string; name: string; args: Record<string, unknown> }[]; state: unknown[]; steps: number; cost: number }
@@ -475,14 +478,26 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     setOwnRequest({ workstation: id, id: batch.id, sequence: (taskRequest?.sequence ?? 0) + ownCount.current / 1000 });
   }
 
+  /** 點選項按鈕：等於她送出那個選項的文字；點過的那一組變灰。 */
+  function pickChoice(index: number, option: string) {
+    if (chatPending || session.messages[index]?.choices?.picked !== undefined) return;
+    setSession((current) => ({
+      ...current,
+      messages: current.messages.map((item, at) => at === index && item.choices ? { ...item, choices: { ...item.choices, picked: option } } : item),
+    }));
+    atBottom.current = true;
+    const [message] = stampNow([{ role: "user" as const, text: option }]);
+    void respond(message);
+  }
+
   async function respond(message: Message) {
     append([message]);
     setChatPending(true);
     setChatStatus("");
     const base = {
       station: id, name,
-      messages: [...session.messages.filter((item) => !item.kind).slice(-15), message].map(({ role, text }, index, items) => ({
-        role, text: index === items.length - 1 ? text : text.slice(0, 2400),
+      messages: [...session.messages.filter((item) => !item.kind).slice(-15), message].map(({ role, text, choices }, index, items) => ({
+        role, text: index === items.length - 1 ? text : `${text}${choices ? `\n（選項：${choices.options.join("／")}）` : ""}`.slice(0, 2400),
       })).filter(({ text }) => !containsCardNumber(text)),
       todos: todosForAi(),
       drafts: id === "glasses" ? draftNamesFor(batches) : undefined,
@@ -522,7 +537,8 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
             }
           } else if (event.type === "action") doAction(event);
           else if (event.type === "client") next = event;
-          else if (event.type === "done") { append([reply(event.text)]); finished = true; }
+          else if (event.type === "choices") append([{ role: "assistant", text: event.question, choices: { options: event.options, allowOther: event.allowOther } }]);
+          else if (event.type === "done") { if (event.text) append([reply(event.text)]); finished = true; }
           else if (event.type === "error") { append([reply(event.error)]); finished = true; }
         }
         if (finished) return;
@@ -698,6 +714,14 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
                 <div className="office-chat-bubble">
                   {wizard ? <GlassesWizard batchId={message.batchId ?? ""} fallback={message.text} /> : <>
                     {message.text && <p className="office-preserve-lines">{message.text}</p>}
+                    {message.choices && <div className="office-choices" role="group" aria-label="選項">
+                      {message.choices.options.map((option) => (
+                        <button type="button" key={option} disabled={message.choices?.picked !== undefined || chatPending}
+                          className={message.choices?.picked === option ? "is-picked" : ""} onClick={() => pickChoice(index, option)}>{option}</button>
+                      ))}
+                      {message.choices.allowOther && <button type="button" disabled={message.choices.picked !== undefined || chatPending}
+                        onClick={() => textBox.current?.focus()}>其他，我自己打</button>}
+                    </div>}
                     {message.proposal && <ProposalCard proposal={message.proposal} decided={message.decided} onDecide={(ok) => decide(index, ok)} />}
                     {message.kind === "fill" && id === "matcha" && (
                       <button type="button" className="office-chat-action" onClick={() => fillTable.current?.open()}>打開確認表</button>

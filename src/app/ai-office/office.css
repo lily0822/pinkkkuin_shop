@@ -1323,3 +1323,11 @@ summary.office-line-row { cursor: pointer; }
   .office-rn-no { grid-row: 1 / 3; }
   .office-rn-thumb { grid-row: 1 / 3; }
 }
+
+/* 企鵝問她選擇：像素風選項按鈕 */
+.office-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.office-choices button { min-height: 36px; padding: 0 14px; border: 3px solid var(--px); background: #fff; color: #5b3041; font-weight: 800; text-align: left; cursor: pointer; box-shadow: 2px 2px 0 #62374833; }
+.office-choices button:hover:not(:disabled) { background: #ffe7ee; }
+.office-choices button.is-picked { background: #be5673; color: #fff; }
+.office-choices button:disabled:not(.is-picked) { opacity: .45; background: #eee6e8; cursor: default; box-shadow: none; }
+.office-choices button.is-picked:disabled { opacity: 1; cursor: default; }

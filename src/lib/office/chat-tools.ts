@@ -125,6 +125,11 @@ const COMMON_TOOLS = [
     order: { type: "string", enum: ["newest", "oldest"] },
     limit: { type: "integer", description: "1～50，預設 20" },
   }, ["source"]),
+  tool("ask_choices", "要她在幾個選項裡選一個時一定要呼叫（例如「重新抓這頁／只抓某一款／其他」）：畫面會在泡泡下方顯示可以點的按鈕，點了就等於她回覆那個選項。不要只用文字列 1. 2. 3.。呼叫後這一輪就結束，等她點。", {
+    question: { type: "string", description: "要問她的問題，一句話" },
+    options: { type: "array", items: { type: "string" }, description: "2～5 個選項，每個簡短（20 字內），用她看得懂的完整說法" },
+    allow_other: { type: "boolean", description: "是否多一個「其他，我自己打」按鈕" },
+  }, ["question", "options"]),
   tool("read_todos", "看辦公室白板上的待辦事項（含 id、緊急程度、日期、負責企鵝、是否完成）。"),
   tool("propose_todo", "她說「加到白板」「新增待辦」「提醒我…」時一定要呼叫：在畫面列出這件待辦和確認按鈕，她按了才會新增。只用文字回答的話畫面不會有按鈕。", {
     title: { type: "string" },
@@ -177,6 +182,7 @@ export const TOOL_STATUS: Record<string, string> = {
   propose_collect: "正在整理網址…",
   open_publish: "正在打開上架表…",
   propose_rename_products: "正在整理品名…",
+  ask_choices: "正在準備選項…",
   list_warehouse_parcels: "正在讀好購運的包裹…",
   open_fill_table: "正在打開確認表…",
 };
