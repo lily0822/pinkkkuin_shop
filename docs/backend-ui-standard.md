@@ -106,6 +106,35 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
     是什麼元素）；選取結果改成渲染在按鈕旁邊的 `.tag`（可移除標籤，見
     下面「其他」小節），不用面板裡 checkbox 的勾選摘要文字。範例：
     預購商品編輯表單的「＋選擇IP/類別」（`preorderEditCategoryMselHtml`）。
+- `.msel.msel-single`：單選版（第 10 輪新增），取代原生 `<select>`
+  篩選下拉（例如「類型」「狀態」），選了就自動收起，不用再按一次確定。
+  結構：原生 `<select>` 留在 DOM 裡但隱藏（`style="display:none"
+  aria-hidden="true" tabindex="-1"`），純粹當「值的儲存位置＋change
+  事件來源」，既有商業邏輯（讀 `.value`、監聽 `onchange`）完全不用改；
+  視覺另外用一個 `.msel.msel-single` 包一顆 `.msel-toggle` 觸發鈕＋
+  `.msel-panel`：
+  ```html
+  <select class="ctl w-m" id="xxx-filter" onchange="..." style="display:none" aria-hidden="true" tabindex="-1">
+      <option value="">全部 OOO</option>
+      <option value="a">A</option>
+  </select>
+  <div class="msel msel-single w-m" id="xxx-msel" data-select="xxx-filter">
+      <button type="button" class="ctl msel-toggle" onclick="toggleSingleMsel('xxx-msel')" aria-haspopup="listbox" aria-expanded="false">
+          <span id="xxx-msel-label">全部 OOO</span>
+          <svg class="isvg"><use href="#i-chev"></use></svg>
+      </button>
+      <div class="msel-panel" id="xxx-msel-panel" role="listbox" aria-label="OOO"></div>
+  </div>
+  ```
+  共用 JS：`renderSingleMsel(mselId)`（依 `data-select` 指到的
+  `<select>` 選項渲染 `.msel-opt-single` 按鈕清單＋更新觸發鈕文字）、
+  `toggleSingleMsel(mselId)`/`closeSingleMsel(mselId)`/
+  `closeSingleMselOutside(event)`（開合＋點外部收合，比照既有 `.msel`
+  的作法）、`pickSingleMselOption(mselId, value)`（設定 `<select>.value`
+  →`dispatchEvent(new Event('change', {bubbles:true}))`→自動收合）。
+  範例：「預購系列與商品管理」篩選列的「全部類型」「全部狀態」
+  （`#preorder-type-msel`/`#preorder-status-msel`）。新頁面需要單選篩選
+  下拉，一律用這組，不要再用原生 `<select>` 或自己另外刻一個。
 
 ### 按鈕
 
@@ -529,6 +558,17 @@ overlay` 或螢幕可視範圍。檢查/修正方式分兩種，依元件使用�
   本輪的 `.dt-pop`（日期時間）、`.jaship-panel`（日本出貨）都是這種
   做法；`.msel-panel` 也補了 `@media (max-width:768px) { .msel-panel {
   position:static; width:100%; ... } }`，手機版一樣改成內嵌展開。
+  - **例外：篩選列（搜尋列上方）的 `.msel`** 不適用「往下推」——篩選列
+    在表格/卡片列表正上方，面板往下推會把整個清單擠下去，使用體感很
+    差。第 10 輪把篩選列三個 `.msel`（`#preorder-tag-msel`/
+    `#preorder-type-msel`/`#preorder-status-msel`）改成「浮在清單上方
+    （`position:absolute`），但夾在螢幕範圍內，不會把表格往下推」：
+    `top:calc(100% + 0.25rem)`、`max-width:calc(100vw - 32px)`，預設
+    `left:0` 往右展開，最右邊那一欄（`#preorder-status-msel`）改
+    `left:auto; right:0` 往左收，避免貼著螢幕右緣被裁切。視窗內表單
+    欄位（日曆、日本出貨、批量列 IP）維持上面的內嵌展開規則不變，只有
+    「篩選列」這個情境改用浮動＋夾擠。新頁面的篩選列 `.msel` 一律比照
+    這個做法，不要做成往下推。
 - **這個元件被很多不相關頁面共用、牽動範圍太大不敢整個重寫**：改成
   「算出彈出位置後，夾擠（clamp）在視窗範圍內」，不改變架構。本輪的
   `openStatusMenu2()`（`.menu2`，訂單/出貨狀態快速切換選單，全後台一堆
