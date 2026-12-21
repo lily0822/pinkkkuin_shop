@@ -5,12 +5,14 @@ import { useOfficeBatches } from "./office-batches-client";
 import { batchLabel, type OfficeBatch } from "./office-batch-types";
 import { useCollectRun } from "./strawberry-runner";
 import { usePublishRuns } from "./office-publish-runner";
-import { useFillRun } from "./matcha-fill-runner";
-import { useFillJobs, type FillJob } from "./matcha-jobs";
+import { statusLabels, type FillStatus } from "./matcha-fill-runner";
+import { fetchHistory, fetchJob, useJobs, type JobView } from "./office-jobs-client";
+import { useFillPending } from "./matcha-jobs";
 import { requestStop, useWork } from "./office-work";
 
 // 辦公室插圖下面的三個像素風工作框：一隻企鵝一個框，分「進行中／等待中／已完成」。
-// 莓莓、糯糯的事項由批次單（office_import_batches）算出來；箱箱的已完成來自 office_fill_jobs。
+// 進行中／等待中：莓莓、糯糯由批次單＋伺服器工作算出來，箱箱直接用伺服器工作（office_jobs）；
+// 已完成只留最新 2 件，旁邊的「歷史紀錄」打開這隻企鵝所有做完的工作（可搜尋）。
 // 點一件事 → 打開那件事的視窗（onOpen 交給 office.tsx 開對應企鵝的面板）。
 
 type Station = "strawberry" | "glasses" | "matcha";
@@ -80,16 +82,27 @@ function clock(at: number) {
     : `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
-function fillResult(job: Pick<FillJob, "success" | "tried" | "skipped" | "notfound" | "failed">) {
+const KIND_ICON: Record<JobView["kind"], string> = { collect: "採集", publish: "上架", fill: "填集運單" };
+
+function fillCounts(job: JobView) {
+  const results = job.parcelResults ?? [];
+  const count = (status: string) => results.filter((result) => result.status === status).length;
   return [
-    job.success && `成功 ${job.success}`, job.tried && `試填 ${job.tried}`, job.skipped && `跳過 ${job.skipped}`,
-    job.notfound && `找不到 ${job.notfound}`, job.failed && `失敗 ${job.failed}`,
+    count("success") && `成功 ${count("success")}`, count("tried") && `試填 ${count("tried")}`, count("skipped") && `跳過 ${count("skipped")}`,
+    count("notfound") && `找不到 ${count("notfound")}`, count("failed") && `失敗 ${count("failed")}`,
   ].filter(Boolean).join("・");
 }
 
-function jobName(job: FillJob) {
-  const name = job.orderNos.length ? job.orderNos.slice(0, 2).join("、") + (job.orderNos.length > 2 ? ` 等 ${job.orderNos.length} 張` : "") : job.source || "集運單";
-  return `${name}（${job.parcels} 包裹 ${job.items} 件）`;
+/** 一件做完的工作的結果摘要（歷史紀錄和已完成的小字）。 */
+function summaryOf(job: JobView) {
+  if (job.kind === "fill") return fillCounts(job) || (job.status === "stopped" ? "停下來" : job.status === "failed" ? "失敗" : "");
+  if (job.status === "failed") return "失敗";
+  if (job.status === "stopped") return "停下來";
+  return job.message.replace(/^批次 #\d+\s*/, "").slice(0, 40);
+}
+
+function clockFull(value: string | null) {
+  return value ? new Date(value).toLocaleString("zh-TW", { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 }
 
 function ItemRow({ item, station }: { item: Item; station: Station }) {
@@ -117,9 +130,9 @@ function ItemRow({ item, station }: { item: Item; station: Station }) {
   );
 }
 
-function Frame({ station, name, working, waiting, done }: { station: Station; name: string; working: Item[]; waiting: Item[]; done: Item[] }) {
-  const [more, setMore] = useState(false);
-  const shownDone = more ? done.slice(0, 30) : done.slice(0, 5);
+function Frame({ station, name, working, waiting, done, onHistory }: {
+  station: Station; name: string; working: Item[]; waiting: Item[]; done: Item[]; onHistory: () => void;
+}) {
   return (
     <section className={`office-frame office-frame--${station}`} aria-label={`${name}的工作`}>
       <header className="office-frame-head">
@@ -136,36 +149,113 @@ function Frame({ station, name, working, waiting, done }: { station: Station; na
         {waiting.length ? <ul>{waiting.map((item) => <ItemRow key={item.key} item={item} station={station} />)}</ul> : <p>目前沒有</p>}
       </div>
       <div className="office-frame-section is-done">
-        <h3>已完成</h3>
-        {shownDone.length ? <ul>{shownDone.map((item) => <ItemRow key={item.key} item={item} station={station} />)}</ul> : <p>還沒有</p>}
-        {done.length > 5 && (
-          <button type="button" className="office-frame-more" onClick={() => setMore((value) => !value)}>
-            {more ? "收起" : `更多（${done.length}）`}
-          </button>
-        )}
+        <h3>已完成<button type="button" className="office-frame-history" onClick={onHistory}>歷史紀錄</button></h3>
+        {done.length ? <ul>{done.slice(0, 2).map((item) => <ItemRow key={item.key} item={item} station={station} />)}</ul> : <p>還沒有</p>}
       </div>
     </section>
   );
 }
 
-/** 箱箱已完成的工作：重新整理後截圖和明細不在了，只看得到數量。 */
-function JobResult({ job, onClose }: { job: FillJob; onClose: () => void }) {
+/** 填集運單的每個包裹明細（存在資料庫，重新整理後還在；截圖不存）。 */
+function FillDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [job, setJob] = useState<JobView | null>(null);
+  const [error, setError] = useState("");
   useEffect(() => { dialog.current?.showModal(); }, []);
-  const rows: [string, number][] = [["成功", job.success], ["試填（沒有按 Ok）", job.tried], ["跳過", job.skipped], ["找不到單號", job.notfound], ["失敗", job.failed]];
+  useEffect(() => {
+    let alive = true;
+    fetchJob(id).then((value) => { if (alive) setJob(value); }).catch((failure) => { if (alive) setError(failure instanceof Error ? failure.message : "讀不到。"); });
+    return () => { alive = false; };
+  }, [id]);
+  const results = job?.parcelResults ?? [];
   return (
     <dialog ref={dialog} className="office-ask office-frame-result" aria-labelledby="office-frame-result-title" onClose={onClose}>
       <h2 id="office-frame-result-title">📦 填集運單結果</h2>
-      <p>{jobName(job)}</p>
-      <dl>
-        <dt>時間</dt><dd>{new Date(job.finishedAt || job.updatedAt).toLocaleString("zh-TW", { hour12: false })}</dd>
-        <dt>方式</dt><dd>{job.tryOnly ? "試填" : "實際送出"}</dd>
-        <dt>狀態</dt><dd>{job.status === "done" ? "做完" : job.status === "stopped" ? "停下來（沒填完）" : job.status === "waiting" ? "等驗證碼時中斷" : "填寫中斷"}</dd>
-        {rows.filter(([, value]) => value).map(([label, value]) => <div key={label} className="office-frame-result-row"><dt>{label}</dt><dd>{value} 個包裹</dd></div>)}
-      </dl>
-      <p className="office-frame-result-note">截圖和每個包裹的明細只在當時的視窗裡，不另外保存。</p>
+      {error && <p role="alert">{error}</p>}
+      {!job && !error && <p>讀取中…</p>}
+      {job && <>
+        <p>{job.title}</p>
+        <dl>
+          <dt>時間</dt><dd>{clockFull(job.finishedAt || job.updatedAt)}</dd>
+          <dt>方式</dt><dd>{job.tryOnly ? "試填" : "實際送出"}</dd>
+          <dt>狀態</dt><dd>{job.status === "done" ? "做完" : job.status === "stopped" ? "停下來（沒填完）" : job.status === "failed" ? "中斷" : "進行中"}</dd>
+        </dl>
+        <ul className="office-frame-parcels">
+          {results.map((result) => (
+            <li key={result.parcelId}>
+              <strong>{result.tracking || "（沒有單號）"}</strong>
+              <span className={`office-pill office-pill--${result.status === "success" || result.status === "tried" ? "done" : result.status === "skipped" ? "ready" : "failed"}`}>{statusLabels[result.status as FillStatus] ?? result.status}</span>
+              {result.reason && <small>{result.reason}</small>}
+              {!!result.log?.length && <details><summary>填寫紀錄</summary><pre>{result.log.join("\n")}</pre></details>}
+            </li>
+          ))}
+          {!results.length && <li>還沒有包裹結果。</li>}
+        </ul>
+        <p className="office-frame-result-note">截圖不另外保存。</p>
+      </>}
       <div className="office-ask-actions">
         <button type="button" className="office-ask-button is-quiet" onClick={() => dialog.current?.close()}>關閉</button>
+      </div>
+    </dialog>
+  );
+}
+
+/** 歷史紀錄：這隻企鵝所有做完的工作，新的在上；一次 20 筆；可以用訂單號、批次號碼、網址搜尋。 */
+function HistoryDialog({ station, name, onClose, onPick }: { station: Station; name: string; onClose: () => void; onPick: (job: JobView) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [jobs, setJobs] = useState<JobView[]>([]);
+  const [more, setMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [input, setInput] = useState("");
+  const [query, setQuery] = useState("");
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    let alive = true;
+    fetchHistory(station, { q: query })
+      .then((out) => { if (alive) { setJobs(out.jobs); setMore(out.more); setError(""); setLoading(false); } })
+      .catch((failure) => { if (alive) { setError(failure instanceof Error ? failure.message : "讀不到。"); setLoading(false); } });
+    return () => { alive = false; };
+  }, [station, query]);
+  async function loadMore() {
+    const last = jobs.at(-1);
+    if (!last?.finishedAt) return;
+    setLoading(true);
+    try {
+      const out = await fetchHistory(station, { q: query, before: last.finishedAt });
+      setJobs((current) => [...current, ...out.jobs]);
+      setMore(out.more);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "讀不到。");
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <dialog ref={dialog} className="office-hist" aria-label={`${name}的歷史紀錄`} onClose={onClose}>
+      <header className="office-hist-top">
+        <h2>{name}的歷史紀錄</h2>
+        <form onSubmit={(event) => { event.preventDefault(); setLoading(true); setQuery(input.trim()); }}>
+          <input value={input} onChange={(event) => setInput(event.target.value)} placeholder="搜尋訂單號、批次號碼、網址" aria-label="搜尋歷史紀錄" maxLength={60} />
+          <button type="submit">搜尋</button>
+        </form>
+        <button type="button" className="office-hist-close" onClick={() => dialog.current?.close()} aria-label="關閉">✕</button>
+      </header>
+      <div className="office-hist-list">
+        {error && <p role="alert" className="office-hist-note">{error}</p>}
+        {!error && !loading && !jobs.length && <p className="office-hist-note">{query ? "找不到符合的紀錄。" : "還沒有做完的工作。"}</p>}
+        <ul>
+          {jobs.map((job) => (
+            <li key={job.id}>
+              <button type="button" onClick={() => { dialog.current?.close(); onPick(job); }}>
+                <span className="office-hist-title">{job.title || KIND_ICON[job.kind]}</span>
+                <span className="office-hist-meta"><time>{clockFull(job.finishedAt || job.updatedAt)}</time><small>{summaryOf(job)}</small></span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {loading && <p className="office-hist-note">讀取中…</p>}
+        {more && !loading && <button type="button" className="office-hist-more" onClick={() => void loadMore()}>再多一點</button>}
       </div>
     </dialog>
   );
@@ -175,12 +265,13 @@ export default function OfficeWorkFrames({ names, onOpen }: { names: Record<Stat
   const { batches } = useOfficeBatches();
   const collect = useCollectRun();
   const runs = usePublishRuns();
-  const fill = useFillRun();
-  const { jobs, pending } = useFillJobs();
+  const { active, recent } = useJobs();
+  const pending = useFillPending();
   const mogu = useWork("strawberry");
   const glasses = useWork("glasses");
   const matcha = useWork("matcha");
-  const [result, setResult] = useState<FillJob | null>(null);
+  const [detail, setDetail] = useState("");
+  const [history, setHistory] = useState<Station | null>(null);
   // 每分鐘更新一次，讓「今天／其他天」的時間顯示跟著換
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -191,6 +282,23 @@ export default function OfficeWorkFrames({ names, onOpen }: { names: Record<Stat
   const doneOf = (batch: OfficeBatch) => batch.sources.filter((source) => source.status !== "pending").length;
   const okOf = (batch: OfficeBatch) => (batch.publish?.items ?? []).filter((item) => batch.publish?.results[item.productId]?.ok).length;
 
+  // 已完成：伺服器工作紀錄裡最新的（每隻 2 件），點開看詳細
+  function doneItems(station: Station): Item[] {
+    return recent.filter((job) => job.station === station)
+      .sort((a, b) => time(b.finishedAt) - time(a.finishedAt))
+      .map((job) => ({
+        key: job.id, title: job.title, at: time(job.finishedAt || job.updatedAt), note: summaryOf(job),
+        tone: job.status === "done" && !/失敗/.test(summaryOf(job)) ? "ok" : "warn", open: () => openJob(job),
+      }));
+  }
+  function openJob(job: JobView) {
+    if (job.kind === "fill") { setDetail(job.id); return; }
+    if (job.kind === "publish" && job.batchId) { onOpen("glasses", job.batchId); return; }
+    const batch = batches.find((item) => item.id === job.batchId);
+    if (batch?.products.length) onOpen("glasses", batch.id);
+    else if (job.batchId) onOpen("strawberry", job.batchId);
+  }
+
   // ---------- 🍓 莓莓 ----------
   const moguQueued = new Set(mogu.queue.map((item) => item.id).filter(Boolean));
   const moguWorking: Item[] = batches.filter((batch) => collect.running[batch.id]).map((batch) => ({
@@ -198,9 +306,6 @@ export default function OfficeWorkFrames({ names, onOpen }: { names: Record<Stat
     progress: { done: doneOf(batch), total: batch.sources.length }, stop: collect.running[batch.id] !== "finish", stopping: mogu.stopping,
     note: collect.running[batch.id] === "finish" ? "整理中" : undefined, open: () => onOpen("strawberry", batch.id),
   }));
-  if (Object.keys(collect.running).some((key) => key.startsWith("create:"))) {
-    moguWorking.push({ key: "create", title: "開新的批次單…", at: 0 });
-  }
   const moguWaiting: Item[] = [
     ...batches.filter((batch) => batch.status === "collecting" && !collect.running[batch.id]).map((batch): Item => {
       const queued = moguQueued.has(batch.id);
@@ -210,21 +315,12 @@ export default function OfficeWorkFrames({ names, onOpen }: { names: Record<Stat
         note: queued ? undefined : `剩 ${left} 個網址`, tone: queued ? undefined : "warn", open: () => onOpen("strawberry", batch.id),
       };
     }),
-    ...mogu.queue.filter((item) => !item.id).map((item, index): Item => ({ key: `q${index}`, title: `排隊中：${item.summary}`, at: item.at ?? 0 })),
     ...batches.filter((batch) => batch.status !== "collecting" && !batch.publish?.items.length
       && batch.sources.some((source) => source.status === "failed" && source.needsHtml)).map((batch): Item => ({
       key: `html-${batch.id}`, title: `要補網頁：抓取 ${collectTitle(batch)}`, at: time(batch.createdAt), tone: "warn",
       open: () => onOpen("strawberry", batch.id),
     })),
   ];
-  const moguDone: Item[] = batches.filter((batch) => batch.status !== "collecting")
-    .sort((a, b) => time(b.createdAt) - time(a.createdAt))
-    .map((batch) => ({
-      key: batch.id, title: `抓取 ${collectTitle(batch)}`, at: time(batch.createdAt),
-      note: batch.products.length ? `${batch.products.length} 件商品` : "沒抓到", tone: batch.products.length ? "ok" : "warn",
-      // 已交給糯糯的打開糯糯的上架表；沒抓到的打開莓莓的批次單
-      open: () => batch.products.length ? onOpen("glasses", batch.id) : onOpen("strawberry", batch.id),
-    }));
 
   // ---------- 👓 糯糯 ----------
   const pubBatches = batches.filter((batch) => batch.products.length > 0 && batch.status !== "collecting");
@@ -246,47 +342,30 @@ export default function OfficeWorkFrames({ names, onOpen }: { names: Record<Stat
       at: time(batch.updatedAt), open: () => onOpen("glasses", batch.id),
     })),
   ];
-  const glassesDone: Item[] = pubBatches.filter((batch) => (batch.status === "done" || batch.status === "failed") && batch.publish?.items.length)
-    .sort((a, b) => time(b.completedAt || b.updatedAt) - time(a.completedAt || a.updatedAt))
-    .map((batch) => {
-      const total = batch.publish?.items.length ?? 0;
-      const ok = okOf(batch);
-      return {
-        key: batch.id, title: `已上架：${publishName(batch)} ${ok} 件`, at: time(batch.completedAt || batch.updatedAt),
-        note: ok < total ? `失敗 ${total - ok}` : undefined, tone: ok < total ? "warn" : "ok", open: () => onOpen("glasses", batch.id),
-      };
-    });
 
-  // ---------- 📦 箱箱 ----------
+  // ---------- 📦 箱箱（直接用伺服器工作） ----------
   const openTable = () => onOpen("matcha", "matcha-fill");
-  const current = fill.running || fill.stopped || fill.needLogin ? fill.jobId : null;
-  const matchaWorking: Item[] = fill.running ? [{
-    key: "fill", title: `填集運單 ${fill.jobTitle}`, at: fill.jobStartedAt, progress: { done: fill.done, total: fill.total },
-    note: fill.tryOnly ? "試填" : undefined, stop: true, stopping: matcha.stopping, open: openTable,
-  }] : [];
+  const fills = active.filter((job) => job.kind === "fill");
+  const matchaWorking: Item[] = fills.filter((job) => job.status === "running").map((job) => ({
+    key: job.id, title: job.title, at: time(job.startedAt || job.createdAt), progress: { done: job.progress.done ?? 0, total: job.progress.total ?? job.parcelCount },
+    note: job.tryOnly ? "試填" : undefined, stop: true, stopping: matcha.stopping, open: openTable,
+  }));
   const matchaWaiting: Item[] = [
-    ...(!fill.running && (fill.stopped || fill.needLogin) && fill.queue.length ? [{
-      key: "fill-left", title: `${fill.needLogin ? "等你輸入驗證碼" : "已停止"}：${fill.jobTitle}`, at: fill.jobStartedAt,
-      note: `剩 ${fill.queue.length} 包裹`, tone: "warn" as const, open: openTable,
-    }] : []),
+    ...fills.filter((job) => job.status !== "running").map((job): Item => ({
+      key: job.id, title: `${job.status === "waiting" ? "等你輸入驗證碼" : job.status === "queued" ? "排隊中" : "已停止"}：${job.title}`, at: time(job.queuedAt),
+      note: job.status === "queued" ? undefined : `剩 ${Math.max(0, job.parcelCount - (job.progress.done ?? 0))} 包裹`,
+      tone: job.status === "queued" ? undefined : "warn", open: openTable,
+    })),
     ...(pending ? [{ key: "table", title: `待確認：${pending.title}`, at: pending.at, open: openTable }] : []),
-    ...matcha.queue.map((item, index): Item => ({ key: `q${index}`, title: `排隊中：${item.summary}`, at: item.at ?? 0 })),
   ];
-  const matchaDone: Item[] = jobs.filter((job) => job.id !== current && !(job.id === fill.jobId && fill.running))
-    .map((job) => ({
-      key: job.id, title: `填集運單 ${jobName(job)}`, at: time(job.finishedAt || job.updatedAt),
-      note: fillResult(job) || (job.status === "stopped" ? "停下來" : undefined),
-      tone: job.failed || job.notfound || job.status !== "done" ? "warn" : "ok",
-      // 這個分頁剛填完的：打開確認表看截圖；更早的：看存下來的數量
-      open: () => (job.id === fill.jobId && fill.results.length ? openTable() : setResult(job)),
-    }));
 
   return (
     <div className="office-frames" aria-label="三隻企鵝的工作">
-      <Frame station="strawberry" name={names.strawberry} working={moguWorking} waiting={moguWaiting} done={moguDone} />
-      <Frame station="glasses" name={names.glasses} working={glassesWorking} waiting={glassesWaiting} done={glassesDone} />
-      <Frame station="matcha" name={names.matcha} working={matchaWorking} waiting={matchaWaiting} done={matchaDone} />
-      {result && <JobResult job={result} onClose={() => setResult(null)} />}
+      <Frame station="strawberry" name={names.strawberry} working={moguWorking} waiting={moguWaiting} done={doneItems("strawberry")} onHistory={() => setHistory("strawberry")} />
+      <Frame station="glasses" name={names.glasses} working={glassesWorking} waiting={glassesWaiting} done={doneItems("glasses")} onHistory={() => setHistory("glasses")} />
+      <Frame station="matcha" name={names.matcha} working={matchaWorking} waiting={matchaWaiting} done={doneItems("matcha")} onHistory={() => setHistory("matcha")} />
+      {detail && <FillDetail id={detail} onClose={() => setDetail("")} />}
+      {history && <HistoryDialog station={history} name={names[history]} onClose={() => setHistory(null)} onPick={openJob} />}
     </div>
   );
 }

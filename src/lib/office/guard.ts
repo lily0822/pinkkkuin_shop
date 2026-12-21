@@ -3,6 +3,7 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import { backendAuthJsonError, getBackendRuntime, isBackendSessionValid, isSameOriginMutation } from "@/lib/backend-auth";
 import { officeEnvironment } from "./environment";
+import { isInternalRequest } from "./jobs";
 
 // AI 辦公室所有 API 共用的檢查。辦公室一定要登入後台帳號才能用——以前
 // pinkkkuin-office.vercel.app 只靠 Vercel 登入保護就略過後台登入，這次拿掉。
@@ -20,6 +21,8 @@ function fail(error: string, status: number) {
 
 export async function officeGuard(request: NextRequest, options: { mutation?: boolean; message?: string } = {}) {
   const { mutation = true } = options;
+  // 伺服器自己叫自己（工作一段一段做）：用 service role key 衍生的簽章，不經過登入和同源檢查
+  if (isInternalRequest(request)) return null;
   const environment = officeEnvironment();
   if (!environment.ok) return fail(environment.error, 503);
   // 共用的後台程式（backend-auth）判斷出來的環境也要一致，才不會一邊連 Staging、一邊連正式站

@@ -725,6 +725,18 @@
 - 防編造：系統提示加 6a／6b／6c；FAKE_WORK 加「抓過 N 頁」「已交給糯糯」。
 - 辦公室打包：`prepare.ps1` 第二個清單加 `lib/office/chat-guard.ts`。
 
+## 七之十七、AI 辦公室第二輪：伺服器接手工作＋聊天紀錄＋記憶＋新建系列＋歷史紀錄（2026-12-21，commit 在 official-next，有 SQL）
+
+- **SQL**：`supabase/migrations/202612210001_office_jobs_chat_memory.sql`（`office_jobs`、`office_chat_messages`、`office_memories`；RLS 開、只給 service_role，沒有新函式）。Staging、正式都要跑；沒跑時歷史視窗會顯示「請套用 migration」。
+- **工作搬到伺服器**：莓莓採集／糯糯上架／箱箱填單都是 `office_jobs` 一列，伺服器分段做（`src/lib/office/jobs.ts`，每段約 200 秒，用 `after()` ＋內部簽章 fetch 接下一段，不用 Cron、不加環境變數）。鎖 120 秒到期可被接手；打開辦公室時 GET `/api/ai-office/jobs` 會順便把中斷的工作接回來。停止＝寫 `stop_requested`，做完手上這筆才停。好購運驗證碼＝狀態 `waiting`，下次開辦公室跳輸入框。
+- 瀏覽器端只顯示：`office-jobs-client.ts`（輪詢 2.5 秒／閒置 10 秒）；`office-work.ts`、`strawberry-runner.ts`、`office-publish-runner.ts`、`matcha-fill-runner.ts` 都改成讀 jobs 的轉接層，對外介面不變。
+- 工作框：已完成只留最新 2 筆；「歷史紀錄」按鈕（關鍵字搜尋、20 筆一頁、點開原詳細視窗）。箱箱每包結果存 DB（不存截圖）。
+- 聊天紀錄存 DB（`chat-store.ts`、`/api/ai-office/chat-history`）：長文字只存一行摘要，Email／電話／地址遮掉；每個聊天框有「清除對話」。
+- 記憶（`memory-store.ts`、`/api/ai-office/memories`）：企鵝問「要記住嗎？」三個按鈕；工作設定可看／改／刪；「忘掉 OO」走確認卡。
+- 新工具：`list_batch_products`（批次全部品名，每次 40 筆可續）、`propose_memory`、`propose_forget_memory`、`propose_create_series`（糯糯；預設不啟用；`series-create.ts` 走後台同一條 `saveBackendSeries`）。FAKE_WORK 已涵蓋「記住了／忘掉了／建好了」。
+- 辦公室打包：`prepare.ps1` 加上 `office-jobs-client.ts`、`jobs/chat-store/memory-store/series-create`、四條新路由。
+- 限制：舊批次沒有 job 紀錄，歷史只從現在開始；伺服器跑的填單不回截圖；函式被殺時要等辦公室被打開才接回（Hobby 不能用 Cron 推進）；舊 `office_fill_jobs` 表不再寫入。
+
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。

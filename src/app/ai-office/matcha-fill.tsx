@@ -272,10 +272,20 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
   const blocked = included.length - ready.length;
   const notFound = run.results.filter((result) => result.status === "notfound");
 
+  /** 交給伺服器填：箱箱手上還有別的工作時，先問停掉舊的／排在後面／取消。 */
+  async function sendFill(list: Parcel[]) {
+    const choice = await askBeforeNewWork("matcha", "箱箱", `填集運單（${list.length} 個包裹）`);
+    if (!choice) return;
+    scheduleWork("matcha", choice, {
+      summary: `填集運單（${list.length} 個包裹）`,
+      start: () => startFill(list, tryOnly).catch((failure) => setNotice({ tone: "warn", text: failure instanceof Error ? failure.message : "沒有送出，請再按一次。" })),
+    });
+  }
+
   function submit() {
     if (!ready.length || blocked || run.running || looking) return;
     setNotice(null);
-    startFill(ready, tryOnly);
+    void sendFill(ready);
   }
 
   function retry(results: FillResult[]) {
@@ -285,7 +295,7 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
       setNotice({ tone: "warn", text: "這些包裹已經不在確認表裡了，請重新貼上訂單。" });
       return;
     }
-    startFill(list, tryOnly);
+    void sendFill(list);
   }
 
   const items = parcels.reduce((total, parcel) => total + parcel.items.length, 0);

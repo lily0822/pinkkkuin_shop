@@ -130,6 +130,17 @@ const COMMON_TOOLS = [
     options: { type: "array", items: { type: "string" }, description: "2～5 個選項，每個簡短（20 字內），用她看得懂的完整說法" },
     allow_other: { type: "boolean", description: "是否多一個「其他，我自己打」按鈕" },
   }, ["question", "options"]),
+  tool("list_batch_products", "列出某張批次單裡的商品（序號、品名、日圓、定價、規格數）。她問「批次 #N 有哪些商品／所有品名」時用這個（query_data 的 office_batches 只給前 12 個品名）。一次最多 40 件，回傳 next_from 不是 null 就要接著用 from=next_from 再呼叫，直到列完；不可以說只有 12 件。", {
+    batch_no: { type: "integer", description: "批次號碼（她說的 #23 就是 23）" },
+    from: { type: "integer", description: "從第幾件開始（預設 1）" },
+    to: { type: "integer", description: "到第幾件（預設 from+39，一次最多 40 件）" },
+  }, ["batch_no"]),
+  tool("propose_memory", "她解釋了規則、偏好或做法（例如「ちいかわ 一律翻吉伊卡哇」「樂天的單備註要填注文番号」）時呼叫：畫面會出現［記給我自己］［三隻都記］［不用］按鈕，她選了才會記住。text 用一句完整、獨立看得懂的話寫。不要自己說「我記住了」。", {
+    text: { type: "string", description: "要記住的規則，一句話" },
+  }, ["text"]),
+  tool("propose_forget_memory", "她說「忘掉 OO」「不要再照 OO 做了」時呼叫：找出相關記憶，畫面出確認卡，她按確認才刪。", {
+    query: { type: "string", description: "要忘掉的記憶裡的關鍵字" },
+  }, ["query"]),
   tool("read_todos", "看辦公室白板上的待辦事項（含 id、緊急程度、日期、負責企鵝、是否完成）。"),
   tool("propose_todo", "她說「加到白板」「新增待辦」「提醒我…」時一定要呼叫：在畫面列出這件待辦和確認按鈕，她按了才會新增。只用文字回答的話畫面不會有按鈕。", {
     title: { type: "string" },
@@ -148,6 +159,15 @@ const STATION_TOOLS: Record<Station, ReturnType<typeof tool>[]> = {
     }, ["urls"]),
   ],
   glasses: [
+    tool("propose_create_series", "她要「新建一個系列」時呼叫（預購系列，跟後台「預購系列」同一套，建好預設不啟用）。缺的欄位先一次問完（系列名稱、預購類型短期／長期、收單截止、日本出貨年月與上中下旬、折數），選擇題用 ask_choices；其他欄位照後台預設不用問。欄位齊了才呼叫，畫面會出確認卡，她按確認才建。", {
+      name: { type: "string", description: "系列名稱（不能含「｜」）" },
+      preorder_type: { type: "string", enum: ["short_term", "long_term"], description: "short_term 短期預購；long_term 長期預購" },
+      deadline: { type: "string", description: "收單截止（台北時間）YYYY-MM-DD HH:mm 或 YYYY-MM-DD（沒說時間＝23:59）" },
+      ship_year: { type: "integer", description: "日本出貨年" },
+      ship_month: { type: "integer", description: "日本出貨月 1～12" },
+      ship_period: { type: "string", enum: ["early", "mid", "late"], description: "上旬／中旬／下旬" },
+      discount_rate: { type: "integer", description: "折數 1～100，85 代表 ×0.85；沒說可省略" },
+    }, ["name", "preorder_type", "deadline"]),
     tool("open_publish", "在畫面打開某張批次單的上架設定或上架表（用 query_data 的 office_batches 查批次號碼和狀態）。", {
       batch_no: { type: "integer" },
     }, ["batch_no"]),
@@ -182,6 +202,10 @@ export const TOOL_STATUS: Record<string, string> = {
   propose_collect: "正在整理網址…",
   open_publish: "正在打開上架表…",
   propose_rename_products: "正在整理品名…",
+  list_batch_products: "正在列批次單的商品…",
+  propose_memory: "正在整理要記的事…",
+  propose_forget_memory: "正在找相關的記憶…",
+  propose_create_series: "正在整理系列欄位…",
   ask_choices: "正在準備選項…",
   list_warehouse_parcels: "正在讀好購運的包裹…",
   open_fill_table: "正在打開確認表…",

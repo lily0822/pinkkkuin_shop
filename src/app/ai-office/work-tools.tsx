@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { connectionStatus, skillFields, type OfficeSkill } from "./skill-learning";
 import {
   demoProduct,
@@ -11,13 +11,82 @@ import {
 } from "./work-profile";
 
 type SettingsProps = {
+  // 哪一隻企鵝（strawberry／glasses／matcha）：記憶分「自己的」和「共用」
+  station: string;
   name: string;
   profile: WorkProfile;
   onSave: (profile: WorkProfile) => boolean;
   onEditSkill: (skill: OfficeSkill) => void;
 };
 
-export function WorkSettings({ name, profile, onSave, onEditSkill }: SettingsProps) {
+type Memory = { id: string; scope: string; text: string };
+
+/** 企鵝的記憶：這隻自己的＋三隻共用的，可以改、可以刪（刪除要確認）。 */
+function MemorySection({ station, name }: { station: string; name: string }) {
+  const [memories, setMemories] = useState<Memory[] | null>(null);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [armed, setArmed] = useState("");
+
+  // 重新讀取：改成加 1，讓下面的 effect 再抓一次
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/ai-office/memories", { cache: "no-store" })
+      .then(async (response) => {
+        const result = await response.json().catch(() => null) as { ok?: boolean; memories?: Memory[]; error?: string } | null;
+        if (!response.ok || !result?.ok) throw new Error(result?.error || "記憶讀不到。");
+        if (alive) { setMemories(result.memories ?? []); setError(""); }
+      })
+      .catch((failure) => { if (alive) setError(failure instanceof Error ? failure.message : "記憶讀不到。"); });
+    return () => { alive = false; };
+  }, [tick]);
+
+  async function call(body: Record<string, unknown>) {
+    const response = await fetch("/api/ai-office/memories", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const result = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
+    if (!response.ok || !result?.ok) { setError(result?.error || "沒有成功，請再試一次。"); return false; }
+    setTick((value) => value + 1);
+    return true;
+  }
+
+  const groups: [string, string][] = [[station, `${name}自己的`], ["shared", "三隻共用的"]];
+  return (
+    <fieldset>
+      <legend>記憶（教過的事）</legend>
+      <p className="office-work-hint">你在聊天裡教的規則和偏好，企鵝每次對話都會照著做。在這裡可以改或刪；也可以在聊天裡說「忘掉 OO」。</p>
+      {error && <p role="alert">{error}</p>}
+      {memories === null && !error && <p className="office-work-hint">讀取中…</p>}
+      {memories && groups.map(([scope, label]) => {
+        const list = memories.filter((item) => item.scope === scope);
+        return (
+          <div key={scope} className="office-memory-group">
+            <strong>{label}（{list.length}）</strong>
+            {!list.length && <p className="office-work-hint">還沒有。</p>}
+            {list.map((item) => (
+              <div className="office-work-job" key={item.id}>
+                {editing?.id === item.id ? <>
+                  <input aria-label="記憶內容" maxLength={500} value={editing.text} onChange={(event) => setEditing({ id: item.id, text: event.target.value })} />
+                  <button type="button" onClick={() => void call({ action: "update", id: item.id, text: editing.text }).then((ok) => { if (ok) setEditing(null); })}>儲存</button>
+                  <button type="button" onClick={() => setEditing(null)}>取消</button>
+                </> : <>
+                  <span className="office-memory-text">{item.text}</span>
+                  <button type="button" onClick={() => setEditing({ id: item.id, text: item.text })}>修改</button>
+                  {armed === item.id
+                    ? <button type="button" className="office-trash" onClick={() => void call({ action: "delete", id: item.id }).then(() => setArmed(""))}>確定刪除</button>
+                    : <button type="button" className="office-trash" aria-label="刪除這則記憶" onClick={() => setArmed(item.id)}>刪除</button>}
+                </>}
+              </div>
+            ))}
+          </div>
+        );
+      })}
+    </fieldset>
+  );
+}
+
+export function WorkSettings({ station, name, profile, onSave, onEditSkill }: SettingsProps) {
+  const [shown, setShown] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [buffer, setBuffer] = useState(profile);
@@ -26,6 +95,7 @@ export function WorkSettings({ name, profile, onSave, onEditSkill }: SettingsPro
   function open() {
     setBuffer({ ...profile, name: profile.name || name });
     setError("");
+    setShown(true);
     dialog.current?.showModal();
   }
 
@@ -63,7 +133,7 @@ export function WorkSettings({ name, profile, onSave, onEditSkill }: SettingsPro
   return (
     <>
       <button type="button" onClick={open}>工作設定</button>
-      <dialog ref={dialog} className="office-todo-dialog office-work-dialog" aria-labelledby={titleId}>
+      <dialog ref={dialog} className="office-todo-dialog office-work-dialog" aria-labelledby={titleId} onClose={() => setShown(false)}>
         <header>
           <h2 id={titleId}>{name} · 工作設定</h2>
           <button type="button" aria-label="關閉工作設定" onClick={() => dialog.current?.close()}>✕</button>
@@ -108,6 +178,7 @@ export function WorkSettings({ name, profile, onSave, onEditSkill }: SettingsPro
           {error && <p role="alert">{error}</p>}
           <button type="submit">儲存工作設定</button>
         </form>
+        {shown && <MemorySection station={station} name={name} />}
         <fieldset>
           <legend>已儲存技能</legend>
           {profile.skills.length === 0 && <p className="office-work-hint">可以在聊天室教企鵝新技能。</p>}

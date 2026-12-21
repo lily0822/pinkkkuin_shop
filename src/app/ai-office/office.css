@@ -1331,3 +1331,39 @@ summary.office-line-row { cursor: pointer; }
 .office-choices button.is-picked { background: #be5673; color: #fff; }
 .office-choices button:disabled:not(.is-picked) { opacity: .45; background: #eee6e8; cursor: default; box-shadow: none; }
 .office-choices button.is-picked:disabled { opacity: 1; cursor: default; }
+
+/* 工作框：「已完成」旁的歷史紀錄按鈕、歷史紀錄視窗 */
+.office-frame-section h3 { justify-content: flex-start; }
+.office-frame-history { margin-left: auto; min-height: 28px; padding: 0 8px; border: 2px solid var(--px); background: #e3f0ff; color: #2f5d8a; font-size: 12px; font-weight: 800; letter-spacing: 0; cursor: pointer; }
+.office-frame-history:hover, .office-frame-history:focus-visible { background: #d3e7ff; outline: none; }
+.office-frame-parcels { display: grid; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; max-height: 40dvh; overflow-y: auto; }
+.office-frame-parcels li { display: grid; gap: 2px; padding: 6px 8px; border: 1px solid #ecd0cc; border-radius: 8px; background: #fff; }
+.office-frame-parcels small { color: #7a5a66; overflow-wrap: anywhere; }
+.office-frame-parcels pre { margin: 4px 0 0; white-space: pre-wrap; font-size: 12px; }
+.office-hist { width: min(720px, calc(100vw - 24px)); max-width: none; height: min(640px, calc(100dvh - 24px)); max-height: none; padding: 0; border: 1px solid #e5bdba; border-radius: 18px; background: #fffaf6; color: #5b3041; overflow: hidden; }
+.office-hist[open] { display: flex; flex-direction: column; }
+.office-hist::backdrop { background: rgb(56 32 38 / 55%); }
+.office-hist-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; background: linear-gradient(135deg, #f8cbd2, #f2a9b8); }
+.office-hist-top h2 { flex: 1 1 auto; margin: 0; font-size: 18px; font-weight: 850; }
+.office-hist-top form { display: flex; gap: 6px; flex: 1 1 260px; }
+.office-hist-top input { flex: 1; min-width: 0; min-height: 36px; padding: 0 10px; border: 1px solid #e0b9bc; border-radius: 8px; background: #fff; font: inherit; font-size: 14px; }
+.office-hist-top button { min-height: 36px; padding: 0 14px; border: 1px solid #d9a9ae; border-radius: 8px; background: #fff; color: #5b3041; font-weight: 800; cursor: pointer; }
+.office-hist-close { min-width: 36px; padding: 0 !important; }
+.office-hist-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 14px; display: grid; align-content: start; gap: 8px; }
+.office-hist-list ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.office-hist-list li button { width: 100%; display: grid; gap: 3px; padding: 8px 10px; border: 1px solid #ecd0cc; border-radius: 10px; background: #fff; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+.office-hist-list li button:hover { background: #fff3f6; }
+.office-hist-title { font-size: 14px; font-weight: 800; overflow-wrap: anywhere; }
+.office-hist-meta { display: flex; gap: 10px; color: #8a6370; font-size: 12px; }
+.office-hist-note { margin: 0; color: #8a6370; font-size: 13px; }
+.office-hist-more { justify-self: center; min-height: 36px; padding: 0 16px; border: 1px solid #d9a9ae; border-radius: 10px; background: #fff; color: #5b3041; font-weight: 800; cursor: pointer; }
+@media (max-width: 720px) {
+  .office-frame-history { min-height: 44px; }
+  .office-hist { width: 100vw; height: 100dvh; border-radius: 0; border: 0; }
+  .office-hist-top button { min-height: 44px; }
+  .office-hist-list li button { min-height: 44px; }
+}
+
+/* 工作設定：記憶 */
+.office-memory-group { display: grid; gap: 6px; margin-top: 8px; }
+.office-memory-text { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }

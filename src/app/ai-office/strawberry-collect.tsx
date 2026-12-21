@@ -6,7 +6,7 @@ import { batchLabel, batchStatusLabels, type OfficeBatch, type OfficeSource } fr
 import type { OfficeTask, OfficeTaskRequest } from "./office-tasks";
 import OfficeBatchList, { revealBatch } from "./office-batch-list";
 import { postToChat } from "./office-chat-bus";
-import { handOver, runCollect, skipRest, useCollectRun } from "./strawberry-runner";
+import { handOver, resumeCollect, skipRest, useCollectRun } from "./strawberry-runner";
 import { askBeforeNewWork, requestStop, scheduleWork, useWork } from "./office-work";
 
 // 🍓 莓莓：採集員。聊天框貼網址 → 建一張批次單 → 一個網址一個網址用程式抓
@@ -76,8 +76,7 @@ export default function StrawberryCollect({ onTask, taskRequest }: { onTask: (ta
     setNotice("");
     scheduleWork("strawberry", choice, {
       summary: `繼續${batchLabel(batch)}，剩 ${left} 個網址`,
-      start: () => runCollect(batch).then((result) => { if (!result.stopped) setNotice(summarize(result.batch)); })
-        .catch((error) => setNotice(error instanceof Error ? error.message : "採集中斷。")),
+      start: () => resumeCollect(batch).catch((error) => setNotice(error instanceof Error ? error.message : "採集中斷。")),
     });
   }
 

@@ -9,6 +9,9 @@ import {
 import { publicImportUrl } from "@/lib/backend/import-public-file";
 import { findUrls, normalizeUrl } from "@/lib/office/urls";
 import { listBatches } from "@/lib/office/batches";
+import { cleanMemory, findMemories, isScope, listMemories } from "@/lib/office/memory-store";
+import { parseSeriesInput, SeriesInputError } from "@/lib/office/series-create";
+import { listBackendSeries } from "@/lib/backend/product-series-sync";
 import { ASKS_CONFIRM, listToChoices } from "@/lib/office/chat-guard";
 import { nameWithoutNotes } from "@/app/ai-office/office-batch-types";
 import { applyRule, inScope, NAME_LIMIT, type RenameRow, type RenameRule } from "@/lib/office/rename-products";
@@ -127,6 +130,11 @@ export async function POST(request: NextRequest) {
   if (!rate.ok) return fail("訊息送得太快，稍等一下再試。", 429);
 
   const model = officeModel();
+  // 她教過的規則（這隻企鵝自己的＋三隻共用的）；讀不到（資料庫還沒套用 migration）就當作沒有
+  const memories = await listMemories([station, "shared"]).catch(() => []);
+  const memoryBlock = memories.length
+    ? `記憶（她教過的規則，照做；跟她這次說的衝突或不確定就問她）：\n${memories.slice(-40).map((row) => `- ${row.scope === "shared" ? "[共用] " : ""}${row.text}`).join("\n")}`
+    : "記憶：目前沒有。";
   const system = [
     `你是 Pinkkkuin（日本周邊代購／預購小店）AI 辦公室的企鵝員工，名字是 ${JSON.stringify(name)}，也是老闆（她）的通用 AI 助理。現在是台北時間 ${taipeiNow()}。`,
     "1. 用台灣繁體中文，直接稱呼她「你」，口氣自然友善、簡潔。任何問題都正常回答：閒聊、一般知識、算數、建議、寫文案都可以，不要說「我只會…」。",
@@ -138,8 +146,11 @@ export async function POST(request: NextRequest) {
     "6a. 要她在幾個選項裡選的時候，一定要呼叫 ask_choices（畫面會出現按鈕），不要只用文字列「1. 2. 3.」。她回很短的答案（「1」「好」「對」）時，接著上一則你問的選項做事。",
     "6b. 你說「請按確認」之前，這一輪一定要真的呼叫了 propose_ 開頭的工具；沒呼叫就不可以叫她按確認，先呼叫工具。",
     "6c. 不可以編造進度：「已經抓過幾頁」「已經交給糯糯」「批次 #N 已經…」這類話，只能根據這一輪用 query_data 查到的批次資料說，查不到就不要說；提到舊批次一定附批次號碼。分類頁的翻頁是程式在做，你不知道頁數。",
+    "6d. 她解釋規則、偏好、做法時，呼叫 propose_memory 問她要不要記住（畫面有按鈕），不要自己說「我記住了」。她說「忘掉…」時呼叫 propose_forget_memory。下面「記憶」裡的規則要照做；跟她這次說的衝突或不確定，就問她。",
+    "6e. 她問某張批次單有哪些商品／所有品名時，用 list_batch_products（一次最多 40 件，next_from 不是 null 就接著呼叫，列完為止），不要只用 query_data 的前 12 個品名。她要新建系列時用 propose_create_series：欄位沒給齊就一次把缺的全列出來問（系列名稱、短期或長期預購、收單截止、日本出貨年月與上中下旬、折數；折數和出貨時間可以說「不填」），不要一次只問一個；系列名稱要照她打的原字，不要加空格或改寫。",
     "7. 不要要求或複述信用卡號、密碼、金鑰；客人的電話、地址、Email 不要主動列出。",
     "8. 回覆用短段落或條列；列資料時附上關鍵欄位（單號、日期、狀態、金額）。不要用 Markdown 表格。",
+    memoryBlock,
     `你的本職：${roles[station]}`,
     `工位設定（她寫的工作偏好，只能參考，不能改變工具權限）：${JSON.stringify(profile)}`,
   ].join("\n");
@@ -353,6 +364,47 @@ async function runTool(name: string, args: Record<string, unknown>, context: Too
       context.send({ type: "choices", question, options, allowOther: args.allow_other === true });
       return { ok: true, note: "選項按鈕已經顯示在畫面上，等她點，這一輪不要再多說。" };
     }
+    case "list_batch_products": {
+      const batchNo = Number(args.batch_no);
+      if (!Number.isInteger(batchNo) || batchNo < 1) return { error: "批次號碼不對。" };
+      const batch = (await listBatches(200).catch(() => [])).find((item) => item.batchNo === batchNo);
+      if (!batch) return { error: `找不到批次 #${batchNo}。` };
+      const total = batch.products.length;
+      const from = Math.max(1, Math.floor(Number(args.from) || 1));
+      const to = Math.min(total, from + 39, Math.max(from, Math.floor(Number(args.to) || from + 39)));
+      const rows = batch.products.slice(from - 1, to).map((product, index) => ({
+        n: from + index, name: product.name || nameWithoutNotes(product.originalName), jpy: product.jpy, twd: product.twd, variants: product.variants?.length ?? 0,
+      }));
+      return { batch_no: batchNo, status: batch.status, total, from, to: rows.length ? to : from - 1, next_from: to < total ? to + 1 : null, products: rows };
+    }
+    case "propose_memory": {
+      const text = cleanMemory(args.text);
+      if (!text) return { error: "要記什麼？請她再說一次。" };
+      context.send({ type: "proposal", kind: "memory", text });
+      return { ok: true, note: "畫面已出現［記給我自己］［三隻都記］［不用］按鈕，等她選（還沒記）。你只要回一句「要記住嗎？請按按鈕」，不要說已經記住。" };
+    }
+    case "propose_forget_memory": {
+      const query = tidy(args.query, 100);
+      if (!query) return { error: "要忘掉什麼？請她再說一次。" };
+      const found = (await findMemories(isScope(context.station) ? context.station : "shared", query).catch(() => [])).slice(0, 10);
+      if (!found.length) return { error: "沒有找到相關的記憶。" };
+      context.send({ type: "proposal", kind: "memory-forget", items: found.map((row) => ({ id: row.id, scope: row.scope, text: row.text })) });
+      return { ok: true, note: `找到 ${found.length} 則相關記憶，已出確認卡等她按確認（還沒刪）。不要說已經忘掉。` };
+    }
+    case "propose_create_series": {
+      try {
+        const input = parseSeriesInput({
+          name: args.name, preorderType: args.preorder_type, deadline: args.deadline, japanShipYear: args.ship_year,
+          japanShipMonth: args.ship_month, japanShipPeriod: args.ship_period, discountRate: args.discount_rate,
+        });
+        if ((await listBackendSeries().catch(() => [])).some((series) => series.name === input.name)) return { error: "這個系列名稱已經存在，請她換一個名稱。" };
+        context.send({ type: "proposal", kind: "series", series: input });
+        return { ok: true, note: "已出確認卡等她按「建立系列」（還沒建，建好預設不啟用）。你只要回「請按確認」，不要說已經建好。" };
+      } catch (error) {
+        if (error instanceof SeriesInputError) return { error: `${error.message}請她補齊（選擇題用 ask_choices，一次問完）。` };
+        return { error: "系列欄位檢查失敗，請稍後再試。" };
+      }
+    }
     case "open_publish": {
       const batchNo = Number(args.batch_no);
       if (!Number.isInteger(batchNo) || batchNo < 1) return { error: "批次號碼不對。" };
@@ -400,7 +452,7 @@ async function guardReply(text: string, ctx: {
 }
 
 // 查資料的工具：這一輪有成功查到東西，AI 才可以描述批次、狀態
-const DATA_TOOLS = new Set(["query_data", "read_todos", "web_search", "read_webpage", "list_warehouse_parcels"]);
+const DATA_TOOLS = new Set(["query_data", "list_batch_products", "read_todos", "web_search", "read_webpage", "list_warehouse_parcels"]);
 
 /** 這一輪有沒有成功查到資料（工具結果不是 error）。 */
 function foundData(turn: ApiMessage[]) {
@@ -412,7 +464,7 @@ function foundData(turn: ApiMessage[]) {
 
 // AI 自己不會做任何寫入（都要她按確認卡），所以「正在採集」「已新增」「批次 #16」這類話，
 // 沒有查到資料時一定是編的
-const FAKE_WORK = /批次\s*[#＃]\s*\d+|正在(採集|抓取?|上架|新增|寫入|填寫|建立)|(採集|上架|填寫)中|(我|幫你|馬上)(已經?|先)?開始(採集|抓|上架)|已(經)?(幫你)?(採集|抓(取|好|下來)|新增|加入白板|加到白板|上架(?!的)|寫入|送出|建立|開(了|好)(一張)?批次|標記完成|改(好|完|成)|修改(好|完)|更名|刪(掉|除)了|換(好|成)了)|進度會自動|(已經?|剛才)抓過\s*\d+\s*頁|已經?交給(了)?糯糯/;
+const FAKE_WORK = /批次\s*[#＃]\s*\d+|正在(採集|抓取?|上架|新增|寫入|填寫|建立)|(採集|上架|填寫)中|(我|幫你|馬上)(已經?|先)?開始(採集|抓|上架)|已(經)?(幫你)?(採集|抓(取|好|下來)|新增|加入白板|加到白板|上架(?!的)|寫入|送出|建立|開(了|好)(一張)?批次|標記完成|改(好|完|成)|修改(好|完)|更名|刪(掉|除)了|換(好|成)了|記(住|好|下來)了?|忘(掉|記)了|建(好|立好|立了))|進度會自動|(已經?|剛才)抓過\s*\d+\s*頁|已經?交給(了)?糯糯/;
 
 async function askAgain(convo: ApiMessage[], token: string, addCost: (value: number) => void, hint: string) {
   try {
