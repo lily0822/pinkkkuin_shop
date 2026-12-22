@@ -670,7 +670,12 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   }, [mismatchConfirm]);
 
   const mineFiltered = mineFilter ? mineItems.filter((item) => item.statusLabel === mineFilter) : mineItems;
-  const payFiltered = paySeries.filter((series) => payFilter === "all" || series.state === payFilter);
+  // 跟模板一樣：「尚未匯款」篩選框要把「還不能匯款」（系列裡還有搶購中商品）
+  // 的系列也一起列出來（只是不能勾、應匯顯示待定），客人才看得到這個系列、
+  // 知道還在等採購，不是篩選掉就讓系列整個消失、以為自己沒有這張單。
+  const payFiltered = paySeries.filter(
+    (series) => payFilter === "all" || series.state === payFilter || (payFilter === "unpaid" && series.state === "wait"),
+  );
   const seriesCards = cards.filter(({ product }) => product.seriesId === selectedSeriesId);
 
   return (
