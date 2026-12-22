@@ -64,13 +64,12 @@ export type SeriesCell = {
   seriesId: string;
   seriesName: string;
   items: CellItem[];
-  liveItemIds: string[]; // 目前還欠款（owed>0）的搶購成功商品 id
-  settledLiveCount: number; // 已經付清的搶購成功商品數（不再計入 subtotal）
+  liveItemIds: string[]; // 搶購成功（confirmed/arrived）商品 id——整組一起付清，沒有「付一半」
   pendingCount: number;
   statusCounts: Partial<Record<FulfillmentStatus, number>>;
-  subtotal: number; // 目前還欠款的商品總額（扣款前）
+  subtotal: number; // 搶購成功商品的原始總額（跟模板一樣是毛額，不會因為已核對就打折/歸零）
   deduction: number;
-  payable: number;
+  payable: number; // = subtotal - deduction，已核對/核對中也照樣顯示這個數字（模板本身就是這樣算 已收／核對中 的，不是另外記一筆歷史金額）
   state: CellState;
   activeRemittance: RemittanceRecordInput | null; // pending 優先於 approved
   hadRejected: boolean;
@@ -78,19 +77,16 @@ export type SeriesCell = {
 };
 
 // 一個系列只要還有一筆 pending（核對中）或 approved（已核對）的申報涵蓋
-// 過它（series_breakdown 裡找得到這個系列），「這一次」就不再扣賣貨便
-// 預留——就算後來這個系列又多確認了新商品、需要再匯款一次，那筆新的
-// 申報也不會再扣第二次（業務規則 4 的驗收案例）。被拒絕退回的申報不算
-// 「在途」，扣款要重新計算（業務規則 6）。
+// 過它（series_breakdown 裡找得到這個系列），就代表賣貨便預留已經扣過
+// 一次了，顯示用的 deduction 就直接沿用那筆申報當初記錄的金額，不再用
+// 「現在的設定」重算（業務規則 6：改設定不影響舊申報）。被拒絕退回的
+// 申報不算「在途」，等於沒扣過，下一次送出要用目前的設定重新計算。
 //
-// 注意：這裡算的是「下一次／現在這次」送出要扣多少，不是回頭去改歷史
-// 申報已經記錄的扣款數字——已經寫進 preorder_remittances 的舊申報永遠
-// 顯示它自己 series_breakdown 裡記錄的值，不受後台改設定影響（業務規則
-// 6 的「改設定成30，新申報扣30，舊申報還是20」），那是單純讀資料庫既有
-// 欄位，不經過這支函式。
-function resolveDeduction(liveUnsettledCount: number, activeRemittance: RemittanceRecordInput | null, currentDeductionAmount: number): number {
-  if (liveUnsettledCount <= 0) return 0;
-  if (activeRemittance) return 0;
+// 這裡只負責「顯示／下一次要扣多少」，不是回頭去改歷史申報已經寫進
+// preorder_remittances.series_breakdown 的扣款數字。
+function resolveDeduction(liveItemCount: number, activeRemittance: RemittanceRecordInput | null, seriesId: string, currentDeductionAmount: number): number {
+  if (liveItemCount <= 0) return 0;
+  if (activeRemittance) return activeRemittance.seriesDeduction[seriesId] ?? currentDeductionAmount;
   return currentDeductionAmount;
 }
 
@@ -122,37 +118,39 @@ export function buildSeriesCell(
   const liveItems = items.filter((item) => LIVE_STATUSES.includes(item.status));
   const pendingCount = items.filter((item) => item.status === "pending").length;
 
-  // owed（還欠多少）＝單價×數量－已付款；既有的核准 RPC 永遠補到全額，
-  // 不會有「付一半」的商品，owed 只會是 0 或全額，但還是用減法算，不假設。
-  const unsettled = liveItems.filter((item) => item.unitPrice * item.quantity - item.paidAmount > 0);
-  const subtotal = unsettled.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  // 跟模板一樣：商品金額是搶購成功商品的毛額，不因為已經核對/已匯款就
+  // 打折或歸零——已核對的系列「應匯」「已收」顯示的是同一個數字，不是
+  // 另外記一筆「已經付清多少」。
+  const subtotal = liveItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
 
   const relevantRemittances = remittances.filter((r) => r.seriesIds.includes(seriesKey.id));
   const activeRemittance =
     relevantRemittances.find((r) => r.status === "pending") || relevantRemittances.find((r) => r.status === "approved") || null;
   const hadRejected = relevantRemittances.some((r) => r.status === "rejected");
 
-  // 這個系列目前是否有任何欠款商品的 remittance_id 指到一筆還是 pending
-  // 的申報——用來判斷「正在核對中」，不是只看系列層級有沒有 active
-  // remittance（同一個系列可能先核准一批，後面又有新商品還沒申報）。
-  const anyUnsettledPending = unsettled.some((item) => item.remittanceId && item.remittanceId === activeRemittance?.id && activeRemittance.status === "pending");
-
+  // 狀態判斷順序跟模板一致：有待採購一律先判「還不能匯款」；再來看這個
+  // 系列有沒有被任何一筆申報涵蓋過——有核准的就是「已匯款」，有核對中的
+  // 就是「核對中」，都沒有才是「尚未匯款」。這是刻意跟著模板的簡化模型
+  // （一旦核准過，這個系列就「黏住」顯示已匯款），不會因為核准後系列裡
+  // 又多了新的搶購成功商品而自動回到尚未匯款——這份規格的 8 條業務規則
+  // 跟驗收案例都沒有涵蓋「核准後系列又新增商品」這個情境，模板本身的假
+  // 資料也沒有這個案例，所以不在這支函式裡額外處理；如果之後要補，必須
+  // 先跟使用者確認要怎麼定義「這種情況下系列該不該再匯一次」。
   let state: CellState;
   if (pendingCount > 0) state = "wait";
   else if (!liveItems.length) state = "none";
-  else if (anyUnsettledPending) state = "review";
-  else if (!unsettled.length) state = "paid";
+  else if (activeRemittance && activeRemittance.status === "approved") state = "paid";
+  else if (activeRemittance && activeRemittance.status === "pending") state = "review";
   else state = "unpaid";
 
-  const deduction = resolveDeduction(unsettled.length, activeRemittance, currentDeductionAmount);
+  const deduction = resolveDeduction(liveItems.length, activeRemittance, seriesKey.id, currentDeductionAmount);
   const payable = subtotal - deduction;
 
   return {
     seriesId: seriesKey.id,
     seriesName: seriesKey.name,
     items: cellItems,
-    liveItemIds: unsettled.map((item) => item.id),
-    settledLiveCount: liveItems.length - unsettled.length,
+    liveItemIds: liveItems.map((item) => item.id),
     pendingCount,
     statusCounts,
     subtotal,
