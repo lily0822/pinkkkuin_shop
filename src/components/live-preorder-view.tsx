@@ -46,17 +46,32 @@ type MineItem = {
   cancellable: boolean;
 };
 
-type PayItem = {
+// 匯款分頁改成以系列為單位（第13輪後的新一輪改版）：客人勾的是一整個
+// 系列，不是單一商品——同一個客人在同一個系列底下的商品（可能跨好幾張
+// 訂單）合併成一張系列卡；沒有系列的商品歸到一張「未分類系列」卡。
+type PaySeriesState = "wait" | "unpaid" | "review" | "paid";
+
+type PaySeriesItem = {
   id: string;
   orderNo: string;
-  productName: string;
-  seriesName: string;
+  name: string;
+  spec: string | null;
   imageUrl: string;
-  quantity: number;
   unitPrice: number;
-  payStatus: PayStatus;
-  owed: number;
-  paidAmount: number;
+  quantity: number;
+  status: string;
+  dim: boolean;
+};
+
+type PaySeries = {
+  id: string;
+  name: string;
+  items: PaySeriesItem[];
+  pendingCount: number;
+  subtotal: number;
+  deduction: number;
+  payable: number;
+  state: PaySeriesState;
 };
 
 // 我的訂單／匯款這兩個分頁的金額一律顯示成「530$」（數字在前、$ 在
@@ -69,6 +84,8 @@ function moneyDollar(n: number): string {
 
 const MINE_STATUS_LABELS = ["搶購中", "搶購成功", "搶購失敗", "取消"] as const;
 const PAY_FILTER_LABELS: Record<"all" | PayStatus, string> = { all: "全部", unpaid: "尚未匯款", review: "匯款核對中", paid: "已匯款" };
+const PAY_STATE_LABELS: Record<PaySeriesState, string> = { wait: "還不能匯款", unpaid: "尚未匯款", review: "核對中", paid: "已匯款" };
+const UNASSIGNED_SERIES_ID = "__unassigned__";
 
 type Bank = { key: string; label: string; code: string; account: string };
 
@@ -224,20 +241,24 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const [mineFilter, setMineFilter] = useState("");
   const [cancelTarget, setCancelTarget] = useState<MineItem | null>(null);
 
-  // ----- 匯款分頁 -----
+  // ----- 匯款分頁（以系列為單位）-----
   const [payLoaded, setPayLoaded] = useState(false);
   const [payLoading, setPayLoading] = useState(false);
-  const [payItems, setPayItems] = useState<PayItem[]>([]);
+  const [paySeries, setPaySeries] = useState<PaySeries[]>([]);
+  const [deductionAmount, setDeductionAmount] = useState(20);
   const [payFilter, setPayFilter] = useState<"all" | PayStatus>("unpaid");
-  // 'select'＝第一步選商品；'form'＝第二步填匯款資料（獨立畫面，不是
-  // 彈窗），回上一步只是切回 'select'，不清空已勾選的商品。
+  // 'select'＝第一步勾系列；'form'＝第二步填匯款資料（獨立畫面，不是
+  // 彈窗），回上一步只是切回 'select'，不清空已勾選的系列。
   const [payStep, setPayStep] = useState<"select" | "form">("select");
   const [payLoadError, setPayLoadError] = useState(false);
   const [banks, setBanks] = useState<Bank[]>([]);
   const [selectedBankKey, setSelectedBankKey] = useState("");
   const [bankCopied, setBankCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [checkedSeriesIds, setCheckedSeriesIds] = useState<Set<string>>(new Set());
+  // 系列卡預設展開，這裡只記錄「被收合」的那些，比記錄「被展開」的更省事
+  // ——新載入的系列不用額外補進一個預設展開清單。
+  const [closedSeriesIds, setClosedSeriesIds] = useState<Set<string>>(new Set());
   const [payAmount, setPayAmount] = useState("");
   const [payLast5, setPayLast5] = useState("");
   const [payError, setPayError] = useState("");
@@ -350,15 +371,18 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     setPayLoading(true);
     try {
       const response = await fetch(`/api/live/preorder/remittance?token=${encodeURIComponent(token)}`, { cache: "no-store" });
-      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; items?: PayItem[]; banks?: Bank[] } | null;
+      const result = (await response.json().catch(() => null)) as
+        | { ok?: boolean; error?: string; series?: PaySeries[]; banks?: Bank[]; deductionAmount?: number }
+        | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款資料讀取失敗，請稍後再試。");
-      const nextItems = result.items || [];
-      setPayItems(nextItems);
+      const nextSeries = result.series || [];
+      setPaySeries(nextSeries);
       setBanks(result.banks || []);
-      // 重新讀完之後，已勾選的商品如果不再是「尚未匯款」就自動取消勾選
-      // （核對中/已匯款/被刪掉都算），還是尚未匯款的保留勾選狀態。
-      setCheckedIds((prev) => {
-        const stillUnpaid = new Set(nextItems.filter((item) => item.payStatus === "unpaid").map((item) => item.id));
+      setDeductionAmount(result.deductionAmount ?? 20);
+      // 重新讀完之後，已勾選的系列如果不再是「尚未匯款」就自動取消勾選
+      // （核對中/已匯款/還不能匯款/被刪掉都算），還是尚未匯款的保留勾選狀態。
+      setCheckedSeriesIds((prev) => {
+        const stillUnpaid = new Set(nextSeries.filter((series) => series.state === "unpaid").map((series) => series.id));
         const next = new Set([...prev].filter((id) => stillUnpaid.has(id)));
         return next.size === prev.size ? prev : next;
       });
@@ -516,9 +540,9 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     }
   }
 
-  function toggleChecked(id: string) {
+  function toggleSeriesChecked(id: string) {
     setPayDoneMessage("");
-    setCheckedIds((prev) => {
+    setCheckedSeriesIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -526,16 +550,28 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     });
   }
 
-  const hasUnpaid = payItems.some((item) => item.payStatus === "unpaid");
-  const checkedTotal = payItems
-    .filter((item) => item.payStatus === "unpaid" && checkedIds.has(item.id))
-    .reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  function toggleSeriesOpen(id: string) {
+    setClosedSeriesIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  const hasUnpaid = paySeries.some((series) => series.state === "unpaid");
+  const checkedTotal = paySeries
+    .filter((series) => series.state === "unpaid" && checkedSeriesIds.has(series.id))
+    .reduce((sum, series) => sum + series.payable, 0);
+  // 「還不能匯款」的系列應匯金額還是待定，不計入任何分類的總額。
   const payBucketTotal = (status: "all" | PayStatus) =>
-    payItems.filter((item) => status === "all" || item.payStatus === status).reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+    paySeries
+      .filter((series) => series.state !== "wait" && (status === "all" || series.state === status))
+      .reduce((sum, series) => sum + series.payable, 0);
 
   function goToPayForm() {
     if (checkedTotal <= 0) return;
-    // 進第二步自動帶入這次勾選商品的應匯總金額，客人可以自己改掉。
+    // 進第二步自動帶入這次勾選系列的應匯總金額，客人可以自己改掉。
     setPayAmount(String(checkedTotal));
     setPayStep("form");
   }
@@ -559,8 +595,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
   function handleSubmitRemittance() {
     setPayError("");
-    if (!checkedIds.size) {
-      setPayError("請至少勾選一項商品。");
+    if (!checkedSeriesIds.size) {
+      setPayError("請先勾選要匯款的系列。");
       return;
     }
     if (!selectedBankKey) {
@@ -587,21 +623,21 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   async function performSubmitRemittance() {
     setPaySubmitting(true);
     try {
-      const submittedIds = new Set(checkedIds);
+      const submittedIds = new Set(checkedSeriesIds);
       const response = await fetch("/api/live/preorder/remittance/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, orderItemIds: [...submittedIds], bankKey: selectedBankKey, amount: Number(payAmount), last5: payLast5 }),
+        body: JSON.stringify({ token, seriesIds: [...submittedIds], bankKey: selectedBankKey, amount: Number(payAmount), last5: payLast5 }),
       });
       const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款申報失敗，請稍後再試一次。");
-      const submittedTotal = payItems
-        .filter((item) => submittedIds.has(item.id))
-        .reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+      const submittedTotal = paySeries
+        .filter((series) => submittedIds.has(series.id))
+        .reduce((sum, series) => sum + series.payable, 0);
       // 送出成功後用本地樂觀更新改狀態，不重打 loadPay()——loadPay 會把
       // 整個匯款分頁蓋上讀取中畫面，剛送出就整頁閃一次很突兀。
-      setPayItems((prev) => prev.map((item) => (submittedIds.has(item.id) ? { ...item, payStatus: "review" } : item)));
-      setCheckedIds(new Set());
+      setPaySeries((prev) => prev.map((series) => (submittedIds.has(series.id) ? { ...series, state: "review" } : series)));
+      setCheckedSeriesIds(new Set());
       setSelectedBankKey("");
       setBankCopied(false);
       setPayAmount("");
@@ -634,7 +670,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   }, [mismatchConfirm]);
 
   const mineFiltered = mineFilter ? mineItems.filter((item) => item.statusLabel === mineFilter) : mineItems;
-  const payFiltered = payItems.filter((item) => payFilter === "all" || item.payStatus === payFilter);
+  const payFiltered = paySeries.filter((series) => payFilter === "all" || series.state === payFilter);
   const seriesCards = cards.filter(({ product }) => product.seriesId === selectedSeriesId);
 
   return (
@@ -1016,8 +1052,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                   <p className="py-6 text-center text-xs font-bold text-gray-400">載入中...</p>
                 ) : payStep === "form" ? (
                   (() => {
-                    const checkedItems = payItems.filter((item) => item.payStatus === "unpaid" && checkedIds.has(item.id));
-                    const formTotal = checkedItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+                    const checkedSeries = paySeries.filter((series) => series.state === "unpaid" && checkedSeriesIds.has(series.id));
+                    const formTotal = checkedSeries.reduce((sum, series) => sum + series.payable, 0);
                     const selectedBank = banks.find((b) => b.key === selectedBankKey) || null;
                     return (
                       <>
@@ -1025,17 +1061,15 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                           ← 回上一步
                         </button>
 
-                        <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
-                          {checkedItems.map((item) => (
-                            <div key={item.id} className="flex items-center gap-2 p-2.5 text-xs text-penguin-gray">
-                              <PreorderPhoto url={item.imageUrl} name={item.productName} size={120} onPreview={setPhotoPreview}
-                                className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-penguin-pink-light" />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</p>
-                                <p className="truncate" title={item.productName}>{item.productName}</p>
-                                <p className="text-[11px] tabular-nums text-gray-500">{moneyDollar(item.unitPrice)} × {item.quantity}</p>
+                        <div className="space-y-2">
+                          {checkedSeries.map((series) => (
+                            <div key={series.id} className="rounded-2xl border border-penguin-peach bg-white p-2.5 text-xs text-penguin-gray">
+                              <p className="truncate font-black" title={series.name}>{series.name}</p>
+                              <div className="mt-1 flex items-center justify-between gap-2">
+                                <span className="text-gray-500">商品小計 {moneyDollar(series.subtotal)}</span>
+                                <span className="text-gray-500">賣貨便預留 −{moneyDollar(series.deduction)}</span>
+                                <span className="shrink-0 font-bold tabular-nums text-penguin-pink-dark">{moneyDollar(series.payable)}</span>
                               </div>
-                              <span className="shrink-0 font-bold tabular-nums">{moneyDollar(item.unitPrice * item.quantity)}</span>
                             </div>
                           ))}
                         </div>
@@ -1165,18 +1199,18 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                           <option key={status} value={status}>{PAY_FILTER_LABELS[status]}</option>
                         ))}
                       </select>
-                      {(payFilter === "all" || payFilter === "unpaid") && payFiltered.some((i) => i.payStatus === "unpaid") ? (
+                      {(payFilter === "all" || payFilter === "unpaid") && payFiltered.some((s) => s.state === "unpaid") ? (
                         <label className="ml-auto flex shrink-0 items-center gap-1.5 text-xs font-bold text-penguin-gray">
-                          勾選你要匯款的商品
+                          勾選你要匯款的系列
                           <input
                             type="checkbox"
-                            checked={payFiltered.filter((i) => i.payStatus === "unpaid").every((i) => checkedIds.has(i.id))}
+                            checked={payFiltered.filter((s) => s.state === "unpaid").every((s) => checkedSeriesIds.has(s.id))}
                             onChange={(event) => {
-                              // 全選/全部取消只作用在「目前畫面上顯示的」尚未匯款商品，
+                              // 全選/全部取消只作用在「目前畫面上顯示的」尚未匯款系列，
                               // 不動畫面上看不到的那些。
-                              const idsInView = payFiltered.filter((i) => i.payStatus === "unpaid").map((i) => i.id);
+                              const idsInView = payFiltered.filter((s) => s.state === "unpaid").map((s) => s.id);
                               setPayDoneMessage("");
-                              setCheckedIds((prev) => {
+                              setCheckedSeriesIds((prev) => {
                                 const next = new Set(prev);
                                 if (event.target.checked) idsInView.forEach((id) => next.add(id));
                                 else idsInView.forEach((id) => next.delete(id));
@@ -1190,35 +1224,85 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                     </div>
 
                     {(() => {
-                      if (!payFiltered.length) return <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有符合的商品</p>;
+                      if (!payFiltered.length) return <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有符合的系列</p>;
                       return (
-                        <div className="divide-y divide-penguin-peach/40 rounded-2xl border border-penguin-peach bg-white">
-                          {payFiltered.map((item) => (
-                            <div key={item.id} className="grid h-24 grid-cols-[56px_minmax(0,1fr)] grid-rows-[20px_minmax(0,1fr)] items-center gap-x-2 px-2 py-1 text-xs text-penguin-gray min-[361px]:grid-cols-[68px_minmax(0,1fr)] min-[361px]:gap-x-2.5 min-[361px]:px-3">
-                              <div />
-                              <div className="flex min-w-0 items-center justify-end gap-1.5">
-                                {item.payStatus === "unpaid" ? (
-                                  <input type="checkbox" checked={checkedIds.has(item.id)} onChange={() => toggleChecked(item.id)} className="ml-auto h-4 w-4" />
-                                ) : item.payStatus === "review" ? (
-                                  <span className="ml-auto shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">匯款核對中</span>
-                                ) : (
-                                  <span className="ml-auto shrink-0 rounded-lg bg-green-100 px-1.5 py-0.5 text-[10px] font-bold text-green-700">已匯款</span>
-                                )}
-                              </div>
-                              <PreorderPhoto url={item.imageUrl} name={item.productName} size={160} onPreview={setPhotoPreview}
-                                className="aspect-square w-full overflow-hidden rounded-lg bg-penguin-pink-light" />
-                              <div className="grid min-w-0 gap-0.5">
-                                <div className="flex min-w-0 items-baseline font-black leading-[14px]">
-                                  <span className="truncate" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
+                        <div className="space-y-2">
+                          {payFiltered.map((series) => {
+                            const isOpen = !closedSeriesIds.has(series.id);
+                            const stateTone =
+                              series.state === "wait"
+                                ? "bg-red-100 text-red-600"
+                                : series.state === "review"
+                                  ? "bg-amber-100 text-amber-700"
+                                  : series.state === "paid"
+                                    ? "bg-green-100 text-green-700"
+                                    : "bg-gray-100 text-gray-500";
+                            return (
+                              <div key={series.id} className="overflow-hidden rounded-2xl border border-penguin-peach bg-white">
+                                <div className="flex items-center gap-2 px-3 py-2.5">
+                                  {series.state === "unpaid" ? (
+                                    <input
+                                      type="checkbox"
+                                      checked={checkedSeriesIds.has(series.id)}
+                                      onChange={() => toggleSeriesChecked(series.id)}
+                                      className="h-4 w-4 shrink-0"
+                                    />
+                                  ) : (
+                                    <span className="h-4 w-4 shrink-0" />
+                                  )}
+                                  <p className="min-w-0 flex-1 truncate text-sm font-black text-penguin-gray" title={series.name}>
+                                    {series.name}
+                                  </p>
+                                  <span className={`shrink-0 rounded-lg px-1.5 py-0.5 text-[10px] font-bold ${stateTone}`}>
+                                    {PAY_STATE_LABELS[series.state]}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSeriesOpen(series.id)}
+                                    className="shrink-0 p-1 text-xs text-penguin-gray"
+                                    aria-label={isOpen ? "收合" : "展開"}
+                                  >
+                                    <span className={`inline-block transition-transform ${isOpen ? "rotate-180" : ""}`}>▼</span>
+                                  </button>
                                 </div>
-                                <p className="truncate text-[11px] text-gray-600" title={item.productName}>{item.productName}</p>
-                                <div className="flex min-w-0 items-center justify-between gap-1 leading-4">
-                                  <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-gray-600">{moneyDollar(item.unitPrice)} × {item.quantity}</span>
-                                  <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] font-bold tabular-nums">{moneyDollar(item.unitPrice * item.quantity)}</span>
+
+                                {isOpen ? (
+                                  <div className="divide-y divide-penguin-peach/40 border-t border-penguin-peach/60">
+                                    {series.items.map((item) => (
+                                      <div key={item.id} className="flex items-center gap-2 px-3 py-2 text-xs text-penguin-gray">
+                                        <PreorderPhoto url={item.imageUrl} name={item.name} size={120} onPreview={setPhotoPreview}
+                                          className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-penguin-pink-light" />
+                                        <div className="min-w-0 flex-1">
+                                          <p className={`truncate font-bold ${item.dim ? "text-gray-400 line-through" : ""}`} title={item.name}>
+                                            {item.name}
+                                            {item.spec ? `：${item.spec}` : ""}
+                                          </p>
+                                          <p className={`text-[11px] tabular-nums ${item.dim ? "text-gray-400" : "text-gray-500"}`}>
+                                            {moneyDollar(item.unitPrice)} × {item.quantity}
+                                          </p>
+                                        </div>
+                                        {item.status === "pending" ? (
+                                          <span className="shrink-0 rounded-lg bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-600">搶購中</span>
+                                        ) : item.dim ? (
+                                          <span className="shrink-0 text-[10px] font-bold text-gray-400">
+                                            {item.status === "cancelled" ? "已取消" : "搶購失敗"}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : null}
+
+                                <div className="flex items-center justify-between gap-2 border-t border-penguin-peach/60 bg-penguin-pink-light/30 px-3 py-2 text-[11px] font-bold text-penguin-gray">
+                                  <span>商品小計 {moneyDollar(series.subtotal)}</span>
+                                  <span>賣貨便預留 −{moneyDollar(series.deduction)}</span>
+                                  <span className="shrink-0 text-penguin-pink-dark">
+                                    {series.state === "wait" ? "應匯待定" : `應匯 ${moneyDollar(series.payable)}`}
+                                  </span>
                                 </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       );
                     })()}
@@ -1226,7 +1310,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                     {hasUnpaid ? (
                       <>
                         <div className="flex items-center justify-between rounded-2xl border border-penguin-peach bg-white p-3">
-                          <p className="text-xs font-bold text-gray-400">已勾選應匯金額</p>
+                          <p className="text-xs font-bold text-gray-400">已勾選 {checkedSeriesIds.size} 個系列，應匯</p>
                           <p className="text-lg font-black text-penguin-pink-dark">{moneyDollar(checkedTotal)}</p>
                         </div>
 

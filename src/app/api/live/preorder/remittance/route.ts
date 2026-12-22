@@ -4,11 +4,14 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { getLivestreamBankAccounts, LIVESTREAM_BANK_ACCOUNT_KEYS, LIVESTREAM_BANK_ACCOUNT_LABELS, LIVESTREAM_BANK_ACCOUNT_CODES } from "@/lib/line/livestream-bank-info";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
+import { getPreorderRemittanceSettings } from "@/lib/line/preorder-remittance-settings";
+import { buildSeriesCellsForCustomer, type RemittanceItemInput, type RemittanceRecordInput, type FulfillmentStatus } from "@/lib/line/preorder-remittance-core";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 type CatalogProduct = {
+  series_id: string | null;
   image_url: string | null;
   product_series: { name: string } | { name: string }[] | null;
 };
@@ -17,16 +20,13 @@ type FulfillmentRow = {
   status: string;
   paid_amount: number;
   remittance_id: string | null;
-  catalog_snapshot: { seriesName?: string | null; imageUrl?: string | null } | null;
-  // 核對中判斷：remittance_id 指到的那筆申報如果還是 pending，代表
-  // 客人已經申報過、正在等後台核對，不是「完全沒申報過」的尚未匯款。
-  // 用巢狀 embed 一次查回來，不用為了這個再多打一次 API。
-  preorder_remittances: { status: string } | { status: string }[] | null;
+  catalog_snapshot: { seriesId?: string | null; seriesName?: string | null; imageUrl?: string | null } | null;
 };
 
 type ItemRow = {
   id: string;
   product_name: string;
+  variant_spec: string | null;
   quantity: number;
   unit_price: number;
   orders: { order_no: string } | { order_no: string }[] | null;
@@ -34,21 +34,24 @@ type ItemRow = {
   products: CatalogProduct | CatalogProduct[] | null;
 };
 
+type RemittanceRow = {
+  id: string;
+  status: string;
+  series_breakdown: { id?: string; name?: string; deduction?: number }[] | null;
+  deduction_amount: number | null;
+};
+
 function firstOf<T>(value: T | T[] | null): T | null {
   if (!value) return null;
   return Array.isArray(value) ? value[0] || null : value;
 }
 
-// 匯款分頁（改版後）：只回傳一份攤平的 items 陣列（每一筆都是「搶購
-// 成功」的商品項目，帶 payStatus: unpaid/review/paid），不再由後端先
-// 分組／先加總——四個頂部金額框、篩選後的清單，都交給前端對這份陣列
-// 自己 reduce／filter，這樣客人送出匯款之後可以直接在本地把剛送出的
-// 那幾筆 payStatus 從 unpaid 改成 review（樂觀更新），畫面上的四個框
-// 跟著即時變動，不用等重新打 API 才看得到數字變化。
-//
-// 已確認購買/已到貨都算「搶購成功」（客人端只看得到這四個字：搶購中／
-// 搶購成功／搶購失敗／取消），這裡維持原本放寬到連已到貨也算可以匯款
-// 的判斷，避免後台把商品標成已到貨之後，客人反而永遠沒有管道付款。
+// 匯款分頁（改成以系列為單位）：後端自己把這個客人「搶購中／搶購成功／
+// 搶購失敗／取消」的所有商品，依系列分組成一格一格的「系列卡」資料
+// （groupItemsBySeries + buildSeriesCell，見 preorder-remittance-core.ts，
+// 跟後台「預購訂單→匯款」頁共用同一套分組/狀態/扣款邏輯，不要各自算一
+// 次），回傳目前的賣貨便預留設定值。狀態/扣款的真正權威來源是
+// buildSeriesCell；這裡只負責把 Supabase 查回來的列轉成它要的輸入形狀。
 export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const token = url.searchParams.get("token") || "";
@@ -71,6 +74,7 @@ export async function GET(request: NextRequest) {
       code: LIVESTREAM_BANK_ACCOUNT_CODES[key],
       account: banks[key],
     }));
+    const { deductionAmount } = await getPreorderRemittanceSettings();
 
     const { data: memberLink } = await supabase
       .from("member_line_accounts")
@@ -79,49 +83,84 @@ export async function GET(request: NextRequest) {
       .maybeSingle();
 
     if (!memberLink?.user_id) {
-      return NextResponse.json({ ok: true, items: [], banks: bankList });
+      return NextResponse.json({ ok: true, series: [], banks: bankList, deductionAmount });
     }
 
-    const { data, error } = await supabase
-      .from("order_items")
-      .select(
-        "id,product_name,quantity,unit_price,orders!inner(order_no,user_id,order_type),preorder_item_fulfillments!inner(status,paid_amount,remittance_id,catalog_snapshot,preorder_remittances(status)),products(image_url,product_series(name))",
-      )
-      .eq("orders.user_id", memberLink.user_id)
-      .eq("orders.order_type", "preorder")
-      .is("orders.preorder_deleted_at", null)
-      .in("preorder_item_fulfillments.status", ["confirmed", "arrived"])
-      .order("created_at", { ascending: false });
+    const [{ data, error }, { data: remittanceRows }] = await Promise.all([
+      supabase
+        .from("order_items")
+        .select(
+          "id,product_name,variant_spec,quantity,unit_price,orders!inner(order_no,user_id,order_type),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot),products(series_id,image_url,product_series(name))",
+        )
+        .eq("orders.user_id", memberLink.user_id)
+        .eq("orders.order_type", "preorder")
+        .is("orders.preorder_deleted_at", null)
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("preorder_remittances")
+        .select("id,status,series_breakdown,deduction_amount")
+        .eq("user_id", memberLink.user_id)
+        .in("status", ["pending", "approved"]),
+    ]);
     if (error) throw error;
 
     const rows = (data as unknown as ItemRow[] | null) || [];
-
-    const items = rows.map((row) => {
+    const items: RemittanceItemInput[] = rows.map((row) => {
       const order = firstOf(row.orders);
       const fulfillment = firstOf(row.preorder_item_fulfillments);
       const product = firstOf(row.products);
       const snapshot = fulfillment?.catalog_snapshot;
-      const remittance = fulfillment ? firstOf(fulfillment.preorder_remittances) : null;
-      const paidAmount = Number(fulfillment?.paid_amount || 0);
-      const shouldPay = Number(row.unit_price || 0) * Number(row.quantity || 0);
-      const owed = Math.max(0, shouldPay - paidAmount);
-      const isPending = !!fulfillment?.remittance_id && remittance?.status === "pending";
-      const payStatus: "unpaid" | "review" | "paid" = owed <= 0 ? "paid" : isPending ? "review" : "unpaid";
+      const seriesId = snapshot?.seriesId || product?.series_id || null;
       return {
         id: row.id,
+        seriesId,
+        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
         orderNo: order?.order_no || "",
         productName: row.product_name,
-        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
+        variantSpec: row.variant_spec,
         imageUrl: snapshot?.imageUrl || product?.image_url || "",
-        quantity: row.quantity,
         unitPrice: Number(row.unit_price || 0),
-        payStatus,
-        owed,
-        paidAmount,
+        quantity: row.quantity,
+        status: (fulfillment?.status || "pending") as FulfillmentStatus,
+        paidAmount: Number(fulfillment?.paid_amount || 0),
+        remittanceId: fulfillment?.remittance_id || null,
       };
     });
 
-    return NextResponse.json({ ok: true, items, banks: bankList });
+    const remittances: RemittanceRecordInput[] = ((remittanceRows as RemittanceRow[] | null) || []).map((row) => {
+      const breakdown = row.series_breakdown || [];
+      const seriesDeduction: Record<string, number> = {};
+      breakdown.forEach((entry) => {
+        if (entry?.id) seriesDeduction[entry.id] = Number(entry.deduction || 0);
+      });
+      return {
+        id: row.id,
+        status: row.status as "pending" | "approved" | "rejected",
+        seriesIds: breakdown.map((entry) => entry.id).filter((id): id is string => Boolean(id)),
+        deductionAmount: Number(row.deduction_amount || 0),
+        seriesDeduction,
+        reportedAmount: 0,
+        bankLabel: "",
+        accountLast5: "",
+        createdAt: "",
+        reviewedAt: null,
+        reviewNote: null,
+      };
+    });
+
+    const cells = buildSeriesCellsForCustomer(items, remittances, deductionAmount);
+    const series = cells.map((cell) => ({
+      id: cell.seriesId,
+      name: cell.seriesName,
+      items: cell.items,
+      pendingCount: cell.pendingCount,
+      subtotal: cell.subtotal,
+      deduction: cell.deduction,
+      payable: cell.payable,
+      state: cell.state as "wait" | "unpaid" | "review" | "paid",
+    }));
+
+    return NextResponse.json({ ok: true, series, banks: bankList, deductionAmount });
   } catch (error) {
     // 只記錯誤代碼/訊息，不記客人資料（不印 order_items 內容或 user_id）。
     if (error && typeof error === "object" && "message" in error) {

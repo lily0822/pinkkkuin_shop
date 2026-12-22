@@ -5,6 +5,8 @@ import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { LIVESTREAM_BANK_ACCOUNT_KEYS, LIVESTREAM_BANK_ACCOUNT_LABELS, getLivestreamBankAccounts, type LivestreamBankAccountKey } from "@/lib/line/livestream-bank-info";
 import { notifyAdminCommunityPreorderRemittanceSubmitted } from "@/lib/line/preorder-admin-push";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
+import { getPreorderRemittanceSettings } from "@/lib/line/preorder-remittance-settings";
+import { buildSeriesCell, groupItemsBySeries, type RemittanceItemInput, type RemittanceRecordInput, type FulfillmentStatus } from "@/lib/line/preorder-remittance-core";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -13,13 +15,36 @@ function isBankKey(value: unknown): value is LivestreamBankAccountKey {
   return typeof value === "string" && (LIVESTREAM_BANK_ACCOUNT_KEYS as string[]).includes(value);
 }
 
-// 匯款申報——伺服器端重新查一次這個客人「已確認購買/已到貨且還沒
-// 匯款」的項目 id 當白名單，不信任前端傳來的 orderItemIds 本身（防止
-// 夾帶別人的項目 id 或已經付清的 id），呼叫 submit_preorder_remittance()
-// RPC（migration 202612040001，照抄 submit_livestream_remittance 的鎖定
-// /結算模式）。
+type CatalogProduct = { series_id: string | null; product_series: { name: string } | { name: string }[] | null };
+type FulfillmentRow = {
+  status: string;
+  paid_amount: number;
+  remittance_id: string | null;
+  catalog_snapshot: { seriesId?: string | null; seriesName?: string | null } | null;
+};
+type ItemRow = {
+  id: string;
+  product_name: string;
+  variant_spec: string | null;
+  quantity: number;
+  unit_price: number;
+  preorder_item_fulfillments: FulfillmentRow | FulfillmentRow[] | null;
+  products: CatalogProduct | CatalogProduct[] | null;
+};
+type RemittanceRow = { id: string; status: string; series_breakdown: { id?: string; deduction?: number }[] | null; deduction_amount: number | null };
+
+function firstOf<T>(value: T | T[] | null): T | null {
+  if (!value) return null;
+  return Array.isArray(value) ? value[0] || null : value;
+}
+
+// 匯款申報（改成勾系列）——客人傳 seriesIds，伺服器自己重新查一次這個
+// 客人「所有狀態」的商品（不只搶購成功的，搶購中的也要查出來，才能擋
+// 「系列裡還有搶購中就整筆擋」），用 preorder-remittance-core.ts 共用的
+// buildSeriesCell 算出每個系列目前真正的狀態/欠款/扣款金額——絕對不信任
+// 前端傳來的任何金額，只信任這裡自己從資料庫現查現算的結果。
 export async function POST(request: NextRequest) {
-  let body: { token?: unknown; orderItemIds?: unknown; bankKey?: unknown; amount?: unknown; last5?: unknown };
+  let body: { token?: unknown; seriesIds?: unknown; bankKey?: unknown; amount?: unknown; last5?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -37,11 +62,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "操作太頻繁，請稍後再試。" }, { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } });
   }
 
-  const requestedIds = Array.isArray(body.orderItemIds)
-    ? body.orderItemIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+  const requestedSeriesIds = Array.isArray(body.seriesIds)
+    ? [...new Set(body.seriesIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
     : [];
-  if (!requestedIds.length) {
-    return NextResponse.json({ ok: false, error: "請至少勾選一項商品。" }, { status: 400 });
+  if (!requestedSeriesIds.length) {
+    return NextResponse.json({ ok: false, error: "請先勾選要匯款的系列。" }, { status: 400 });
   }
   if (!isBankKey(body.bankKey)) {
     return NextResponse.json({ ok: false, error: "請選擇匯款銀行。" }, { status: 400 });
@@ -50,8 +75,8 @@ export async function POST(request: NextRequest) {
   if (!/^\d{5}$/.test(last5)) {
     return NextResponse.json({ ok: false, error: "轉帳帳號末五碼要是 5 位數字。" }, { status: 400 });
   }
-  const amount = Math.floor(Number(body.amount));
-  if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000) {
+  const reportedAmount = Math.floor(Number(body.amount));
+  if (!Number.isFinite(reportedAmount) || reportedAmount <= 0 || reportedAmount > 1_000_000) {
     return NextResponse.json({ ok: false, error: "請輸入你實際匯款的正整數金額。" }, { status: 400 });
   }
 
@@ -63,44 +88,102 @@ export async function POST(request: NextRequest) {
       .eq("line_user_id", payload.lineUserId)
       .maybeSingle();
     if (!memberLink?.user_id) {
-      return NextResponse.json({ ok: false, error: "找不到可以匯款的商品。" }, { status: 404 });
+      return NextResponse.json({ ok: false, error: "找不到可以匯款的系列，請重新整理頁面後再試。" }, { status: 404 });
     }
 
-    // 白名單：這個客人「已確認購買/已到貨且還欠款」的項目 id，跟前端
-    // 傳來的 orderItemIds 取交集，不是整批信任。核對中（remittance_id
-    // 指向一筆還是 pending 的申報）的商品也要排除，不然客人可以在
-    // RPC 擋下來之前就把同一批商品重複送出好幾次申報。
-    const { data: eligibleRows } = await supabase
-      .from("order_items")
-      .select("id,unit_price,quantity,orders!inner(user_id,order_type),preorder_item_fulfillments!inner(status,paid_amount,remittance_id,preorder_remittances(status))")
-      .eq("orders.user_id", memberLink.user_id)
-      .eq("orders.order_type", "preorder")
-      .is("orders.preorder_deleted_at", null)
-      .in("preorder_item_fulfillments.status", ["confirmed", "arrived"]);
+    const { deductionAmount } = await getPreorderRemittanceSettings();
 
-    type EligibleRow = {
-      id: string;
-      unit_price: number;
-      quantity: number;
-      preorder_item_fulfillments:
-        | { paid_amount: number; remittance_id: string | null; preorder_remittances: { status: string } | { status: string }[] | null }
-        | { paid_amount: number; remittance_id: string | null; preorder_remittances: { status: string } | { status: string }[] | null }[]
-        | null;
-    };
-    const eligibleIds = ((eligibleRows as unknown as EligibleRow[] | null) || [])
-      .filter((row) => {
-        const fulfillment = Array.isArray(row.preorder_item_fulfillments) ? row.preorder_item_fulfillments[0] : row.preorder_item_fulfillments;
-        const remittance = fulfillment
-          ? (Array.isArray(fulfillment.preorder_remittances) ? fulfillment.preorder_remittances[0] : fulfillment.preorder_remittances)
-          : null;
-        if (fulfillment?.remittance_id && remittance?.status === "pending") return false;
-        const owed = Number(row.unit_price || 0) * Number(row.quantity || 0) - Number(fulfillment?.paid_amount || 0);
-        return owed > 0;
-      })
-      .map((row) => row.id)
-      .filter((id) => requestedIds.includes(id));
+    const [{ data: itemRows, error: itemError }, { data: remittanceRows }] = await Promise.all([
+      supabase
+        .from("order_items")
+        .select(
+          "id,product_name,variant_spec,quantity,unit_price,orders!inner(user_id,order_type),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot),products(series_id,product_series(name))",
+        )
+        .eq("orders.user_id", memberLink.user_id)
+        .eq("orders.order_type", "preorder")
+        .is("orders.preorder_deleted_at", null),
+      supabase
+        .from("preorder_remittances")
+        .select("id,status,series_breakdown,deduction_amount")
+        .eq("user_id", memberLink.user_id)
+        .in("status", ["pending", "approved"]),
+    ]);
+    if (itemError) throw itemError;
 
-    if (!eligibleIds.length) {
+    const items: RemittanceItemInput[] = ((itemRows as unknown as ItemRow[] | null) || []).map((row) => {
+      const fulfillment = firstOf(row.preorder_item_fulfillments);
+      const product = firstOf(row.products);
+      const snapshot = fulfillment?.catalog_snapshot;
+      return {
+        id: row.id,
+        seriesId: snapshot?.seriesId || product?.series_id || null,
+        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
+        orderNo: "",
+        productName: row.product_name,
+        variantSpec: row.variant_spec,
+        imageUrl: "",
+        unitPrice: Number(row.unit_price || 0),
+        quantity: row.quantity,
+        status: (fulfillment?.status || "pending") as FulfillmentStatus,
+        paidAmount: Number(fulfillment?.paid_amount || 0),
+        remittanceId: fulfillment?.remittance_id || null,
+      };
+    });
+
+    const remittances: RemittanceRecordInput[] = ((remittanceRows as RemittanceRow[] | null) || []).map((row) => {
+      const breakdown = row.series_breakdown || [];
+      const seriesDeduction: Record<string, number> = {};
+      breakdown.forEach((entry) => {
+        if (entry?.id) seriesDeduction[entry.id] = Number(entry.deduction || 0);
+      });
+      return {
+        id: row.id,
+        status: row.status as "pending" | "approved" | "rejected",
+        seriesIds: breakdown.map((entry) => entry.id).filter((id): id is string => Boolean(id)),
+        deductionAmount: Number(row.deduction_amount || 0),
+        seriesDeduction,
+        reportedAmount: 0,
+        bankLabel: "",
+        accountLast5: "",
+        createdAt: "",
+        reviewedAt: null,
+        reviewNote: null,
+      };
+    });
+
+    const grouped = groupItemsBySeries(items);
+
+    const seriesBreakdown: { id: string; name: string; subtotal: number; deduction: number; payable: number }[] = [];
+    const whitelistItemIds: string[] = [];
+
+    for (const seriesId of requestedSeriesIds) {
+      const group = grouped.get(seriesId);
+      if (!group) {
+        return NextResponse.json({ ok: false, error: "找不到可以匯款的系列，請重新整理頁面後再試。" }, { status: 404 });
+      }
+      const cell = buildSeriesCell({ id: group.id, name: group.name }, group.items, remittances, deductionAmount);
+      if (!cell || cell.state === "wait") {
+        return NextResponse.json({ ok: false, error: `「${group.name}」裡還有搶購中的商品，全部確定後才能匯款。` }, { status: 409 });
+      }
+      if (cell.state !== "unpaid") {
+        // review（已經申報過、核對中）／paid（已付清）／none（不用付款）
+        // 都不是可以重新送出的狀態——涵蓋「重複送出要被擋」「已核對過的
+        // 系列不會被重複收錢」。
+        return NextResponse.json({ ok: false, error: `「${group.name}」目前無法匯款，請重新整理頁面確認狀態。` }, { status: 409 });
+      }
+      if (cell.payable <= 0) {
+        return NextResponse.json({ ok: false, error: `「${group.name}」應匯金額不正確，請重新整理頁面後再試。` }, { status: 400 });
+      }
+      seriesBreakdown.push({ id: cell.seriesId, name: cell.seriesName, subtotal: cell.subtotal, deduction: cell.deduction, payable: cell.payable });
+      whitelistItemIds.push(...cell.liveItemIds);
+    }
+
+    const totalDeduction = seriesBreakdown.reduce((sum, entry) => sum + entry.deduction, 0);
+    const totalPayable = seriesBreakdown.reduce((sum, entry) => sum + entry.payable, 0);
+    if (totalPayable <= 0) {
+      return NextResponse.json({ ok: false, error: "應匯金額不正確，請重新整理頁面後再試。" }, { status: 400 });
+    }
+    if (!whitelistItemIds.length) {
       return NextResponse.json({ ok: false, error: "找不到可以匯款的商品，請重新整理頁面後再試。" }, { status: 400 });
     }
 
@@ -110,25 +193,30 @@ export async function POST(request: NextRequest) {
 
     const { error } = await supabase.rpc("submit_preorder_remittance", {
       p_user_id: memberLink.user_id,
-      p_order_item_ids: eligibleIds,
+      p_order_item_ids: whitelistItemIds,
       p_bank_name: bankLabel,
       p_account_last5: last5,
-      p_reported_amount: amount,
+      p_reported_amount: reportedAmount,
+      p_deduction_amount: totalDeduction,
+      p_series_breakdown: seriesBreakdown,
     });
 
     if (error) {
       // 只記錯誤代碼/訊息，不記客人資料（line_user_id、金額等）。
       console.error("submit_preorder_remittance RPC failed:", error.code, error.message);
       if (error.message?.includes("already_remitted")) {
-        return NextResponse.json({ ok: false, error: "這些商品已經完成匯款了，請重新整理頁面確認。" }, { status: 409 });
+        return NextResponse.json({ ok: false, error: "這些系列已經完成匯款了，請重新整理頁面確認。" }, { status: 409 });
       }
       if (error.message?.includes("pending_review")) {
-        return NextResponse.json({ ok: false, error: "這些商品已經申報過，正在核對中。" }, { status: 409 });
+        return NextResponse.json({ ok: false, error: "這些系列已經申報過，正在核對中。" }, { status: 409 });
+      }
+      if (error.message?.includes("not_eligible")) {
+        return NextResponse.json({ ok: false, error: "找不到可以匯款的商品，請重新整理頁面確認。" }, { status: 409 });
       }
       return NextResponse.json({ ok: false, error: "匯款申報失敗，請稍後再試一次。" }, { status: 500 });
     }
 
-    await notifyAdminCommunityPreorderRemittanceSubmitted(payload.lineUserId, amount);
+    await notifyAdminCommunityPreorderRemittanceSubmitted(payload.lineUserId, reportedAmount);
 
     return NextResponse.json({ ok: true });
   } catch (error) {
