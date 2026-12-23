@@ -82,9 +82,19 @@ function moneyDollar(n: number): string {
   return `${Math.round(n).toLocaleString("zh-TW")}$`;
 }
 
+// 匯款分頁退件要求照模板一律把 $ 放在數字前面（$1,470），跟「我的
+// 訂單」分頁既有的「530$」格式不是同一套，所以另外切一個格式化函式，
+// 只給匯款分頁用，不去動 moneyDollar() 本身，避免動到「我的訂單」分頁
+// 既有的顯示。
+function moneyFront(n: number): string {
+  return `$${Math.round(n).toLocaleString("zh-TW")}`;
+}
+
 const MINE_STATUS_LABELS = ["搶購中", "搶購成功", "搶購失敗", "取消"] as const;
 const PAY_FILTER_LABELS: Record<"all" | PayStatus, string> = { all: "全部", unpaid: "尚未匯款", review: "匯款核對中", paid: "已匯款" };
-const PAY_STATE_LABELS: Record<PaySeriesState, string> = { wait: "還不能匯款", unpaid: "尚未匯款", review: "核對中", paid: "已匯款" };
+// 照模板 template-a.html 的 cards 設定：尚未匯款紅、核對中橘、已匯款綠。
+const PAY_FILTER_COLORS: Record<"all" | PayStatus, string> = { all: "#374151", unpaid: "#c2410c", review: "#a16207", paid: "#15803d" };
+const PAY_STATE_LABELS: Record<PaySeriesState, string> = { wait: "還不能匯款", unpaid: "尚未匯款", review: "匯款核對中", paid: "已匯款" };
 const UNASSIGNED_SERIES_ID = "__unassigned__";
 
 type Bank = { key: string; label: string; code: string; account: string };
@@ -190,15 +200,6 @@ function ChipBadge({ label, tone }: { label: string; tone: string }) {
     >
       {label}
     </span>
-  );
-}
-
-function PersonIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
-      <circle cx="12" cy="8" r="4" fill="currentColor" />
-      <path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z" fill="currentColor" />
-    </svg>
   );
 }
 
@@ -643,7 +644,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       setPayAmount("");
       setPayLast5("");
       setPayStep("select");
-      setPayDoneMessage(`已收到你的匯款 ${moneyDollar(submittedTotal)}，我們會盡快核對，謝謝你！`);
+      setPayDoneMessage(`已收到你的匯款 ${moneyFront(submittedTotal)}，我們會盡快核對，謝謝你！`);
     } catch (error) {
       setPayError(error instanceof Error ? error.message : "匯款申報失敗，請稍後再試一次。");
     } finally {
@@ -683,9 +684,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       <div className="mx-auto w-full max-w-md space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h1 className="truncate text-base font-black text-penguin-gray">{TAB_LABELS[tab]}</h1>
-          <span className="flex max-w-[112px] shrink-0 items-center gap-1 text-xs font-bold text-penguin-gray">
-            <PersonIcon className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{bindingLoaded ? myBindingName || "未綁定" : "..."}</span>
+          <span className="max-w-[112px] shrink-0 truncate text-xs font-bold text-penguin-gray">
+            {bindingLoaded ? myBindingName || "未綁定" : "..."}
           </span>
         </div>
 
@@ -1071,9 +1071,9 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                             <div key={series.id} className="rounded-2xl border border-penguin-peach bg-white p-2.5 text-xs text-penguin-gray">
                               <p className="truncate font-black" title={series.name}>{series.name}</p>
                               <div className="mt-1 flex items-center justify-between gap-2">
-                                <span className="text-gray-500">商品小計 {moneyDollar(series.subtotal)}</span>
-                                <span className="text-gray-500">賣貨便預留 −{moneyDollar(series.deduction)}</span>
-                                <span className="shrink-0 font-bold tabular-nums text-penguin-pink-dark">{moneyDollar(series.payable)}</span>
+                                <span className="text-gray-500">商品小計 {moneyFront(series.subtotal)}</span>
+                                <span className="text-gray-500">賣貨便預留 −{moneyFront(series.deduction)}</span>
+                                <span className="shrink-0 font-bold tabular-nums text-penguin-pink-dark">{moneyFront(series.payable)}</span>
                               </div>
                             </div>
                           ))}
@@ -1081,7 +1081,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
                         <div className="rounded-2xl border border-penguin-peach bg-white p-3">
                           <p className="text-xs font-bold text-gray-400">應匯總金額</p>
-                          <p className="text-lg font-black text-penguin-pink-dark">{moneyDollar(formTotal)}</p>
+                          <p className="text-lg font-black text-penguin-pink-dark">{moneyFront(formTotal)}</p>
                         </div>
 
                         {banks.length ? (
@@ -1188,7 +1188,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                           className={`min-w-0 rounded-xl border-2 bg-white px-1 py-2 text-center ${payFilter === status ? "border-penguin-pink-dark" : "border-penguin-peach"}`}
                         >
                           <p className="truncate text-[10px] font-bold text-gray-400">{PAY_FILTER_LABELS[status]}</p>
-                          <p className="truncate text-sm font-black text-penguin-gray">{moneyDollar(payBucketTotal(status))}</p>
+                          <p className="truncate text-sm font-black" style={{ color: PAY_FILTER_COLORS[status] }}>{moneyFront(payBucketTotal(status))}</p>
                         </button>
                       ))}
                     </div>
@@ -1234,14 +1234,15 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                         <div className="space-y-2">
                           {payFiltered.map((series) => {
                             const isOpen = !closedSeriesIds.has(series.id);
+                            // 照模板 template-a.html 的 .r-wait/.r-review/.r-paid：還不能
+                            // 匯款是灰色，不是紅色；尚未匯款（可勾選）的系列不顯示任何標籤。
                             const stateTone =
                               series.state === "wait"
-                                ? "bg-red-100 text-red-600"
+                                ? "bg-gray-100 text-gray-500"
                                 : series.state === "review"
                                   ? "bg-amber-100 text-amber-700"
-                                  : series.state === "paid"
-                                    ? "bg-green-100 text-green-700"
-                                    : "bg-gray-100 text-gray-500";
+                                  : "bg-green-100 text-green-700";
+                            const liveCount = series.items.filter((item) => !item.dim).length;
                             return (
                               <div key={series.id} className="overflow-hidden rounded-2xl border border-penguin-peach bg-white">
                                 <div className="flex items-center gap-2 px-3 py-2.5">
@@ -1252,15 +1253,15 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                       onChange={() => toggleSeriesChecked(series.id)}
                                       className="h-4 w-4 shrink-0"
                                     />
-                                  ) : (
-                                    <span className="h-4 w-4 shrink-0" />
-                                  )}
+                                  ) : null}
                                   <p className="min-w-0 flex-1 truncate text-sm font-black text-penguin-gray" title={series.name}>
                                     {series.name}
                                   </p>
-                                  <span className={`shrink-0 rounded-lg px-1.5 py-0.5 text-[10px] font-bold ${stateTone}`}>
-                                    {PAY_STATE_LABELS[series.state]}
-                                  </span>
+                                  {series.state !== "unpaid" ? (
+                                    <span className={`shrink-0 rounded-lg px-1.5 py-0.5 text-[10px] font-bold ${stateTone}`}>
+                                      {PAY_STATE_LABELS[series.state]}
+                                    </span>
+                                  ) : null}
                                   <button
                                     type="button"
                                     onClick={() => toggleSeriesOpen(series.id)}
@@ -1276,35 +1277,49 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                     {series.items.map((item) => (
                                       <div key={item.id} className="flex items-center gap-2 px-3 py-2 text-xs text-penguin-gray">
                                         <PreorderPhoto url={item.imageUrl} name={item.name} size={120} onPreview={setPhotoPreview}
-                                          className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-penguin-pink-light" />
-                                        <div className="min-w-0 flex-1">
-                                          <p className={`truncate font-bold ${item.dim ? "text-gray-400 line-through" : ""}`} title={item.name}>
-                                            {item.name}
-                                            {item.spec ? `：${item.spec}` : ""}
-                                          </p>
-                                          <p className={`text-[11px] tabular-nums ${item.dim ? "text-gray-400" : "text-gray-500"}`}>
-                                            {moneyDollar(item.unitPrice)} × {item.quantity}
-                                          </p>
-                                        </div>
+                                          className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-penguin-pink-light" />
+                                        <p className={`min-w-0 flex-1 truncate font-bold ${item.dim ? "text-gray-400 line-through" : ""}`} title={item.name}>
+                                          {item.name}
+                                          {item.spec ? `：${item.spec}` : ""}
+                                        </p>
                                         {item.status === "pending" ? (
-                                          <span className="shrink-0 rounded-lg bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-600">搶購中</span>
+                                          <span className="shrink-0 rounded-full border border-gray-300 px-1.5 py-0.5 text-[10px] font-bold text-gray-600">搶購中</span>
+                                        ) : item.status === "cancelled" ? (
+                                          <span className="shrink-0 rounded-full bg-gray-200 px-1.5 py-0.5 text-[10px] font-bold text-gray-500">取消</span>
                                         ) : item.dim ? (
-                                          <span className="shrink-0 text-[10px] font-bold text-gray-400">
-                                            {item.status === "cancelled" ? "已取消" : "搶購失敗"}
-                                          </span>
+                                          <span className="shrink-0 rounded-full border border-red-300 px-1.5 py-0.5 text-[10px] font-bold text-red-700">搶購失敗</span>
                                         ) : null}
+                                        <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-gray-500">
+                                          {moneyFront(item.unitPrice)}×{item.quantity}
+                                        </span>
+                                        <b className="shrink-0 whitespace-nowrap text-xs font-black text-penguin-gray">
+                                          {item.dim ? "—" : moneyFront(item.unitPrice * item.quantity)}
+                                        </b>
                                       </div>
                                     ))}
                                   </div>
                                 ) : null}
 
-                                <div className="flex items-center justify-between gap-2 border-t border-penguin-peach/60 bg-penguin-pink-light/30 px-3 py-2 text-[11px] font-bold text-penguin-gray">
-                                  <span>商品小計 {moneyDollar(series.subtotal)}</span>
-                                  <span>賣貨便預留 −{moneyDollar(series.deduction)}</span>
-                                  <span className="shrink-0 text-penguin-pink-dark">
-                                    {series.state === "wait" ? "應匯待定" : `應匯 ${moneyDollar(series.payable)}`}
-                                  </span>
-                                </div>
+                                {series.state === "wait" ? (
+                                  <div className="border-t border-penguin-peach/60 bg-gray-50 px-3 py-2 text-[11px] font-bold text-gray-500">
+                                    還有 {series.pendingCount} 件搶購中，全部確定後才能匯款
+                                  </div>
+                                ) : (
+                                  <div className="grid gap-0.5 border-t border-penguin-peach/60 bg-penguin-pink-light/30 px-3 py-2 text-[11px] font-bold text-penguin-gray">
+                                    <div className="flex items-center justify-between gap-2 text-gray-500">
+                                      <span>商品小計（{liveCount} 件）</span>
+                                      <span>{moneyFront(series.subtotal)}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 text-amber-700">
+                                      <span>賣貨便預留</span>
+                                      <span>−{moneyFront(series.deduction)}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 text-sm text-penguin-gray">
+                                      <span>{series.state === "unpaid" ? "應匯" : "已申報金額"}</span>
+                                      <b className="text-penguin-pink-dark">{moneyFront(series.payable)}</b>
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             );
                           })}
@@ -1316,7 +1331,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                       <>
                         <div className="flex items-center justify-between rounded-2xl border border-penguin-peach bg-white p-3">
                           <p className="text-xs font-bold text-gray-400">已勾選 {checkedSeriesIds.size} 個系列，應匯</p>
-                          <p className="text-lg font-black text-penguin-pink-dark">{moneyDollar(checkedTotal)}</p>
+                          <p className="text-lg font-black text-penguin-pink-dark">{moneyFront(checkedTotal)}</p>
                         </div>
 
                         <button
@@ -1390,8 +1405,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
           <div className="w-full max-w-xs rounded-2xl bg-white p-4">
             <h2 className="text-sm font-black text-penguin-gray">金額跟應匯不一樣</h2>
             <p className="mt-2 text-xs font-bold text-gray-400">
-              你填的是 <span className="text-amber-600">{moneyDollar(mismatchConfirm.filled)}</span>，應匯總金額是{" "}
-              <span className="text-penguin-pink-dark">{moneyDollar(mismatchConfirm.expected)}</span>。確定要送出嗎？
+              你填的是 <span className="text-amber-600">{moneyFront(mismatchConfirm.filled)}</span>，應匯總金額是{" "}
+              <span className="text-penguin-pink-dark">{moneyFront(mismatchConfirm.expected)}</span>。確定要送出嗎？
             </p>
             <div className="mt-3 flex gap-2">
               <button type="button" onClick={() => setMismatchConfirm(null)} className="h-9 flex-1 rounded-full border-2 border-penguin-peach text-xs font-bold text-penguin-gray">
