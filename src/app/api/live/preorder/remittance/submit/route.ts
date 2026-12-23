@@ -148,6 +148,8 @@ export async function POST(request: NextRequest) {
         createdAt: "",
         reviewedAt: null,
         reviewNote: null,
+        source: "customer",
+        adminNote: null,
       };
     });
 

@@ -20,6 +20,12 @@ import {
   type FulfillmentStatus,
   type CellItem,
 } from "@/lib/line/preorder-remittance-core";
+import { LIVESTREAM_BANK_ACCOUNT_KEYS, LIVESTREAM_BANK_ACCOUNT_LABELS, getLivestreamBankAccounts, type LivestreamBankAccountKey } from "@/lib/line/livestream-bank-info";
+
+type ManualBankKey = LivestreamBankAccountKey | "other";
+function isManualBankKey(value: unknown): value is ManualBankKey {
+  return typeof value === "string" && ((LIVESTREAM_BANK_ACCOUNT_KEYS as string[]).includes(value) || value === "other");
+}
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -63,6 +69,8 @@ type RemittanceDbRow = {
   created_at: string;
   reviewed_at: string | null;
   review_note: string | null;
+  source: string | null;
+  admin_note: string | null;
 };
 
 function firstOf<T>(value: T | T[] | null): T | null {
@@ -156,6 +164,8 @@ export async function GET(request: NextRequest) {
         createdAt: row.created_at,
         reviewedAt: row.reviewed_at,
         reviewNote: row.review_note,
+        source: row.source === "admin" ? "admin" : "customer",
+        adminNote: row.admin_note,
       };
       if (!remittancesByCustomer.has(row.user_id)) remittancesByCustomer.set(row.user_id, []);
       remittancesByCustomer.get(row.user_id)!.push(record);
@@ -203,6 +213,8 @@ export async function GET(request: NextRequest) {
         createdAt: string;
         reviewedAt: string | null;
         reviewNote: string | null;
+        source: string;
+        adminNote: string | null;
         seriesBreakdown: { id: string; name: string; subtotal: number; deduction: number; payable: number }[];
       }>;
     }> = [];
@@ -243,6 +255,8 @@ export async function GET(request: NextRequest) {
             createdAt: r.createdAt,
             reviewedAt: r.reviewedAt,
             reviewNote: r.reviewNote,
+            source: r.source,
+            adminNote: r.adminNote,
             seriesBreakdown: r.seriesIds.map((id) => {
               // series_breakdown 原始 jsonb 裡每筆的 name/subtotal/payable
               // 要從資料庫原始列重新找回來（RemittanceRecordInput 精簡過，
@@ -271,12 +285,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "操作太頻繁，請稍後再試。" }, { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } });
   }
 
-  let body: { id?: unknown; action?: unknown; reason?: unknown };
+  let body: Record<string, unknown>;
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ ok: false, error: "請提供正確的資料。" }, { status: 400 });
   }
+
+  if (body.action === "manual") {
+    return handleManualRegister(body);
+  }
+
   const id = typeof body.id === "string" ? body.id : "";
   if (!id) {
     return NextResponse.json({ ok: false, error: "缺少匯款紀錄編號。" }, { status: 400 });
@@ -301,5 +320,182 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error("backend preorder-window-remittances POST failed", error);
     return NextResponse.json({ ok: false, error: "操作失敗，請稍後再試。" }, { status: 500 });
+  }
+}
+
+// 後台「手動登記匯款」——跟客人端送出申報（submit/route.ts）同一套防呆
+// 原則：前端只傳「客人實際匯款金額」跟要登記哪些系列，應匯金額／扣款
+// 一律由伺服器自己用 buildSeriesCell 現查現算，絕不信任前端算好的數字。
+// 跟客人送出不同的地方只有兩點：(1) 直接核對完成（status='approved'），
+// 不用再等老闆娘按一次；(2) 多一個「扣不扣賣貨便預留」的切換。
+async function handleManualRegister(body: Record<string, unknown>) {
+  const userId = typeof body.userId === "string" ? body.userId : "";
+  if (!userId) {
+    return NextResponse.json({ ok: false, error: "缺少客人資料，請重新整理頁面後再試。" }, { status: 400 });
+  }
+  const requestedSeriesIds = Array.isArray(body.seriesIds)
+    ? [...new Set(body.seriesIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
+    : [];
+  if (!requestedSeriesIds.length) {
+    return NextResponse.json({ ok: false, error: "請先勾選要登記的系列。" }, { status: 400 });
+  }
+  if (!isManualBankKey(body.bankKey)) {
+    return NextResponse.json({ ok: false, error: "請選擇匯到哪個帳戶。" }, { status: 400 });
+  }
+  const bankKey = body.bankKey as ManualBankKey;
+  const last5 = typeof body.last5 === "string" ? body.last5.trim() : "";
+  if (last5 && !/^\d{5}$/.test(last5)) {
+    return NextResponse.json({ ok: false, error: "客人帳號末五碼要是 5 位數字，不填可以留空。" }, { status: 400 });
+  }
+  const amount = Math.floor(Number(body.amount));
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000) {
+    return NextResponse.json({ ok: false, error: "請輸入客人實際匯款的正整數金額。" }, { status: 400 });
+  }
+  const deduct = body.deduct !== false;
+  const note = typeof body.note === "string" ? body.note.trim().slice(0, 300) : "";
+
+  try {
+    const supabase = createSupabaseServiceClient();
+    const { deductionAmount } = await getPreorderRemittanceSettings();
+
+    const [{ data: itemRows, error: itemError }, { data: remittanceRows }] = await Promise.all([
+      supabase
+        .from("order_items")
+        .select(
+          "id,product_name,variant_spec,quantity,unit_price,orders!inner(user_id,order_type),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot),products(series_id,product_series(name))",
+        )
+        .eq("orders.user_id", userId)
+        .eq("orders.order_type", "preorder")
+        .is("orders.preorder_deleted_at", null),
+      supabase.from("preorder_remittances").select("id,status,series_breakdown,deduction_amount").eq("user_id", userId).in("status", ["pending", "approved"]),
+    ]);
+    if (itemError) throw itemError;
+
+    type ManualItemRow = {
+      id: string;
+      product_name: string;
+      variant_spec: string | null;
+      quantity: number;
+      unit_price: number;
+      preorder_item_fulfillments: { status: string; paid_amount: number; remittance_id: string | null; catalog_snapshot: { seriesId?: string | null; seriesName?: string | null } | null } | { status: string; paid_amount: number; remittance_id: string | null; catalog_snapshot: { seriesId?: string | null; seriesName?: string | null } | null }[] | null;
+      products: { series_id: string | null; product_series: { name: string } | { name: string }[] | null } | { series_id: string | null; product_series: { name: string } | { name: string }[] | null }[] | null;
+    };
+    type ManualRemittanceRow = { id: string; status: string; series_breakdown: { id?: string; deduction?: number }[] | null; deduction_amount: number | null };
+
+    const items: RemittanceItemInput[] = ((itemRows as unknown as ManualItemRow[] | null) || []).map((row) => {
+      const fulfillment = firstOf(row.preorder_item_fulfillments);
+      const product = firstOf(row.products);
+      const snapshot = fulfillment?.catalog_snapshot;
+      return {
+        id: row.id,
+        seriesId: snapshot?.seriesId || product?.series_id || null,
+        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
+        orderNo: "",
+        productName: row.product_name,
+        variantSpec: row.variant_spec,
+        imageUrl: "",
+        unitPrice: Number(row.unit_price || 0),
+        quantity: row.quantity,
+        status: (fulfillment?.status || "pending") as FulfillmentStatus,
+        paidAmount: Number(fulfillment?.paid_amount || 0),
+        remittanceId: fulfillment?.remittance_id || null,
+      };
+    });
+
+    const remittances: RemittanceRecordInput[] = ((remittanceRows as ManualRemittanceRow[] | null) || []).map((row) => {
+      const breakdown = row.series_breakdown || [];
+      const seriesDeduction: Record<string, number> = {};
+      breakdown.forEach((entry) => {
+        if (entry?.id) seriesDeduction[entry.id] = Number(entry.deduction || 0);
+      });
+      return {
+        id: row.id,
+        status: row.status as "pending" | "approved" | "rejected",
+        seriesIds: breakdown.map((entry) => entry.id).filter((id): id is string => Boolean(id)),
+        deductionAmount: Number(row.deduction_amount || 0),
+        seriesDeduction,
+        reportedAmount: 0,
+        bankLabel: "",
+        accountLast5: "",
+        createdAt: "",
+        reviewedAt: null,
+        reviewNote: null,
+        source: "customer",
+        adminNote: null,
+      };
+    });
+
+    const grouped = groupItemsBySeries(items);
+    const seriesBreakdown: { id: string; name: string; subtotal: number; deduction: number; payable: number }[] = [];
+    const whitelistItemIds: string[] = [];
+
+    for (const seriesId of requestedSeriesIds) {
+      const group = grouped.get(seriesId);
+      if (!group) {
+        return NextResponse.json({ ok: false, error: "找不到這個系列，請重新整理頁面後再試。" }, { status: 404 });
+      }
+      const cell = buildSeriesCell({ id: group.id, name: group.name }, group.items, remittances, deductionAmount);
+      if (!cell || cell.state === "wait") {
+        return NextResponse.json({ ok: false, error: `「${group.name}」還有搶購中的商品，不能登記。` }, { status: 409 });
+      }
+      if (cell.state === "review") {
+        return NextResponse.json({ ok: false, error: `「${group.name}」客人已經申報了，請直接核對。` }, { status: 409 });
+      }
+      if (cell.state !== "unpaid") {
+        return NextResponse.json({ ok: false, error: `「${group.name}」目前無法登記，請重新整理頁面確認狀態。` }, { status: 409 });
+      }
+      if (cell.payable <= 0) {
+        return NextResponse.json({ ok: false, error: `「${group.name}」應匯金額不正確，請重新整理頁面後再試。` }, { status: 400 });
+      }
+      const deduction = deduct ? cell.deduction : 0;
+      const payable = cell.subtotal - deduction;
+      seriesBreakdown.push({ id: cell.seriesId, name: cell.seriesName, subtotal: cell.subtotal, deduction, payable });
+      whitelistItemIds.push(...cell.liveItemIds);
+    }
+
+    const totalDeduction = seriesBreakdown.reduce((sum, entry) => sum + entry.deduction, 0);
+    const totalPayable = seriesBreakdown.reduce((sum, entry) => sum + entry.payable, 0);
+    if (totalPayable <= 0) {
+      return NextResponse.json({ ok: false, error: "應匯金額不正確，請重新整理頁面後再試。" }, { status: 400 });
+    }
+    if (!whitelistItemIds.length) {
+      return NextResponse.json({ ok: false, error: "找不到可以登記的商品，請重新整理頁面後再試。" }, { status: 400 });
+    }
+
+    let bankLabel = "其他";
+    if (bankKey !== "other") {
+      const banks = await getLivestreamBankAccounts();
+      bankLabel = `${LIVESTREAM_BANK_ACCOUNT_LABELS[bankKey]}（${banks[bankKey] || ""}）`;
+    }
+
+    const { error } = await supabase.rpc("record_manual_preorder_remittance", {
+      p_user_id: userId,
+      p_order_item_ids: whitelistItemIds,
+      p_bank_name: bankLabel,
+      p_account_last5: last5,
+      p_reported_amount: amount,
+      p_deduction_amount: totalDeduction,
+      p_series_breakdown: seriesBreakdown,
+      p_admin_note: note || null,
+    });
+
+    if (error) {
+      console.error("record_manual_preorder_remittance RPC failed:", error.code, error.message);
+      if (error.message?.includes("already_remitted")) {
+        return NextResponse.json({ ok: false, error: "這些系列已經完成匯款了，請重新整理頁面確認。" }, { status: 409 });
+      }
+      if (error.message?.includes("pending_review")) {
+        return NextResponse.json({ ok: false, error: "這些系列已經申報過，正在核對中。" }, { status: 409 });
+      }
+      if (error.message?.includes("not_eligible")) {
+        return NextResponse.json({ ok: false, error: "找不到可以登記的商品，請重新整理頁面確認。" }, { status: 409 });
+      }
+      return NextResponse.json({ ok: false, error: "登記失敗，請稍後再試一次。" }, { status: 500 });
+    }
+
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    console.error("backend preorder manual remittance register failed", error);
+    return NextResponse.json({ ok: false, error: "登記失敗，請稍後再試一次。" }, { status: 500 });
   }
 }

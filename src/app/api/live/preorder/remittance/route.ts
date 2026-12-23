@@ -145,6 +145,8 @@ export async function GET(request: NextRequest) {
         createdAt: "",
         reviewedAt: null,
         reviewNote: null,
+        source: "customer",
+        adminNote: null,
       };
     });
 

@@ -44,6 +44,8 @@ export type RemittanceRecordInput = {
   createdAt: string;
   reviewedAt: string | null;
   reviewNote: string | null;
+  source: "customer" | "admin";
+  adminNote: string | null;
 };
 
 export type CellItem = {
