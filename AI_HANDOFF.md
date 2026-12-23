@@ -740,6 +740,7 @@
 ## 八、網站效能優化（TTFB）
 
 - Vercel 函式區域已改成 `hnd1`（東京，跟 Production 資料庫同區，Staging 資料庫在新加坡但仍遠優於原本的 `iad1`），**已套用 Staging**，5 個量測端點全部降到 500ms 以內（原本 iad1 普遍 1~1.5 秒）。
+- 箱箱填單遇到好購運彈出視窗（p-dialog）：點鉛筆前先自動關掉並記進結果（「好購運跳出：標題（已自動關閉）」）；付款／同意條款／帳號異常這類不替她按，標失敗並寫出內容。失敗的包裹會把當下頁面截圖存 Cloudinary `office-debug/`（只留最近 20 張），明細裡有「看失敗當下的畫面」連結（`matcha/debug-shot.ts`）。
 - 搭配的程式碼優化（已套用 Staging）：同請求內的 `auth.getUser()`/外觀設定/品牌設定去重（`cache()`）；外觀/品牌/功能開關設定跨請求快取 45 秒（`unstable_cache` + `revalidateTag`，後台存檔立即失效不用等過期）；middleware 沒有 Supabase cookie 時跳過完整驗證；`PreorderListProvider` 沒資格時不送出任何 fetch。
 - 登入/會員/庫存/價格/訂單/預購清單/預購門禁判斷**完全沒有快取**，一律即時查詢。
 - **Production 完全沒套用**（包含 `vercel.json` 的 region 設定），是否要套用由使用者決定。

@@ -202,12 +202,13 @@ function FillDetail({ id, onClose }: { id: string; onClose: () => void }) {
               <strong>{result.tracking || "（沒有單號）"}</strong>
               <span className={`office-pill office-pill--${result.status === "success" || result.status === "tried" ? "done" : result.status === "skipped" ? "ready" : "failed"}`}>{statusLabels[result.status as FillStatus] ?? result.status}</span>
               {result.reason && <small>{result.reason}</small>}
+              {result.shot && <a href={result.shot} target="_blank" rel="noreferrer">看失敗當下的畫面</a>}
               {!!result.log?.length && <details><summary>填寫紀錄</summary><pre>{result.log.join("\n")}</pre></details>}
             </li>
           ))}
           {!results.length && <li>還沒有包裹結果。</li>}
         </ul>
-        <p className="office-frame-result-note">截圖不另外保存。</p>
+        <p className="office-frame-result-note">只有失敗的包裹會留當下畫面（最近 20 張）。</p>
       </>}
       <div className="office-ask-actions">
         <button type="button" className="office-ask-button is-quiet" onClick={() => dialog.current?.close()}>關閉</button>

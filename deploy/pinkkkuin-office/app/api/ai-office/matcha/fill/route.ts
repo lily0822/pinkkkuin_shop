@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { officeGuard } from "@/lib/office/guard";
 import { notifyOffice } from "@/lib/office/notify";
 import { fillParcel } from "../fill";
+import { saveDebugShot } from "../debug-shot";
 import type { FillPageData } from "../fill-page-scripts";
 import { credentials, redactSecrets, WarehouseError, WarehouseStepError, type StorageState } from "../howgowin";
 import { lookupChiikawaSku, lookupConfigured, lookupJan, type Candidate } from "../lookup";
@@ -107,7 +108,8 @@ export async function POST(request: NextRequest) {
         token_expires_at: outcome.tokenExpiresAt ?? row.token_expires_at, last_error: "",
       });
     }
-    return NextResponse.json({ ok: true, status: outcome.status, reason: outcome.reason, log: outcome.log, screenshot: outcome.screenshot });
+    const debugUrl = await saveDebugShot(outcome.debugShot);
+    return NextResponse.json({ ok: true, status: outcome.status, reason: outcome.reason, log: outcome.log, screenshot: outcome.screenshot, debugUrl });
   } catch (error) {
     const step = error instanceof WarehouseError || error instanceof WarehouseStepError ? error.step : undefined;
     // 只記哪一步和錯誤類型；包裹內容、帳號密碼、cookie、權杖都不記
@@ -116,8 +118,13 @@ export async function POST(request: NextRequest) {
       message: redactSecrets(error instanceof Error ? error.message : String(error)).replaceAll(parcel.tracking, "***"),
     }));
     if (error instanceof SessionConfigError) return fail(error.message, 502);
-    const timeout = error instanceof Error && /timeout/i.test(error.name + error.message);
+    const message = error instanceof Error ? error.message : "";
+    const timeout = error instanceof Error && /timeout/i.test(error.name + message);
+    const blocked = /p-dialog-mask|intercepts pointer events/i.test(message);
     const where = step ? `（卡在：${step}）` : "";
-    return NextResponse.json({ ok: true, status: "failed", reason: `${timeout ? "好購運太久沒有回應" : "這個包裹沒有填成功"}${where}，可以再試一次。` });
+    const debugUrl = await saveDebugShot((error as { debugShot?: Buffer | null } | null)?.debugShot);
+    const reason = blocked ? `被好購運的彈出視窗擋住，沒能關掉${where}，可以再試一次。`
+      : `${timeout ? "好購運太久沒有回應" : "這個包裹沒有填成功"}${where}，可以再試一次。`;
+    return NextResponse.json({ ok: true, status: "failed", reason, debugUrl });
   }
 }

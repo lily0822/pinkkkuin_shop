@@ -31,7 +31,7 @@ export type JobView = {
   parcelResults?: FillParcelResult[];
 };
 
-export type FillParcelResult = { parcelId: string; tracking: string; status: string; reason: string; log: string[] };
+export type FillParcelResult = { parcelId: string; tracking: string; status: string; reason: string; log: string[]; shot?: string };
 
 type Store = { active: JobView[]; recent: JobView[]; loaded: boolean; error: string };
 const API = "/api/ai-office/jobs";

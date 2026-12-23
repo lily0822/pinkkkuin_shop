@@ -340,7 +340,7 @@ async function publishStep(job: JobRow, ctx: Ctx): Promise<Step> {
 }
 
 type FillParcel = { id: string; tracking: string; company: string; note: string; items: { name: string; url: string; price: string; qty: string }[] };
-type FillResult = { parcelId: string; tracking: string; status: string; reason: string; log: string[] };
+type FillResult = { parcelId: string; tracking: string; status: string; reason: string; log: string[]; shot?: string };
 
 /** 箱箱：一次填一個包裹（只有辦公室網站有 /matcha/fill）。登入失效就停在「等驗證碼」。 */
 async function fillStep(job: JobRow, ctx: Ctx): Promise<Step> {
@@ -362,13 +362,13 @@ async function fillStep(job: JobRow, ctx: Ctx): Promise<Step> {
       action: "fill", tryOnly,
       parcel: { company: parcel.company, tracking: parcel.tracking, note: parcel.note, items: parcel.items },
     }, 90_000).catch(() => null);
-    const reply = out?.json as { status?: string; reason?: string; log?: string[]; error?: string } | undefined;
+    const reply = out?.json as { status?: string; reason?: string; log?: string[]; error?: string; debugUrl?: string } | undefined;
     if (reply?.status === "expired") {
       await patchJob(job.id, { result: { ...job.result, parcels: results } });
       return { next: "waiting", message: `好購運的登入失效了。請打開辦公室的「好購運登入」輸入驗證碼，登入後我會接著填剩下的 ${parcels.length - cursor} 個包裹。` };
     }
     const entry: FillResult = out?.ok && reply?.status
-      ? { parcelId: parcel.id, tracking: parcel.tracking, status: reply.status, reason: reply.reason ?? "", log: (reply.log ?? []).slice(0, 30) }
+      ? { parcelId: parcel.id, tracking: parcel.tracking, status: reply.status, reason: reply.reason ?? "", log: (reply.log ?? []).slice(0, 30), ...(reply.debugUrl && /^https:\/\/res\.cloudinary\.com\//.test(reply.debugUrl) ? { shot: reply.debugUrl } : {}) }
       : { parcelId: parcel.id, tracking: parcel.tracking, status: "failed", reason: reply?.error || "連不上辦公室伺服器（或等太久），可以再試一次。", log: [] };
     const next = [...results, entry];
     await patchJob(job.id, { result: { ...job.result, parcels: next }, progress: { done: next.length, total: parcels.length, label: "" }, lock_until: iso(LOCK_MS) });

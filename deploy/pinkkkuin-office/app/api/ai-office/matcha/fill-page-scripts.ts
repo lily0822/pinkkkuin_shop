@@ -263,3 +263,31 @@ export const FILL_DIALOG = String.raw`(async function (data) {
   }
   return { found: true, problems: problems, log: log };
 })`;
+
+/** 目前有沒有 PrimeNG 彈出視窗（p-dialog）或遮罩（p-dialog-mask）蓋在頁面上。
+ *  回傳 { open, title, body, close }；能關的按鈕會做記號 data-pk-dlg-close（交給 Playwright 點）。 */
+export const DIALOG_INFO = String.raw`(function () {
+  ${HELPERS}
+  clearMarks("data-pk-dlg-close");
+  var dialogs = document.querySelectorAll(".p-dialog"), dlg = null;
+  for (var i = 0; i < dialogs.length; i++) if (visible(dialogs[i])) dlg = dialogs[i];
+  if (!dlg) {
+    var masks = document.querySelectorAll(".p-dialog-mask, .p-component-overlay");
+    for (var m = 0; m < masks.length; m++) if (visible(masks[m])) return { open: true, title: "", body: "", close: "" };
+    return { open: false, title: "", body: "", close: "" };
+  }
+  var clip = function (t, n) { return String(t || "").replace(/\s+/g, " ").trim().slice(0, n); };
+  var titleEl = dlg.querySelector(".p-dialog-title") || dlg.querySelector(".p-dialog-header");
+  var bodyEl = dlg.querySelector(".p-dialog-content") || dlg;
+  var close = "";
+  var x = dlg.querySelector(".p-dialog-header-close");
+  if (x && visible(x)) { x.setAttribute("data-pk-dlg-close", "1"); close = "header-close"; }
+  else {
+    var btns = dlg.querySelectorAll("button, [role=button]");
+    for (var b = 0; b < btns.length; b++) {
+      if (!visible(btns[b])) continue;
+      if (/^\s*(確定|關閉|我知道了|知道了|Ok|OK|好)\s*$/.test(btns[b].textContent || "")) { btns[b].setAttribute("data-pk-dlg-close", "1"); close = clip(btns[b].textContent, 10); break; }
+    }
+  }
+  return { open: true, title: clip(titleEl && titleEl.textContent, 80), body: clip(bodyEl.textContent, 200), close: close };
+})`;
