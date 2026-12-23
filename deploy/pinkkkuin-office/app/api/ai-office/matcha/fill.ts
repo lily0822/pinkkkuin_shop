@@ -110,8 +110,16 @@ export async function typeNumbers(page: Page, data: FillPageData, log: string[])
   // 總額：好購運自己算就只確認有算出來；可以編輯又沒算出來才用打字補
   for (const [index, item] of data.items.entries()) {
     const total = page.locator(`[data-pk-total="${index + 1}"]`);
-    if (!await total.count()) continue;
     const expected = numberOf(item.qty) * numberOf(item.price);
+    if (!await total.count()) {
+      // 總額不是輸入框（純文字，好購運自己算）：只讀文字確認有數量×單價這個數字
+      const row = page.locator(`[data-pk-row="${index + 1}"]`);
+      if (!await row.count()) continue;
+      const text = await row.first().innerText().catch(() => "");
+      const numbers = (text.match(/\d[\d,]*(?:\.\d+)?/g) ?? []).map((value) => numberOf(value));
+      if (!numbers.includes(expected)) log.push(`⚠ 第 ${index + 1} 列「總額」文字裡找不到 ${expected}（單價×數量），請看畫面確認。`);
+      continue;
+    }
     let seen = await total.first().inputValue().catch(() => "");
     if (numberOf(seen) === expected) continue;
     const editable = await total.first().isEditable().catch(() => false);

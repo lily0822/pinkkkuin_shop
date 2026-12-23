@@ -172,7 +172,7 @@ export const FILL_DIALOG = String.raw`(async function (data) {
     var rows = [];
     Array.prototype.slice.call(modal.querySelectorAll("tbody tr")).forEach(function (tr) {
       var ins = Array.prototype.slice.call(tr.querySelectorAll("input, textarea")).filter(function (i) { return i.type !== "hidden"; });
-      if (ins.length) rows.push({ top: tr.getBoundingClientRect().top, inputs: ins });
+      if (ins.length) rows.push({ top: tr.getBoundingClientRect().top, inputs: ins, el: tr });
     });
     if (rows.length) return rows;
     var ht = head.getBoundingClientRect().top;
@@ -211,10 +211,19 @@ export const FILL_DIALOG = String.raw`(async function (data) {
     }).join(" ");
     return html + " ｜ 輸入框：" + ins;
   }
-  function colOf(input) {
+  // 這個輸入框是哪一欄：先看它自己的特徵（placeholder、p-inputnumber 幣別模式、type=url、inputmode），
+  // 認不出來才用位置。noTotal＝這一列沒有「總額」輸入框（總額只是文字），位置比對時不能把輸入框對到總額表頭。
+  function colOf(input, noTotal) {
+    var ph = input.getAttribute("placeholder") || "";
+    var pn = input.closest("p-inputnumber, .p-inputnumber");
+    var currency = pn && (pn.getAttribute("mode") === "currency" || /currency/i.test(pn.className || ""));
+    if (/單價/.test(ph) || currency) return "單價";
+    if (/商品名稱/.test(ph)) return "商品名稱";
+    if (/網址/.test(ph) || input.type === "url") return "商品網址";
+    if (/數量/.test(ph) || (pn && !currency && input.getAttribute("inputmode") === "decimal")) return "數量";
     var best = null, bd = 1e9, ir = input.getBoundingClientRect(), left = ir.left, mid = ir.left + ir.width / 2;
     colNames.forEach(function (n) {
-      if (cols[n] == null) return;
+      if (cols[n] == null || (noTotal && n === "總額")) return;
       // 表頭文字有的靠左、有的置中：左邊對左邊、中間對中間，取比較近的
       var d = Math.min(Math.abs(left - cols[n]), Math.abs(mid - colsC[n]));
       if (d < bd) { bd = d; best = n; }
@@ -260,8 +269,10 @@ export const FILL_DIALOG = String.raw`(async function (data) {
     var row = rows[rows.length - 1];
     var map = { "商品名稱": it.name, "商品網址": it.url, "數量": it.qty, "單價": it.price };
     var filled = [], used = [], assigned = {};
+    var noTotal = row.inputs.length <= 4;
+    if (row.el) row.el.setAttribute("data-pk-row", String(k + 1));
     row.inputs.forEach(function (inp) {
-      var c = colOf(inp);
+      var c = colOf(inp, noTotal);
       if (c) assigned[c] = assigned[c] || inp;
       if (!c || c === "總額" || map[c] === undefined || map[c] === "") return;
       if (inp.disabled || inp.readOnly) return;
@@ -277,11 +288,11 @@ export const FILL_DIALOG = String.raw`(async function (data) {
       log.push("⚠ 第 " + (k + 1) + " 列「" + c + "」用輸入框順序補上（表頭位置對不上）。");
     });
     // 總額：好購運自己算就不填，只做記號讓後面確認它有算出來
-    row.inputs.forEach(function (inp) { if (colOf(inp) === "總額" && used.indexOf(inp) < 0) inp.setAttribute("data-pk-total", String(k + 1)); });
-    if (k === 0) log.push("單價欄位結構：" + describePriceCell(row));
+    if (!noTotal) row.inputs.forEach(function (inp) { if (colOf(inp, false) === "總額" && used.indexOf(inp) < 0) inp.setAttribute("data-pk-total", String(k + 1)); });
     var need = ["商品名稱", "數量", "單價"].concat(it.url ? ["商品網址"] : []);
     var missing = need.filter(function (n) { return filled.indexOf(n) < 0; });
     log.push((missing.length ? "⚠ " : "✔ ") + "第 " + (k + 1) + " 列：已填 " + (filled.join("、") || "沒有任何欄位"));
+    if (missing.length) log.push("單價欄位結構：" + describePriceCell(row));
     if (missing.length) problems.push("第 " + (k + 1) + " 列沒填到：" + missing.join("、") + "。這一列的輸入框：" + row.inputs.map(function (i) { return (colOf(i) || "?") + "=「" + String(i.value).slice(0, 20) + "」" + (i.readOnly ? "（唯讀）" : "") + (i.disabled ? "（停用）" : ""); }).join("、") + "。");
     await sleep(200);
   }
