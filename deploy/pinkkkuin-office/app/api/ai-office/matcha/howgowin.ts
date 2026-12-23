@@ -24,7 +24,7 @@ export type Timings = { launchMs: number; totalMs: number };
 
 /** 箱箱的操作步驟（記錄和畫面都用這個名字，方便回報卡在哪裡）。 */
 export type WarehouseStep = "開瀏覽器" | "打開登入頁" | "截驗證碼" | "填登入資料" | "送出登入" | "換驗證碼" | "打開我的包裹" | "保存登入狀態"
-  | "找包裹" | "打開編輯視窗" | "填寫包裹" | "按 Ok" | "截圖";
+  | "找包裹" | "打開編輯視窗" | "填寫包裹" | "填數字欄" | "按 Ok" | "截圖";
 
 /** 已經整理成中文、可以直接給使用者看的錯誤。 */
 export class WarehouseError extends Error {

@@ -77,6 +77,55 @@ export async function clearDialogs(page: Page, notes: string[]) {
   }
 }
 
+const numberOf = (text: string) => Number(String(text).replace(/[^\d.]/g, ""));
+
+/** 數字欄（p-inputNumber）：點進去、全選刪除、逐字打、Tab 失焦，再讀回畫面上的值確認。回傳畫面上實際的值。 */
+async function typeNumber(page: Page, field: ReturnType<Page["locator"]>, wanted: string) {
+  await field.scrollIntoViewIfNeeded({ timeout: 3_000 }).catch(() => undefined);
+  await field.click({ timeout: 5_000 });
+  await page.keyboard.press("Control+A");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type(wanted, { delay: 25 });
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(150);
+  return await field.inputValue({ timeout: 3_000 }).catch(() => "");
+}
+
+/** 把標了記號的數量、單價欄用打字填進去並讀回確認；不對再試一次。回傳每一列哪一欄出了什麼問題。 */
+export async function typeNumbers(page: Page, data: FillPageData, log: string[]) {
+  const problems: string[] = [];
+  for (const [index, item] of data.items.entries()) {
+    for (const [column, wanted] of [["數量", item.qty], ["單價", item.price]] as const) {
+      const field = page.locator(`[data-pk-num="${index + 1}|${column}"]`);
+      if (!await field.count()) { problems.push(`第 ${index + 1} 列「${column}」：找不到這一欄的輸入框。`); continue; }
+      let seen = "";
+      let good = false;
+      for (let attempt = 0; attempt < 2 && !good; attempt += 1) {
+        seen = await typeNumber(page, field.first(), wanted).catch(() => "");
+        good = seen.trim() !== "" && numberOf(seen) === numberOf(wanted);
+      }
+      if (!good) problems.push(`第 ${index + 1} 列「${column}」：想填 ${wanted}，畫面上實際是「${seen}」。`);
+    }
+  }
+  // 總額：好購運自己算就只確認有算出來；可以編輯又沒算出來才用打字補
+  for (const [index, item] of data.items.entries()) {
+    const total = page.locator(`[data-pk-total="${index + 1}"]`);
+    if (!await total.count()) continue;
+    const expected = numberOf(item.qty) * numberOf(item.price);
+    let seen = await total.first().inputValue().catch(() => "");
+    if (numberOf(seen) === expected) continue;
+    const editable = await total.first().isEditable().catch(() => false);
+    if (editable) {
+      seen = await typeNumber(page, total.first(), String(expected)).catch(() => seen);
+      if (numberOf(seen) === expected) { log.push(`✔ 第 ${index + 1} 列「總額」好購運沒有自動算，已打 ${expected}。`); continue; }
+      problems.push(`第 ${index + 1} 列「總額」：應該是 ${expected}，畫面上實際是「${seen}」。`);
+    } else {
+      log.push(`⚠ 第 ${index + 1} 列「總額」好購運顯示「${seen}」（照單價×數量應該是 ${expected}），這一欄不能編輯所以沒有動。`);
+    }
+  }
+  return problems;
+}
+
 /** 在「我的包裹」找單號那一列並按鉛筆；目前頁面沒有就用搜尋框搜一次。 */
 async function openParcel(page: Page, tracking: string, notes: string[]) {
   let open = await evaluate<{ found: boolean; why?: string }>(page, OPEN_PARCEL, tracking);
@@ -151,6 +200,10 @@ export async function fillParcel(state: StorageState, data: FillPageData, tryOnl
       // 有地方沒填好：不按 Ok，關掉瀏覽器就不會存
       return done({ status: "failed", reason: `沒有按 Ok：${outcome.problems.join(" ")}`, log: outcome.log, screenshot: await shot(page) });
     }
+
+    at("填數字欄");
+    const numberProblems = await typeNumbers(page, data, outcome.log);
+    if (numberProblems.length) return done({ status: "failed", reason: `沒有按 Ok：${numberProblems.join(" ")}`, log: outcome.log, screenshot: await shot(page) });
 
     at("截圖");
     if (tryOnly) {
