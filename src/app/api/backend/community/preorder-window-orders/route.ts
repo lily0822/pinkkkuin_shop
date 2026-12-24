@@ -187,11 +187,45 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "操作太頻繁，請稍後再試。" }, { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } });
   }
 
-  let body: { orderItemIds?: unknown; status?: unknown; internalNote?: unknown };
+  let body: { orderItemIds?: unknown; status?: unknown; internalNote?: unknown; orderItemId?: unknown; partialBoughtQty?: unknown };
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ ok: false, error: "請提供正確的資料。" }, { status: 400 });
+  }
+
+  // 「買到部分」拆單：{ orderItemId, partialBoughtQty }，跟批次改狀態的
+  // { orderItemIds, status } 分開判斷（這個動作只能一列一列做，拆完的兩
+  // 列要分別顯示拆單結果，不適合塞進批次那條路徑）。
+  if (body?.partialBoughtQty !== undefined || (typeof body?.orderItemId === "string" && body?.orderItemIds === undefined && body?.status === undefined && body?.internalNote === undefined)) {
+    const orderItemId = typeof body.orderItemId === "string" ? body.orderItemId : "";
+    const boughtQty = Number(body.partialBoughtQty);
+    if (!orderItemId || !UUID.test(orderItemId)) {
+      return NextResponse.json({ ok: false, error: "品項編號不正確。" }, { status: 400 });
+    }
+    if (!Number.isInteger(boughtQty) || boughtQty < 1) {
+      return NextResponse.json({ ok: false, error: "買到數量不正確。" }, { status: 400 });
+    }
+    try {
+      const supabase = createSupabaseServiceClient();
+      const { data, error } = await supabase.rpc("split_preorder_item_partial", {
+        p_order_item_id: orderItemId,
+        p_bought_qty: boughtQty,
+      });
+      if (error) {
+        const message = error.message || "";
+        if (message.includes("quantity_too_small")) return NextResponse.json({ ok: false, error: "這個品項數量不到 2 件，不能拆。" }, { status: 409 });
+        if (message.includes("bought_qty_out_of_range")) return NextResponse.json({ ok: false, error: "買到數量超出範圍。" }, { status: 400 });
+        if (message.includes("already_paid")) return NextResponse.json({ ok: false, error: "這個品項已經進入匯款流程，不能拆。" }, { status: 409 });
+        if (message.includes("invalid_status")) return NextResponse.json({ ok: false, error: "這個品項目前的狀態不能拆。" }, { status: 409 });
+        if (message.includes("item_not_found") || message.includes("fulfillment_not_found")) return NextResponse.json({ ok: false, error: "找不到這個預購品項。" }, { status: 404 });
+        throw error;
+      }
+      return NextResponse.json({ ok: true, ...(data as Record<string, unknown>) });
+    } catch (error) {
+      console.error("backend preorder-window-orders split POST failed", error);
+      return NextResponse.json({ ok: false, error: "操作失敗，請稍後再試。" }, { status: 500 });
+    }
   }
 
   const orderItemIds = Array.isArray(body?.orderItemIds)
