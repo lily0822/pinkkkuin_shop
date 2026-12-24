@@ -72,6 +72,10 @@ export type BackendSeries = {
   // 上架，跟前台 fetchAllPreorderSeriesRows/fetchSeriesRows 的 fallback
   // 行為一致（is_active 查不到就當全部上架）。
   isActive: boolean;
+  // 私人訂購固定 bucket（202612240001，全站只有一筆）。後台「預購系列
+  // 與商品管理」要把這筆從一般系列清單裡拿掉、改成固定放在頁面最下面
+  // 的「私人訂購」區塊，不跟其他系列一起排序/顯示上下架開關。
+  isPrivateBucket?: boolean;
 };
 
 type RawSeriesRow = {
@@ -89,6 +93,7 @@ type RawSeriesRow = {
   order_status?: SeriesOrderStatus | null;
   shipping_status?: SeriesShippingStatus | null;
   is_active?: boolean | null;
+  is_private_bucket?: boolean | null;
   products?: Array<{ count: number }> | null;
   series_categories?: Array<{ categories?: { id?: string | null; legacy_id?: string | null } | null }> | null;
 };
@@ -116,6 +121,7 @@ function mapSeriesRow(row: RawSeriesRow): BackendSeries {
     orderStatus: row.order_status || "not_ordered",
     shippingStatus: row.shipping_status || "not_shipped",
     isActive: row.is_active !== false,
+    isPrivateBucket: row.is_private_bucket === true,
   };
 }
 
@@ -124,6 +130,9 @@ const SERIES_SELECT_WITH_NEW_FIELDS =
 // 202612150001（系列上架開關）比上面這批欄位晚，獨立一層——環境可能
 // 先套了 202612040002 卻還沒套這支。
 const SERIES_SELECT_WITH_ACTIVE = `${SERIES_SELECT_WITH_NEW_FIELDS},is_active`;
+// is_private_bucket（202612240001，補單私人訂購固定 bucket）比上面這批
+// 欄位更新，獨立再加一層——環境可能先套了 is_active 那輪卻還沒套這支。
+const SERIES_SELECT_WITH_PRIVATE_BUCKET = `${SERIES_SELECT_WITH_ACTIVE},is_private_bucket`;
 // 202612040002（收單時間/日本出貨/預購類型/折扣）還沒套用到這個環境時
 // 退回這一層——沒有這幾個新欄位，其他（含 IP 關聯）照常。
 const SERIES_SELECT = "id,name,cover_image_url,sort_order,created_at,products(count),series_categories(categories(id,legacy_id))";
@@ -144,7 +153,7 @@ function isMissingColumnError(error: { code?: string } | null): boolean {
 export async function listBackendSeries(seriesIds?: string[]): Promise<BackendSeries[]> {
   if (seriesIds?.length === 0) return [];
   const supabase = createSupabaseServiceClient();
-  for (const select of [SERIES_SELECT_WITH_ACTIVE, SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
+  for (const select of [SERIES_SELECT_WITH_PRIVATE_BUCKET, SERIES_SELECT_WITH_ACTIVE, SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
     const query = supabase.from("product_series").select(select);
     if (seriesIds) query.in("id", seriesIds);
     const { data, error } = await query

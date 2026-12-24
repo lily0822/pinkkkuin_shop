@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { PREORDER_EXPIRED_MESSAGE } from "@/lib/line/preorder-expired-message";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { createSignedUrl } from "@/lib/supabase/storage";
 import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 import { isPreorderDeadlinePassed } from "@/lib/preorder-deadline";
@@ -8,10 +9,16 @@ import { isPreorderDeadlinePassed } from "@/lib/preorder-deadline";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+const BUDAN_PHOTO_BUCKET = "community-livestream-photos";
+const BUDAN_PHOTO_SIGNED_URL_TTL_SECONDS = 60 * 60;
+// 補單（待歸類）在客人端固定顯示成這個假的「系列名」——老闆娘還沒歸類
+// 之前，這個商品還沒有真的系列可以掛。
+const BUDAN_PENDING_SERIES_LABEL = "補單（待歸類）";
+
 type CatalogProduct = {
   deadline: string | null;
   image_url: string | null;
-  product_series: { name: string } | { name: string }[] | null;
+  product_series: { name: string; is_private_bucket: boolean } | { name: string; is_private_bucket: boolean }[] | null;
   product_variants: { count: number }[] | null;
 };
 
@@ -21,6 +28,9 @@ type Fulfillment = {
   catalog_snapshot: { seriesName?: string | null; imageUrl?: string | null } | null;
   remittance_id: string | null;
   preorder_remittances: { status: string } | { status: string }[] | null;
+  is_budan: boolean;
+  classify_status: string | null;
+  photo_storage_path: string | null;
 };
 
 type ItemRow = {
@@ -88,7 +98,7 @@ export async function GET(request: NextRequest) {
     const { data, error } = await supabase
       .from("order_items")
       .select(
-        "id,product_name,variant_spec,quantity,unit_price,orders!inner(status,user_id,order_type),preorder_item_fulfillments(status,paid_amount,catalog_snapshot,remittance_id,preorder_remittances(status)),products(deadline,image_url,product_series(name),product_variants(count))",
+        "id,product_name,variant_spec,quantity,unit_price,orders!inner(status,user_id,order_type),preorder_item_fulfillments(status,paid_amount,catalog_snapshot,remittance_id,is_budan,classify_status,photo_storage_path,preorder_remittances(status)),products(deadline,image_url,product_series(name,is_private_bucket),product_variants(count))",
       )
       .eq("orders.user_id", memberLink.user_id)
       .eq("orders.order_type", "preorder")
@@ -98,15 +108,32 @@ export async function GET(request: NextRequest) {
 
     const rows = (data as unknown as ItemRow[] | null) || [];
 
+    // 補單（待歸類）的照片還沒有對應的商品圖，要另外拿暫存在私有
+    // bucket 裡的客人上傳照片簽網址——跟其他商品共用同一份 items 清單，
+    // 一次批次簽完比每筆都重新 await 快。
+    const budanPhotoPaths = rows
+      .map((row) => firstOf(row.preorder_item_fulfillments))
+      .filter((fulfillment): fulfillment is Fulfillment => Boolean(fulfillment?.is_budan && fulfillment.photo_storage_path))
+      .map((fulfillment) => fulfillment.photo_storage_path as string);
+    const uniqueBudanPhotoPaths = [...new Set(budanPhotoPaths)];
+    const signedUrlEntries = await Promise.all(
+      uniqueBudanPhotoPaths.map(async (path) => [path, await createSignedUrl(BUDAN_PHOTO_BUCKET, path, BUDAN_PHOTO_SIGNED_URL_TTL_SECONDS).catch(() => null)] as const),
+    );
+    const signedUrlByPath = new Map(signedUrlEntries);
+
     const items = rows.map((row) => {
       const order = firstOf(row.orders);
       const fulfillment = firstOf(row.preorder_item_fulfillments);
       const product = firstOf(row.products);
+      const series = firstOf(product?.product_series || null);
       const snapshot = fulfillment?.catalog_snapshot;
       const variantCount = product?.product_variants?.[0]?.count ?? 0;
       const status = order?.status === "cancelled" ? "cancelled" : fulfillment?.status || "pending";
       const cancellable = status === "pending" && !isPreorderDeadlinePassed(product?.deadline);
       const remittance = fulfillment ? firstOf(fulfillment.preorder_remittances) : null;
+      const isBudan = Boolean(fulfillment?.is_budan);
+      const classifyStatus = fulfillment?.classify_status ?? null;
+      const budanUnclassified = isBudan && classifyStatus === "pending";
       // 匯款狀態只在「搶購成功」的商品上才有意義——跟匯款分頁同一套
       // owed/paid_amount 判斷依據：owed<=0 算已匯款；owed>0 且掛著一筆
       // 還是 pending 的申報算核對中；其餘是尚未匯款。搶購中/失敗/取消
@@ -120,16 +147,30 @@ export async function GET(request: NextRequest) {
         else if (fulfillment?.remittance_id && remittance?.status === "pending") payStatus = "review";
         else payStatus = "unpaid";
       }
+      // 補單還沒歸類之前，客人端一律看到固定的假系列名「補單（待歸
+      // 類）」；歸到私人訂購 bucket 的，顯示成「私人訂購：{商品名}」；
+      // 其餘（歸到真的系列，或本來就不是補單）維持原本的顯示邏輯不變。
+      const seriesName = budanUnclassified
+        ? BUDAN_PENDING_SERIES_LABEL
+        : series?.is_private_bucket
+          ? `私人訂購：${row.product_name}`
+          : snapshot?.seriesName || series?.name || "";
+      const imageUrl = budanUnclassified && fulfillment?.photo_storage_path
+        ? signedUrlByPath.get(fulfillment.photo_storage_path) || ""
+        : snapshot?.imageUrl || product?.image_url || "";
       return {
         id: row.id,
         status,
-        statusLabel: STATUS_LABELS[status] || "搶購中",
-        statusTone: STATUS_TONES[status] || "pending",
+        // 補單還沒歸類之前「搶購中」改顯示「待採購」——不是真的在搶，
+        // 是等老闆娘確認/歸類。
+        statusLabel: budanUnclassified ? "待採購" : STATUS_LABELS[status] || "搶購中",
+        statusTone: budanUnclassified ? "budan" : STATUS_TONES[status] || "pending",
         payStatus,
+        isBudan,
         productName: row.product_name,
         variantSpec: variantCount > 1 ? row.variant_spec?.trim() || null : null,
-        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
-        imageUrl: snapshot?.imageUrl || product?.image_url || "",
+        seriesName,
+        imageUrl,
         quantity: row.quantity,
         unitPrice: Number(row.unit_price || 0),
         cancellable,

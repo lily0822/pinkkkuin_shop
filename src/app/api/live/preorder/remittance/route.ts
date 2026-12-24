@@ -1,19 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
 import { PREORDER_EXPIRED_MESSAGE } from "@/lib/line/preorder-expired-message";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { createSignedUrl } from "@/lib/supabase/storage";
 import { verifyLivestreamMagicLink } from "@/lib/line/livestream-magic-link";
 import { getLivestreamBankAccounts, LIVESTREAM_BANK_ACCOUNT_KEYS, LIVESTREAM_BANK_ACCOUNT_LABELS, LIVESTREAM_BANK_ACCOUNT_CODES } from "@/lib/line/livestream-bank-info";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 import { getPreorderRemittanceSettings } from "@/lib/line/preorder-remittance-settings";
-import { buildSeriesCellsForCustomer, type RemittanceItemInput, type RemittanceRecordInput, type FulfillmentStatus } from "@/lib/line/preorder-remittance-core";
+import {
+  buildSeriesCellsForCustomer,
+  resolvePrivateAwareSeriesKey,
+  type RemittanceItemInput,
+  type RemittanceRecordInput,
+  type FulfillmentStatus,
+} from "@/lib/line/preorder-remittance-core";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+const BUDAN_PHOTO_BUCKET = "community-livestream-photos";
+const BUDAN_PHOTO_SIGNED_URL_TTL_SECONDS = 60 * 60;
+
 type CatalogProduct = {
+  id: string;
   series_id: string | null;
   image_url: string | null;
-  product_series: { name: string } | { name: string }[] | null;
+  product_series: { name: string; is_private_bucket: boolean } | { name: string; is_private_bucket: boolean }[] | null;
 };
 
 type FulfillmentRow = {
@@ -21,6 +32,8 @@ type FulfillmentRow = {
   paid_amount: number;
   remittance_id: string | null;
   catalog_snapshot: { seriesId?: string | null; seriesName?: string | null; imageUrl?: string | null } | null;
+  is_budan: boolean;
+  photo_storage_path: string | null;
 };
 
 type ItemRow = {
@@ -90,7 +103,7 @@ export async function GET(request: NextRequest) {
       supabase
         .from("order_items")
         .select(
-          "id,product_name,variant_spec,quantity,unit_price,orders!inner(order_no,user_id,order_type),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot),products(series_id,image_url,product_series(name))",
+          "id,product_name,variant_spec,quantity,unit_price,orders!inner(order_no,user_id,order_type),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot,is_budan,photo_storage_path),products(id,series_id,image_url,product_series(name,is_private_bucket))",
         )
         .eq("orders.user_id", memberLink.user_id)
         .eq("orders.order_type", "preorder")
@@ -105,25 +118,52 @@ export async function GET(request: NextRequest) {
     if (error) throw error;
 
     const rows = (data as unknown as ItemRow[] | null) || [];
+
+    // 補單（待歸類）商品還沒有商品圖，拿客人自己上傳的照片簽網址——
+    // 跟「我的訂單」分頁同一個私有 bucket，批次簽好比每筆都 await 快。
+    const budanPhotoPaths = [
+      ...new Set(
+        rows
+          .map((row) => firstOf(row.preorder_item_fulfillments))
+          .filter((fulfillment): fulfillment is FulfillmentRow => Boolean(fulfillment?.is_budan && fulfillment.photo_storage_path))
+          .map((fulfillment) => fulfillment.photo_storage_path as string),
+      ),
+    ];
+    const signedUrlEntries = await Promise.all(
+      budanPhotoPaths.map(async (path) => [path, await createSignedUrl(BUDAN_PHOTO_BUCKET, path, BUDAN_PHOTO_SIGNED_URL_TTL_SECONDS).catch(() => null)] as const),
+    );
+    const signedUrlByPath = new Map(signedUrlEntries);
+
     const items: RemittanceItemInput[] = rows.map((row) => {
       const order = firstOf(row.orders);
       const fulfillment = firstOf(row.preorder_item_fulfillments);
       const product = firstOf(row.products);
+      const series = firstOf(product?.product_series || null);
       const snapshot = fulfillment?.catalog_snapshot;
-      const seriesId = snapshot?.seriesId || product?.series_id || null;
+      const rawSeriesId = snapshot?.seriesId || product?.series_id || null;
+      const rawSeriesName = snapshot?.seriesName || series?.name || "";
+      const { seriesId, seriesName } = resolvePrivateAwareSeriesKey({
+        productId: product?.id || null,
+        seriesId: rawSeriesId,
+        seriesName: rawSeriesName,
+        productName: row.product_name,
+        isPrivateBucket: Boolean(series?.is_private_bucket),
+      });
+      const budanPhotoUrl = fulfillment?.is_budan && fulfillment.photo_storage_path ? signedUrlByPath.get(fulfillment.photo_storage_path) : null;
       return {
         id: row.id,
         seriesId,
-        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
+        seriesName,
         orderNo: order?.order_no || "",
         productName: row.product_name,
         variantSpec: row.variant_spec,
-        imageUrl: snapshot?.imageUrl || product?.image_url || "",
+        imageUrl: snapshot?.imageUrl || product?.image_url || budanPhotoUrl || "",
         unitPrice: Number(row.unit_price || 0),
         quantity: row.quantity,
         status: (fulfillment?.status || "pending") as FulfillmentStatus,
         paidAmount: Number(fulfillment?.paid_amount || 0),
         remittanceId: fulfillment?.remittance_id || null,
+        isBudan: Boolean(fulfillment?.is_budan),
       };
     });
 
@@ -160,6 +200,8 @@ export async function GET(request: NextRequest) {
       deduction: cell.deduction,
       payable: cell.payable,
       state: cell.state as "wait" | "unpaid" | "review" | "paid",
+      paidPortion: cell.paidPortion,
+      isBudanPending: cell.isBudanPending,
     }));
 
     return NextResponse.json({ ok: true, series, banks: bankList, deductionAmount });

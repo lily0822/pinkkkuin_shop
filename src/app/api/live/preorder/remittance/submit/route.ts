@@ -6,7 +6,14 @@ import { LIVESTREAM_BANK_ACCOUNT_KEYS, LIVESTREAM_BANK_ACCOUNT_LABELS, getLivest
 import { notifyAdminCommunityPreorderRemittanceSubmitted } from "@/lib/line/preorder-admin-push";
 import { checkRateLimit, clientIpKey } from "@/lib/auth/rate-limit";
 import { getPreorderRemittanceSettings } from "@/lib/line/preorder-remittance-settings";
-import { buildSeriesCell, groupItemsBySeries, type RemittanceItemInput, type RemittanceRecordInput, type FulfillmentStatus } from "@/lib/line/preorder-remittance-core";
+import {
+  buildSeriesCell,
+  groupItemsBySeries,
+  resolvePrivateAwareSeriesKey,
+  type RemittanceItemInput,
+  type RemittanceRecordInput,
+  type FulfillmentStatus,
+} from "@/lib/line/preorder-remittance-core";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -15,12 +22,13 @@ function isBankKey(value: unknown): value is LivestreamBankAccountKey {
   return typeof value === "string" && (LIVESTREAM_BANK_ACCOUNT_KEYS as string[]).includes(value);
 }
 
-type CatalogProduct = { series_id: string | null; product_series: { name: string } | { name: string }[] | null };
+type CatalogProduct = { id: string; series_id: string | null; product_series: { name: string; is_private_bucket: boolean } | { name: string; is_private_bucket: boolean }[] | null };
 type FulfillmentRow = {
   status: string;
   paid_amount: number;
   remittance_id: string | null;
   catalog_snapshot: { seriesId?: string | null; seriesName?: string | null } | null;
+  is_budan: boolean;
 };
 type ItemRow = {
   id: string;
@@ -97,7 +105,7 @@ export async function POST(request: NextRequest) {
       supabase
         .from("order_items")
         .select(
-          "id,product_name,variant_spec,quantity,unit_price,orders!inner(user_id,order_type),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot),products(series_id,product_series(name))",
+          "id,product_name,variant_spec,quantity,unit_price,orders!inner(user_id,order_type),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot,is_budan),products(id,series_id,product_series(name,is_private_bucket))",
         )
         .eq("orders.user_id", memberLink.user_id)
         .eq("orders.order_type", "preorder")
@@ -113,11 +121,21 @@ export async function POST(request: NextRequest) {
     const items: RemittanceItemInput[] = ((itemRows as unknown as ItemRow[] | null) || []).map((row) => {
       const fulfillment = firstOf(row.preorder_item_fulfillments);
       const product = firstOf(row.products);
+      const series = firstOf(product?.product_series || null);
       const snapshot = fulfillment?.catalog_snapshot;
+      const rawSeriesId = snapshot?.seriesId || product?.series_id || null;
+      const rawSeriesName = snapshot?.seriesName || series?.name || "";
+      const { seriesId, seriesName } = resolvePrivateAwareSeriesKey({
+        productId: product?.id || null,
+        seriesId: rawSeriesId,
+        seriesName: rawSeriesName,
+        productName: row.product_name,
+        isPrivateBucket: Boolean(series?.is_private_bucket),
+      });
       return {
         id: row.id,
-        seriesId: snapshot?.seriesId || product?.series_id || null,
-        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
+        seriesId,
+        seriesName,
         orderNo: "",
         productName: row.product_name,
         variantSpec: row.variant_spec,
@@ -127,6 +145,7 @@ export async function POST(request: NextRequest) {
         status: (fulfillment?.status || "pending") as FulfillmentStatus,
         paidAmount: Number(fulfillment?.paid_amount || 0),
         remittanceId: fulfillment?.remittance_id || null,
+        isBudan: Boolean(fulfillment?.is_budan),
       };
     });
 

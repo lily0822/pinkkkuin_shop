@@ -14,6 +14,7 @@ import { getPreorderRemittanceSettings } from "@/lib/line/preorder-remittance-se
 import {
   buildSeriesCell,
   groupItemsBySeries,
+  resolvePrivateAwareSeriesKey,
   UNASSIGNED_SERIES_ID,
   type RemittanceItemInput,
   type RemittanceRecordInput,
@@ -40,12 +41,13 @@ async function guardBackendRequest(request: NextRequest, mutation = false) {
   return null;
 }
 
-type CatalogProduct = { series_id: string | null; product_series: { name: string } | { name: string }[] | null };
+type CatalogProduct = { id: string; series_id: string | null; product_series: { name: string; is_private_bucket: boolean } | { name: string; is_private_bucket: boolean }[] | null };
 type FulfillmentRow = {
   status: string;
   paid_amount: number;
   remittance_id: string | null;
   catalog_snapshot: { seriesId?: string | null; seriesName?: string | null; imageUrl?: string | null } | null;
+  is_budan: boolean;
 };
 type ItemRow = {
   id: string;
@@ -53,10 +55,18 @@ type ItemRow = {
   variant_spec: string | null;
   quantity: number;
   unit_price: number;
-  orders: { order_no: string; user_id: string | null } | { order_no: string; user_id: string | null }[] | null;
+  orders: { order_no: string; user_id: string | null; unbound_customer_name: string | null } | { order_no: string; user_id: string | null; unbound_customer_name: string | null }[] | null;
   preorder_item_fulfillments: FulfillmentRow | FulfillmentRow[] | null;
   products: CatalogProduct | CatalogProduct[] | null;
 };
+
+// 沒有綁定 LINE 的客人（老闆娘用「幫客人補單」直接打名字建立，沒有
+// user_id）要用一個穩定的合成 key 分組——同一個打字名字可能橫跨好幾張
+// 訂單（例如補了好幾次單），用「unbound:姓名」當 key 把它們合併成同一張
+// 客人卡，之後「綁定LINE」會把這個名字底下所有訂單一次轉過去。
+function unboundCustomerKey(name: string): string {
+  return `unbound:${name}`;
+}
 type RemittanceDbRow = {
   id: string;
   user_id: string;
@@ -102,10 +112,9 @@ export async function GET(request: NextRequest) {
       supabase
         .from("order_items")
         .select(
-          "id,product_name,variant_spec,quantity,unit_price,orders!inner(order_no,user_id),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot),products(series_id,product_series(name))",
+          "id,product_name,variant_spec,quantity,unit_price,orders!inner(order_no,user_id,unbound_customer_name),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot,is_budan),products(id,series_id,product_series(name,is_private_bucket))",
         )
         .eq("orders.order_type", "preorder")
-        .not("orders.user_id", "is", null)
         .is("orders.preorder_deleted_at", null)
         .limit(5000),
       supabase.from("preorder_remittances").select("*").order("created_at", { ascending: false }).limit(1000),
@@ -117,20 +126,37 @@ export async function GET(request: NextRequest) {
 
     // user_id → 這個客人涉及的所有商品（跨訂單），先分組，再各自依系列
     // 分組一次——跟 buildSeriesCell 要的輸入形狀一致（核心函式本身不管
-    // 「哪個客人」，只管「一組商品＋一組申報」）。
+    // 「哪個客人」，只管「一組商品＋一組申報」）。沒有 user_id、只有
+    // 老闆娘手動打字建立的「沒連LINE」客人，改用 unboundCustomerKey() 這個
+    // 合成 key 分組——跟有綁定的客人一樣可以在這頁看到、只是不能自己
+    // 申報匯款（沒有登入權限），要老闆娘先幫忙「綁定LINE」。
     const itemsByCustomer = new Map<string, RemittanceItemInput[]>();
+    const unboundNameByCustomerKey = new Map<string, string>();
     const rows = (itemRows as unknown as ItemRow[] | null) || [];
     for (const row of rows) {
       const order = firstOf(row.orders);
-      const userId = order?.user_id;
-      if (!userId) continue;
+      const userId = order?.user_id || null;
+      const unboundName = !userId ? order?.unbound_customer_name?.trim() || "" : "";
+      if (!userId && !unboundName) continue;
+      const customerKey = userId || unboundCustomerKey(unboundName);
+      if (!userId) unboundNameByCustomerKey.set(customerKey, unboundName);
       const fulfillment = firstOf(row.preorder_item_fulfillments);
       const product = firstOf(row.products);
+      const series = firstOf(product?.product_series || null);
       const snapshot = fulfillment?.catalog_snapshot;
+      const rawSeriesId = snapshot?.seriesId || product?.series_id || null;
+      const rawSeriesName = snapshot?.seriesName || series?.name || "";
+      const { seriesId, seriesName } = resolvePrivateAwareSeriesKey({
+        productId: product?.id || null,
+        seriesId: rawSeriesId,
+        seriesName: rawSeriesName,
+        productName: row.product_name,
+        isPrivateBucket: Boolean(series?.is_private_bucket),
+      });
       const input: RemittanceItemInput = {
         id: row.id,
-        seriesId: snapshot?.seriesId || product?.series_id || null,
-        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
+        seriesId,
+        seriesName,
         orderNo: order?.order_no || "",
         productName: row.product_name,
         variantSpec: row.variant_spec,
@@ -140,9 +166,10 @@ export async function GET(request: NextRequest) {
         status: (fulfillment?.status || "pending") as FulfillmentStatus,
         paidAmount: Number(fulfillment?.paid_amount || 0),
         remittanceId: fulfillment?.remittance_id || null,
+        isBudan: Boolean(fulfillment?.is_budan),
       };
-      if (!itemsByCustomer.has(userId)) itemsByCustomer.set(userId, []);
-      itemsByCustomer.get(userId)!.push(input);
+      if (!itemsByCustomer.has(customerKey)) itemsByCustomer.set(customerKey, []);
+      itemsByCustomer.get(customerKey)!.push(input);
     }
 
     const remittancesByCustomer = new Map<string, RemittanceRecordInput[]>();
@@ -171,10 +198,13 @@ export async function GET(request: NextRequest) {
       remittancesByCustomer.get(row.user_id)!.push(record);
     }
 
-    const customerIds = [...itemsByCustomer.keys()];
+    // itemsByCustomer 的 key 對有綁定的客人是真的 user_id（uuid），對沒
+    // 綁定的客人是 unboundCustomerKey() 合成出來的字串——後面查
+    // member_line_accounts 只能拿真的 uuid 去查，不然整條 in() 查詢會出錯。
+    const boundCustomerIds = [...itemsByCustomer.keys()].filter((id) => !id.startsWith("unbound:"));
     const lineUserIdByUserId = new Map<string, string>();
-    if (customerIds.length) {
-      const { data: links } = await supabase.from("member_line_accounts").select("user_id,line_user_id").in("user_id", customerIds);
+    if (boundCustomerIds.length) {
+      const { data: links } = await supabase.from("member_line_accounts").select("user_id,line_user_id").in("user_id", boundCustomerIds);
       (links || []).forEach((link) => lineUserIdByUserId.set(link.user_id as string, link.line_user_id as string));
     }
     const lineUserIds = [...new Set([...lineUserIdByUserId.values()])];
@@ -192,6 +222,7 @@ export async function GET(request: NextRequest) {
       customerId: string;
       customerName: string;
       customerSub: string;
+      unbound: boolean;
       seriesId: string;
       seriesName: string;
       seriesDeadline: string | null;
@@ -203,6 +234,8 @@ export async function GET(request: NextRequest) {
       payable: number;
       state: string;
       hadRejected: boolean;
+      paidPortion: number;
+      isBudanPending: boolean;
       remittances: Array<{
         id: string;
         status: string;
@@ -220,9 +253,13 @@ export async function GET(request: NextRequest) {
     }> = [];
 
     for (const [customerId, customerItems] of itemsByCustomer) {
+      const isUnbound = customerId.startsWith("unbound:");
       const lineUserId = lineUserIdByUserId.get(customerId);
       const binding = lineUserId ? bindingLabels.get(lineUserId) : undefined;
-      const customerName = binding?.value || "（尚未綁定）";
+      // 「沒連LINE」的客人固定顯示老闆娘當初打的名字，不是「（尚未
+      // 綁定）」——那個文字是給「有 user_id 但 community_line_identities
+      // 查不到暱稱」這種另一種邊界情況用的，兩者語意不一樣。
+      const customerName = isUnbound ? unboundNameByCustomerKey.get(customerId) || "（未命名客人）" : binding?.value || "（尚未綁定）";
       const customerSub = binding?.type === "ig" ? "IG" : "LINE";
       const customerRemittances = remittancesByCustomer.get(customerId) || [];
       const grouped = groupItemsBySeries(customerItems);
@@ -234,6 +271,7 @@ export async function GET(request: NextRequest) {
           customerId,
           customerName,
           customerSub,
+          unbound: isUnbound,
           seriesId: cell.seriesId,
           seriesName: meta?.name || cell.seriesName,
           seriesDeadline: meta?.deadline || null,
@@ -245,6 +283,8 @@ export async function GET(request: NextRequest) {
           payable: cell.payable,
           state: cell.state,
           hadRejected: cell.hadRejected,
+          paidPortion: cell.paidPortion,
+          isBudanPending: cell.isBudanPending,
           remittances: cell.remittances.map((r) => ({
             id: r.id,
             status: r.status,
@@ -362,7 +402,7 @@ async function handleManualRegister(body: Record<string, unknown>) {
       supabase
         .from("order_items")
         .select(
-          "id,product_name,variant_spec,quantity,unit_price,orders!inner(user_id,order_type),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot),products(series_id,product_series(name))",
+          "id,product_name,variant_spec,quantity,unit_price,orders!inner(user_id,order_type),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot,is_budan),products(id,series_id,product_series(name,is_private_bucket))",
         )
         .eq("orders.user_id", userId)
         .eq("orders.order_type", "preorder")
@@ -377,19 +417,29 @@ async function handleManualRegister(body: Record<string, unknown>) {
       variant_spec: string | null;
       quantity: number;
       unit_price: number;
-      preorder_item_fulfillments: { status: string; paid_amount: number; remittance_id: string | null; catalog_snapshot: { seriesId?: string | null; seriesName?: string | null } | null } | { status: string; paid_amount: number; remittance_id: string | null; catalog_snapshot: { seriesId?: string | null; seriesName?: string | null } | null }[] | null;
-      products: { series_id: string | null; product_series: { name: string } | { name: string }[] | null } | { series_id: string | null; product_series: { name: string } | { name: string }[] | null }[] | null;
+      preorder_item_fulfillments: { status: string; paid_amount: number; remittance_id: string | null; catalog_snapshot: { seriesId?: string | null; seriesName?: string | null } | null; is_budan: boolean } | { status: string; paid_amount: number; remittance_id: string | null; catalog_snapshot: { seriesId?: string | null; seriesName?: string | null } | null; is_budan: boolean }[] | null;
+      products: { id: string; series_id: string | null; product_series: { name: string; is_private_bucket: boolean } | { name: string; is_private_bucket: boolean }[] | null } | { id: string; series_id: string | null; product_series: { name: string; is_private_bucket: boolean } | { name: string; is_private_bucket: boolean }[] | null }[] | null;
     };
     type ManualRemittanceRow = { id: string; status: string; series_breakdown: { id?: string; deduction?: number }[] | null; deduction_amount: number | null };
 
     const items: RemittanceItemInput[] = ((itemRows as unknown as ManualItemRow[] | null) || []).map((row) => {
       const fulfillment = firstOf(row.preorder_item_fulfillments);
       const product = firstOf(row.products);
+      const series = firstOf(product?.product_series || null);
       const snapshot = fulfillment?.catalog_snapshot;
+      const rawSeriesId = snapshot?.seriesId || product?.series_id || null;
+      const rawSeriesName = snapshot?.seriesName || series?.name || "";
+      const { seriesId, seriesName } = resolvePrivateAwareSeriesKey({
+        productId: product?.id || null,
+        seriesId: rawSeriesId,
+        seriesName: rawSeriesName,
+        productName: row.product_name,
+        isPrivateBucket: Boolean(series?.is_private_bucket),
+      });
       return {
         id: row.id,
-        seriesId: snapshot?.seriesId || product?.series_id || null,
-        seriesName: snapshot?.seriesName || firstOf(product?.product_series || null)?.name || "",
+        seriesId,
+        seriesName,
         orderNo: "",
         productName: row.product_name,
         variantSpec: row.variant_spec,
@@ -399,6 +449,7 @@ async function handleManualRegister(body: Record<string, unknown>) {
         status: (fulfillment?.status || "pending") as FulfillmentStatus,
         paidAmount: Number(fulfillment?.paid_amount || 0),
         remittanceId: fulfillment?.remittance_id || null,
+        isBudan: Boolean(fulfillment?.is_budan),
       };
     });
 

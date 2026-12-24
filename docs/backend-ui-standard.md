@@ -203,6 +203,18 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
 
 - `.req`：必填欄位標籤後面的紅色星號（`<span class="req">*</span>`）。
 
+- 必填欄位驗證（2026-12-24 預購補單新增）：提交按鈕永遠不 `disabled`，
+  點了才檢查──沒填的欄位加 `.pwbd-field.err`（或同等的欄位包一層
+  `.field` 容器＋`.err`）讓輸入框變紅框、底下跟著一行 `.field-err-text`
+  寫「XXX為必填」（持續顯示到改對為止，不要動畫）；點擊當下再對整個
+  表格／卡片群組套一次性的 `.field-shake`（抖動＋紅框，`setTimeout`
+  約 450ms 後移除 class），讓老闆娘一眼看到「按了但哪裡沒填」。勾選類
+  批次操作（例如「歸類勾選的商品」）如果完全沒勾，不要走這組驗證，
+  改用 `showToast('請先勾選要歸類的商品', 'error')` 這種提示。範例：
+  `.backend-product-publish/lily-backend.html` 的「客人補單」分頁、
+  「＋幫客人補單」「綁定LINE」兩個視窗。之後新頁面缺必填驗證就沿用
+  這組 class，不要另外做一套。
+
 - `.tabs`/`.tab`：分頁籤。
 - `.seg`：近期/長期這類二選一分段切換。
 - `.field`：`<label class="lbl">`＋輸入框＋`.hint`（可選，`.hint.err`

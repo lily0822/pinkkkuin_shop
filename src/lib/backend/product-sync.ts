@@ -721,6 +721,11 @@ export type BackendProductListItem = {
   variants: { id: string; spec: string; price: number; costPrice: number; originalPrice?: number; quantity: number | null; link: string; visible: boolean; originalPriceJpy?: number }[];
   createdAt: string;
   updatedAt: string;
+  // 補單（preorder_budan）建出來的隱藏商品才有這兩個欄位：scopeOrderId
+  // 是哪張補單訂單生出來的，scopeCustomerName 是那張訂單的客人名稱
+  // （後台「預購系列與商品管理」顯示「補單・{客人名稱}」標籤用）。
+  scopeOrderId?: string;
+  scopeCustomerName?: string;
 };
 
 type RawProductRow = {
@@ -744,6 +749,7 @@ type RawProductRow = {
   status: string | null;
   created_at: string | null;
   updated_at: string | null;
+  scope_order_id?: string | null;
   product_variants: { id: string; legacy_id: string | null; spec: string | null; price: number | null; cost_price?: number | null; original_price?: number | null; stock_quantity: number | null; product_url: string | null; is_visible?: boolean | null; original_price_jpy?: number | null }[] | null;
   product_images: { id: string; public_id: string | null; secure_url: string | null; sort_order: number | null; is_primary: boolean | null; variant_id: string | null }[] | null;
   product_categories: { categories: { id: string; legacy_id: string | null } | null }[] | null;
@@ -810,6 +816,7 @@ function mapProductRow(row: RawProductRow, productType: BackendProductType): Bac
     variants,
     createdAt: row.created_at || "",
     updatedAt: row.updated_at || "",
+    scopeOrderId: row.scope_order_id || undefined,
   };
 }
 
@@ -1005,7 +1012,7 @@ export async function listBackendProducts(productType: BackendProductType, legac
   const supabase = createSupabaseServiceClient();
 
   for (const select of [
-    ...(productType === "preorder" ? [withVariantJpy(PRODUCT_LIST_SELECT_WITH_VARIANT_VISIBLE) + ",preorder_sort_order"] : []),
+    ...(productType === "preorder" ? [withVariantJpy(PRODUCT_LIST_SELECT_WITH_VARIANT_VISIBLE) + ",preorder_sort_order,scope_order_id"] : []),
     ...(productType === "stock" ? [withVariantJpy(PRODUCT_LIST_SELECT_WITH_JPY_PRICE)] : []),
     ...(productType === "preorder" ? [PRODUCT_LIST_SELECT_WITH_VARIANT_VISIBLE + ",preorder_sort_order"] : []),
     ...(productType === "preorder" ? [PRODUCT_LIST_SELECT_WITH_JPY_PRICE + ",preorder_sort_order"] : []),
@@ -1024,9 +1031,37 @@ export async function listBackendProducts(productType: BackendProductType, legac
     const { data, error } = await query
       .order("created_at", { ascending: false })
       .returns<RawProductRow[]>();
-    if (!error) return (data || []).map((row) => mapProductRow(row, productType));
+    if (!error) {
+      const items = (data || []).map((row) => mapProductRow(row, productType));
+      if (productType === "preorder") await attachBudanScopeCustomerNames(supabase, items);
+      return items;
+    }
     if (!isMissingColumnError(error)) throw error;
   }
 
   return [];
+}
+
+// 補單（preorder_budan）建出來的隱藏商品才有 scopeOrderId，後台「預購
+// 系列與商品管理」要顯示「補單・{客人名稱}」標籤——這裡額外查一次
+// orders 拿客人名稱，刻意跟上面的商品 select 分開、包在 try/catch：
+// 就算這段查詢失敗（例如環境還沒套用 budan migration、scope_order_id
+// 欄位不存在，這層 select 根本不會選到它，orderIds 永遠是空陣列），
+// 也不能連累商品列表本身讀不出來，失敗就讓這些商品沒有客人名稱可顯示。
+async function attachBudanScopeCustomerNames(
+  supabase: ReturnType<typeof createSupabaseServiceClient>,
+  items: BackendProductListItem[],
+): Promise<void> {
+  const orderIds = [...new Set(items.map((item) => item.scopeOrderId).filter((id): id is string => Boolean(id)))];
+  if (!orderIds.length) return;
+  try {
+    const { data, error } = await supabase.from("orders").select("id,customer_name").in("id", orderIds);
+    if (error) return;
+    const nameById = new Map((data || []).map((row) => [row.id as string, (row.customer_name as string | null) || ""]));
+    items.forEach((item) => {
+      if (item.scopeOrderId) item.scopeCustomerName = nameById.get(item.scopeOrderId) || undefined;
+    });
+  } catch {
+    // 查不到客人名稱不影響商品列表本身。
+  }
 }

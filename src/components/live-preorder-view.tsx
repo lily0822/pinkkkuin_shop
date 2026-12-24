@@ -37,6 +37,7 @@ type MineItem = {
   statusLabel: string;
   statusTone: string;
   payStatus: PayStatus | null;
+  isBudan: boolean;
   productName: string;
   variantSpec: string | null;
   seriesName: string;
@@ -45,6 +46,36 @@ type MineItem = {
   unitPrice: number;
   cancellable: boolean;
 };
+
+// ----- 補單＆私人訂單（上傳照片補單）-----
+type BudanRow = {
+  key: string;
+  draftId: string | null;
+  imageFile: File | null;
+  uploadedFile: File | null;
+  quantity: number;
+  unitPrice: string;
+};
+
+const BUDAN_MAX_ROWS = 20;
+const BUDAN_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const BUDAN_ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const BUDAN_PHOTO_UPLOAD_CONCURRENCY = 3;
+
+function emptyBudanRow(): BudanRow {
+  return { key: crypto.randomUUID(), draftId: null, imageFile: null, uploadedFile: null, quantity: 1, unitPrice: "" };
+}
+
+function DraftBudanPhoto({ file }: { file: File }) {
+  const [preview, setPreview] = useState<string | null>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  // eslint-disable-next-line @next/next/no-img-element
+  return preview ? <img src={preview} alt="" className="h-full w-full object-cover" /> : null;
+}
 
 // 匯款分頁改成以系列為單位（第13輪後的新一輪改版）：客人勾的是一整個
 // 系列，不是單一商品——同一個客人在同一個系列底下的商品（可能跨好幾張
@@ -61,6 +92,8 @@ type PaySeriesItem = {
   quantity: number;
   status: string;
   dim: boolean;
+  payStatus: "unpaid" | "review" | "paid";
+  isBudan: boolean;
 };
 
 type PaySeries = {
@@ -72,6 +105,14 @@ type PaySeries = {
   deduction: number;
   payable: number;
   state: PaySeriesState;
+  // 這個系列之前已經匯款核准過的淨額（扣過一次賣貨便預留）。系列狀態
+  // 可能因為又補了新商品進來變回「尚未匯款」，這筆錢不會算在 payable
+  // 裡，只能靠這個欄位另外加回「已匯款」分頁的加總，不然錢會憑空消失。
+  paidPortion: number;
+  // 這一格是固定的「補單（待歸類）」分組——一定全部都是還沒被老闆娘
+  // 歸類的補單商品，顯示「老闆娘確認補單後，才能匯款」而不是一般的
+  // 「還有 X 件搶購中」提示。
+  isBudanPending: boolean;
 };
 
 // 我的訂單／匯款這兩個分頁的金額一律顯示成「530$」（數字在前、$ 在
@@ -123,6 +164,8 @@ const STATUS_TONE_STYLE: Record<string, { background: string; borderColor: strin
   pending: { background: "#eef0f4", borderColor: "#d7dbe3", color: "#6b7280" },
   done: { background: "#e9f8ef", borderColor: "#8fd3ae", color: "#2f6b48" },
   cancelled: { background: "#ffe9e9", borderColor: "#f0a5a5", color: "#b3443f" },
+  // 補單還沒歸類、顯示「待採購」的那個狀態 pill，照模板 .p-budan 的配色。
+  budan: { background: "#fffbeb", borderColor: "#fcd34d", color: "#b45309" },
 };
 
 function money(n: number): string {
@@ -270,6 +313,18 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [photoPreview, setPhotoPreview] = useState<PhotoPreview | null>(null);
   const dragRef = useRef<{ startX: number; scrollLeft: number; moved: boolean } | null>(null);
+
+  // ----- 補單＆私人訂單（上傳照片補單）-----
+  const [budanOpen, setBudanOpen] = useState(false);
+  const [budanRows, setBudanRows] = useState<BudanRow[]>([emptyBudanRow()]);
+  const [budanSubmitting, setBudanSubmitting] = useState(false);
+  const [budanUploadProgress, setBudanUploadProgress] = useState<{ done: number; total: number } | null>(null);
+  const [budanError, setBudanError] = useState("");
+  const [budanShowPriceErrors, setBudanShowPriceErrors] = useState(false);
+  const [budanOkMessage, setBudanOkMessage] = useState("");
+  const budanFileInputRef = useRef<HTMLInputElement>(null);
+  const budanPendingRowKeyRef = useRef<string | null>(null);
+  const budanSubmittingRef = useRef(false);
 
   function showToast(text: string) {
     setToast(text);
@@ -438,6 +493,174 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
     return true;
   }
 
+  // ----- 補單＆私人訂單：上傳照片補單（照連線下單同一套做法，但沒有
+  // 圈選商品、沒有扭蛋勾選）-----
+  function updateBudanRow(key: string, patch: Partial<BudanRow>) {
+    setBudanRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+  }
+
+  async function uploadBudanRowPhoto(key: string, file: File) {
+    // 跟連線下單一樣：先把客人自己這台裝置產生的 key 當成暫存列 id，
+    // 就算網路回應掉了，之後重試也沿用同一個 id/路徑，不會重複建列。
+    updateBudanRow(key, { draftId: key });
+    const form = new FormData();
+    form.append("token", token);
+    form.append("file", file);
+    form.append("draftId", key);
+    form.append("preview", "none");
+    const response = await fetch("/api/live/preorder/budan/photo", { method: "POST", body: form });
+    const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; id?: string } | null;
+    if (!response.ok || !result?.ok || result.id !== key) throw new Error(result?.error || "照片上傳失敗，請稍後再試。");
+    updateBudanRow(key, { uploadedFile: file });
+    setBudanUploadProgress((progress) => progress && { ...progress, done: progress.done + 1 });
+  }
+
+  function handlePickBudanPhotoClick(key: string) {
+    budanPendingRowKeyRef.current = key;
+    budanFileInputRef.current?.click();
+  }
+
+  function handleBudanFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files || []);
+    const key = budanPendingRowKeyRef.current;
+    event.target.value = "";
+    budanPendingRowKeyRef.current = null;
+    if (!files.length || !key || budanSubmittingRef.current) return;
+
+    const invalidNotes: string[] = [];
+    const validFiles: File[] = [];
+    files.forEach((file) => {
+      if (!BUDAN_ALLOWED_IMAGE_TYPES.includes(file.type)) {
+        invalidNotes.push(`「${file.name}」格式不支援`);
+      } else if (file.size > BUDAN_MAX_IMAGE_BYTES) {
+        invalidNotes.push(`「${file.name}」超過5MB`);
+      } else {
+        validFiles.push(file);
+      }
+    });
+
+    if (!validFiles.length) {
+      setBudanError(`${invalidNotes.join("、")}，沒有加入。圖片格式只接受 JPG、PNG、WebP，大小不能超過 5MB。`);
+      return;
+    }
+
+    const [firstFile, ...restFiles] = validFiles;
+    setBudanRows((prev) => {
+      const index = prev.findIndex((row) => row.key === key);
+      if (index < 0) return prev;
+      const availableSlots = Math.max(0, BUDAN_MAX_ROWS - prev.length);
+      const extraCount = Math.min(restFiles.length, availableSlots);
+      const overflowCount = restFiles.length - extraCount;
+
+      const noticeParts: string[] = [];
+      if (invalidNotes.length) noticeParts.push(`${invalidNotes.join("、")}格式或大小不符，沒有加入`);
+      if (overflowCount > 0) noticeParts.push(`最多 ${BUDAN_MAX_ROWS} 個商品，多的 ${overflowCount} 張照片沒有加入`);
+      setBudanError(noticeParts.length ? `${noticeParts.join("；")}。` : "");
+
+      const newRows = restFiles.slice(0, extraCount).map((file) => ({ ...emptyBudanRow(), imageFile: file }));
+      const next = [...prev];
+      next[index] = { ...next[index], imageFile: firstFile, draftId: null, uploadedFile: null };
+      next.splice(index + 1, 0, ...newRows);
+      return next;
+    });
+  }
+
+  function removeBudanStagedPhoto(key: string) {
+    const draftId = budanRows.find((row) => row.key === key)?.draftId;
+    if (draftId) fetch(`/api/live/preorder/budan/photo?token=${encodeURIComponent(token)}&id=${encodeURIComponent(draftId)}`, { method: "DELETE" }).catch(() => {});
+  }
+
+  function handleEraseBudanRow(key: string) {
+    removeBudanStagedPhoto(key);
+    const cleared = emptyBudanRow();
+    setBudanRows((prev) => prev.map((row) => (row.key === key ? cleared : row)));
+  }
+
+  function handleRemoveBudanRow(key: string) {
+    if (budanRows.length <= 1) return;
+    removeBudanStagedPhoto(key);
+    setBudanRows((prev) => prev.filter((row) => row.key !== key));
+  }
+
+  function handleAddBudanRow() {
+    setBudanRows((prev) => (prev.length >= BUDAN_MAX_ROWS ? prev : [...prev, emptyBudanRow()]));
+  }
+
+  function openBudan() {
+    if (!handleOpenComposerGate()) return;
+    setBudanOkMessage("");
+    setBudanError("");
+    setBudanOpen(true);
+  }
+
+  function closeBudan() {
+    setBudanOpen(false);
+  }
+
+  const budanFilledRows = budanRows.filter((row) => row.imageFile);
+  const budanTotalQuantity = budanFilledRows.reduce((sum, row) => sum + row.quantity, 0);
+  const budanTotalAmount = budanFilledRows.reduce((sum, row) => sum + row.quantity * (Number(row.unitPrice) || 0), 0);
+  const budanMissingPriceCount = budanFilledRows.filter((row) => !Number(row.unitPrice)).length;
+
+  async function handleSubmitBudan() {
+    if (budanSubmittingRef.current) return;
+    setBudanShowPriceErrors(true);
+    setBudanError("");
+    if (!budanFilledRows.length) return;
+    if (budanMissingPriceCount > 0) return;
+
+    budanSubmittingRef.current = true;
+    setBudanSubmitting(true);
+    try {
+      const uploads = budanRows.flatMap((row) =>
+        row.imageFile && (row.imageFile !== row.uploadedFile || !row.draftId) ? [{ key: row.key, photo: row.imageFile }] : [],
+      );
+      if (uploads.length) setBudanUploadProgress({ done: 0, total: uploads.length });
+      for (let index = 0; index < uploads.length; index += BUDAN_PHOTO_UPLOAD_CONCURRENCY) {
+        const group = uploads.slice(index, index + BUDAN_PHOTO_UPLOAD_CONCURRENCY);
+        const results = await Promise.allSettled(group.map(({ key, photo }) => uploadBudanRowPhoto(key, photo)));
+        const failed = results.findIndex((result) => result.status === "rejected");
+        if (failed !== -1) {
+          const result = results[failed] as PromiseRejectedResult;
+          setBudanError(result.reason instanceof Error ? result.reason.message : "上傳失敗，請重新送出。");
+          return;
+        }
+      }
+      setBudanUploadProgress(null);
+
+      // 用 row.key 當 draftId 送出：上傳成功時一定是拿 row.key 當暫存列
+      // id（見 uploadBudanRowPhoto），不用等 React state 更新完成才讀
+      // draftId，少一層非同步時序風險。
+      const items = budanFilledRows.map((row) => ({
+        draftId: row.key,
+        quantity: row.quantity,
+        unitPrice: Number(row.unitPrice) || 0,
+      }));
+      const response = await fetch("/api/live/preorder/budan/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, items }),
+      });
+      const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!response.ok || !result?.ok) {
+        setBudanError(result?.error || "送出失敗，請稍後再試一次。");
+        return;
+      }
+
+      setBudanRows([emptyBudanRow()]);
+      setBudanShowPriceErrors(false);
+      setBudanOpen(false);
+      setBudanOkMessage(`已送出 ${items.length} 個補單商品，老闆娘確認後會出現在「我的訂單」的系列裡。`);
+      loadBootstrap();
+    } catch {
+      setBudanError("送出失敗，請稍後再試一次。");
+    } finally {
+      budanSubmittingRef.current = false;
+      setBudanUploadProgress(null);
+      setBudanSubmitting(false);
+    }
+  }
+
   // ----- 系列橫向滑動（C 項）-----
   // 觸控（手指/觸控筆）完全交給瀏覽器原生橫向捲動——原來這裡用 JS
   // pointermove 手動改 scrollLeft，手機上沒有原生慣性、又同時設了
@@ -564,11 +787,17 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const checkedTotal = paySeries
     .filter((series) => series.state === "unpaid" && checkedSeriesIds.has(series.id))
     .reduce((sum, series) => sum + series.payable, 0);
-  // 「還不能匯款」的系列應匯金額還是待定，不計入任何分類的總額。
+  // 「還不能匯款」的系列應匯金額還是待定，不計入任何分類的總額。同一個
+  // 系列可能一部分之前已經匯款核准過（paidPortion）、一部分是新補進來
+  // 還沒匯款（payable，這時 state 會是 'unpaid'）——「已匯款」跟「全部」
+  // 這兩個分類的加總要把 paidPortion 併進去，不然那筆已經核准的錢會因
+  // 為系列目前顯示「尚未匯款」而憑空消失。
   const payBucketTotal = (status: "all" | PayStatus) =>
-    paySeries
-      .filter((series) => series.state !== "wait" && (status === "all" || series.state === status))
-      .reduce((sum, series) => sum + series.payable, 0);
+    paySeries.filter((series) => series.state !== "wait").reduce((sum, series) => {
+      if (status === "all") return sum + series.payable + series.paidPortion;
+      if (status === "paid") return sum + (series.state === "paid" ? series.payable : series.paidPortion);
+      return sum + (series.state === status ? series.payable : 0);
+    }, 0);
 
   function goToPayForm() {
     if (checkedTotal <= 0) return;
@@ -721,8 +950,156 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
               </button>
             </div>
 
-            {tab === "preorder" ? (
+            <input ref={budanFileInputRef} type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={handleBudanFileChange} />
+
+            {tab === "preorder" && budanOpen ? (
               <section className="space-y-3">
+                <button type="button" onClick={closeBudan} className="bg-transparent p-0 text-left text-xs font-bold text-gray-500">
+                  ← 回預購
+                </button>
+                <div className="space-y-0.5 rounded-xl bg-[#fffbeb] px-3 py-2 text-xs font-bold leading-relaxed text-[#b45309]">
+                  <p>1. 可一次上傳多張照片，一張照片＝一個商品</p>
+                  <p>2. 每個商品填數量和單價</p>
+                  <p>3. 送出後老闆娘會幫你確認，價格有可能調整</p>
+                </div>
+
+                <div className="space-y-3">
+                  {budanRows.map((row) => {
+                    const priceMissing = budanShowPriceErrors && row.imageFile && !Number(row.unitPrice);
+                    return (
+                      <div key={row.key} className="grid grid-cols-[56px_1fr_26px] items-start gap-2 rounded-2xl border-2 border-[#ffe2d9] bg-white p-2">
+                        <button
+                          type="button"
+                          onClick={() => handlePickBudanPhotoClick(row.key)}
+                          aria-label={row.imageFile ? "重新選擇這一列的照片" : "選擇照片，可一次選多張"}
+                          className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-[#e5739b] bg-[#fff5f8] text-2xl font-normal leading-none text-[#e5739b]"
+                        >
+                          {row.imageFile ? <DraftBudanPhoto file={row.imageFile} /> : "+"}
+                        </button>
+
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center overflow-hidden rounded-lg border border-[#ffe2d9]">
+                              <button
+                                type="button"
+                                disabled={row.quantity <= 1}
+                                onClick={() => updateBudanRow(row.key, { quantity: Math.max(1, row.quantity - 1) })}
+                                className="h-7 w-7 text-sm font-bold text-[#e5739b] disabled:opacity-40"
+                              >
+                                －
+                              </button>
+                              <b className="w-7 text-center text-xs font-bold text-penguin-gray">{row.quantity}</b>
+                              <button
+                                type="button"
+                                onClick={() => updateBudanRow(row.key, { quantity: Math.min(99, row.quantity + 1) })}
+                                className="h-7 w-7 text-sm font-bold text-[#e5739b]"
+                              >
+                                ＋
+                              </button>
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-xs text-penguin-gray">
+                              $
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="單價"
+                                value={row.unitPrice}
+                                onChange={(event) => updateBudanRow(row.key, { unitPrice: event.target.value.replace(/\D/g, "").slice(0, 7) })}
+                                className={`h-7 w-[70px] rounded-lg border-2 px-1.5 text-right text-xs font-bold text-penguin-gray outline-none ${priceMissing ? "border-red-500" : "border-[#ffe2d9]"}`}
+                              />
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-end">
+                            <span className="text-xs font-bold text-gray-400">小計 {moneyFront(row.quantity * (Number(row.unitPrice) || 0))}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleEraseBudanRow(row.key)}
+                            aria-label="清空這一列"
+                            title="清空這一列"
+                            className="flex h-[26px] w-[26px] items-center justify-center rounded-lg border border-[#bfe3cc] bg-[#e4f4ea] text-[#1f7a45]"
+                          >
+                            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                              <path d="M16.2 3.6l4.2 4.2a1.6 1.6 0 010 2.3L11 19.5H6.2l-2.6-2.6a1.6 1.6 0 010-2.3L13.9 3.6a1.6 1.6 0 012.3 0zM9.3 19.5h11.2v1.5H9.3z" fill="currentColor" />
+                            </svg>
+                          </button>
+                          {budanRows.length > 1 ? (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveBudanRow(row.key)}
+                              aria-label="刪除這一列"
+                              title="刪除這一列"
+                              className="flex h-[26px] w-[26px] items-center justify-center rounded-lg border border-[#f4c4c4] bg-[#fde8e8] text-[#b3302f]"
+                            >
+                              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                                <path d="M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z" fill="currentColor" />
+                              </svg>
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {budanRows.length < BUDAN_MAX_ROWS ? (
+                    <button type="button" onClick={handleAddBudanRow} className="h-[30px] shrink-0 rounded-lg border border-dashed border-[#e5739b] px-3 text-xs font-bold text-[#e5739b]">
+                      + 一個商品
+                    </button>
+                  ) : null}
+                  <span className="ml-auto text-xs font-bold text-penguin-gray">
+                    共 {budanTotalQuantity} 件　預估 {moneyFront(budanTotalAmount)}
+                  </span>
+                </div>
+
+                {budanShowPriceErrors && !budanFilledRows.length ? <p className="text-xs font-bold text-red-600">請至少上傳一張照片</p> : null}
+                {budanShowPriceErrors && budanFilledRows.length > 0 && budanMissingPriceCount > 0 ? (
+                  <p className="text-xs font-bold text-red-600">還有 {budanMissingPriceCount} 樣沒填單價</p>
+                ) : null}
+                {budanError ? <p role="alert" className="text-xs font-bold text-red-600">{budanError}</p> : null}
+
+                <button
+                  type="button"
+                  onClick={handleSubmitBudan}
+                  disabled={budanSubmitting}
+                  aria-live="polite"
+                  className="h-12 w-full rounded-full bg-[#ff8fb3] text-base font-black text-white shadow-md disabled:cursor-wait disabled:opacity-60"
+                >
+                  {budanUploadProgress ? `上傳照片 ${budanUploadProgress.done} / ${budanUploadProgress.total}` : budanSubmitting ? "送出中..." : "送出補單"}
+                </button>
+              </section>
+            ) : null}
+
+            {tab === "preorder" && !budanOpen ? (
+              <section className="space-y-3">
+                {budanOkMessage ? (
+                  <div className="rounded-2xl border-[1.5px] border-[#86efac] bg-[#ecfdf3] px-3 py-2.5 text-sm font-bold text-[#15803d]">{budanOkMessage}</div>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={openBudan}
+                  className="flex w-full items-stretch gap-2.5 rounded-2xl border-2 border-dashed border-[#ff8fb3] bg-[#fff5f8] px-3 py-2.5 text-left"
+                >
+                  <span className="flex aspect-square shrink-0 items-center justify-center self-stretch rounded-xl border-2 border-[#ff8fb3] bg-[#ffe9f1] text-[28px] font-normal leading-none text-[#ff8fb3]">
+                    +
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+                    <span className="flex items-center justify-between gap-2 leading-tight">
+                      <b className="block text-sm font-black text-penguin-gray">補單&amp;私人訂單</b>
+                      <span className="shrink-0 whitespace-nowrap rounded-full bg-[#d9467e] px-2.5 py-0.5 text-xs font-black text-white shadow-[0_2px_6px_rgba(217,70,126,0.35)]">
+                        補單去 →
+                      </span>
+                    </span>
+                    <span className="block whitespace-nowrap text-xs font-bold leading-snug text-gray-500">經闆娘同意才可以補單</span>
+                    <span className="block whitespace-nowrap text-xs font-bold leading-snug text-gray-500">補單圖片請用闆娘提供帶有金額的圖片</span>
+                  </span>
+                </button>
+
                 {!series.length ? (
                   <p className="py-6 text-center text-xs font-bold text-gray-400">目前沒有開放預購的系列</p>
                 ) : (
@@ -1014,6 +1391,9 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                           <div className="flex justify-center"><ChipBadge label={item.statusLabel} tone={item.statusTone} /></div>
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className="mr-auto min-w-0 truncate font-bold" title={item.seriesName}>{item.seriesName || "未分類系列"}</span>
+                            {item.isBudan ? (
+                              <span className="shrink-0 rounded-md bg-[#fef3c7] px-1 text-[10.5px] font-bold text-[#b45309]">補單</span>
+                            ) : null}
                             {item.payStatus === "review" ? (
                               <span className="shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">匯款核對中</span>
                             ) : item.payStatus === "paid" ? (
@@ -1072,7 +1452,9 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                               <p className="truncate font-black" title={series.name}>{series.name}</p>
                               <div className="mt-1 flex items-center justify-between gap-2">
                                 <span className="text-gray-500">商品小計 {moneyFront(series.subtotal)}</span>
-                                <span className="text-gray-500">賣貨便預留 −{moneyFront(series.deduction)}</span>
+                                <span className="text-gray-500">
+                                  賣貨便預留{series.paidPortion > 0 ? "（已扣過）" : ""} {series.deduction ? `−${moneyFront(series.deduction)}` : "$0"}
+                                </span>
                                 <span className="shrink-0 font-bold tabular-nums text-penguin-pink-dark">{moneyFront(series.payable)}</span>
                               </div>
                             </div>
@@ -1243,6 +1625,12 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                   ? "bg-amber-100 text-amber-700"
                                   : "bg-green-100 text-green-700";
                             const liveCount = series.items.filter((item) => !item.dim).length;
+                            // 同一個系列可能一部分之前已經匯款、一部分是新補進來還沒匯款——
+                            // 「尚未匯款」狀態只算還沒匯款的那幾件，跟 series.subtotal 對得起來；
+                            // 核對中/已匯款狀態全系列商品同一個付款狀態，照舊全部算。
+                            const unpaidLiveCount = series.items.filter((item) => !item.dim && item.payStatus === "unpaid").length;
+                            const countedCount = series.state === "unpaid" ? unpaidLiveCount : liveCount;
+                            const deductedBefore = series.state === "unpaid" && series.paidPortion > 0;
                             return (
                               <div key={series.id} className="overflow-hidden rounded-2xl border border-penguin-peach bg-white">
                                 <div className="flex items-center gap-2 px-3 py-2.5">
@@ -1282,8 +1670,11 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                                           {item.name}
                                           {item.spec ? `：${item.spec}` : ""}
                                         </p>
+                                        {item.isBudan ? (
+                                          <span className="shrink-0 rounded-md bg-[#fef3c7] px-1 text-[10.5px] font-bold text-[#b45309]">補單</span>
+                                        ) : null}
                                         {item.status === "pending" ? (
-                                          <span className="shrink-0 rounded-full border border-gray-300 px-1.5 py-0.5 text-[10px] font-bold text-gray-600">搶購中</span>
+                                          <span className="shrink-0 rounded-full border border-gray-300 px-1.5 py-0.5 text-[10px] font-bold text-gray-600">{item.isBudan ? "待採購" : "搶購中"}</span>
                                         ) : item.status === "cancelled" ? (
                                           <span className="shrink-0 rounded-full bg-gray-200 px-1.5 py-0.5 text-[10px] font-bold text-gray-500">取消</span>
                                         ) : item.dim ? (
@@ -1302,17 +1693,19 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
 
                                 {series.state === "wait" ? (
                                   <div className="border-t border-penguin-peach/60 bg-gray-50 px-3 py-2 text-[11px] font-bold text-gray-500">
-                                    還有 {series.pendingCount} 件搶購中，全部確定後才能匯款
+                                    {series.isBudanPending
+                                      ? "老闆娘確認補單後，才能匯款"
+                                      : `還有 ${series.pendingCount} 件${series.items.some((item) => item.isBudan && item.status === "pending") ? "待採購" : "搶購中"}，全部確定後才能匯款`}
                                   </div>
                                 ) : (
                                   <div className="grid gap-0.5 border-t border-penguin-peach/60 bg-penguin-pink-light/30 px-3 py-2 text-[11px] font-bold text-penguin-gray">
                                     <div className="flex items-center justify-between gap-2 text-gray-500">
-                                      <span>商品小計（{liveCount} 件）</span>
+                                      <span>商品小計（{countedCount} 件）</span>
                                       <span>{moneyFront(series.subtotal)}</span>
                                     </div>
                                     <div className="flex items-center justify-between gap-2 text-amber-700">
-                                      <span>賣貨便預留</span>
-                                      <span>−{moneyFront(series.deduction)}</span>
+                                      <span>賣貨便預留{deductedBefore ? "（之前匯款已扣過）" : ""}</span>
+                                      <span>{series.deduction ? `−${moneyFront(series.deduction)}` : "$0"}</span>
                                     </div>
                                     <div className="flex items-center justify-between gap-2 text-sm text-penguin-gray">
                                       <span>{series.state === "unpaid" ? "應匯" : "已申報金額"}</span>
