@@ -253,7 +253,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
   const [myBindingName, setMyBindingName] = useState<string | null>(null);
   const [bindUrl, setBindUrl] = useState("");
   const [showBindPrompt, setShowBindPrompt] = useState(false);
-  const [myItemCount, setMyItemCount] = useState(0);
 
   const [series, setSeries] = useState<SeriesItem[]>([]);
   const [products, setProducts] = useState<ProductItem[]>([]);
@@ -340,7 +339,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
             error?: string;
             myBindingName?: string | null;
             bindUrl?: string;
-            myItemCount?: number;
             series?: SeriesItem[];
             products?: ProductItem[];
             closedCount?: number;
@@ -349,7 +347,6 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
       if (!response.ok || !result?.ok) throw new Error(result?.error || "視窗讀取失敗，請稍後再試。");
       setMyBindingName(result.myBindingName ?? null);
       setBindUrl(result.bindUrl || "");
-      setMyItemCount(result.myItemCount || 0);
       const seriesList = result.series || [];
       setSeries(seriesList);
       const productList = result.products || [];
@@ -937,13 +934,8 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
               <button type="button" onClick={() => switchTab("preorder")} className={`rounded-full py-1.5 ${tab === "preorder" ? "bg-penguin-pink-dark text-white" : ""}`}>
                 預購
               </button>
-              <button type="button" onClick={() => switchTab("mine")} className={`relative rounded-full py-1.5 ${tab === "mine" ? "bg-penguin-pink-dark text-white" : ""}`}>
+              <button type="button" onClick={() => switchTab("mine")} className={`rounded-full py-1.5 ${tab === "mine" ? "bg-penguin-pink-dark text-white" : ""}`}>
                 我的訂單
-                {myItemCount > 0 ? (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
-                    {myItemCount}
-                  </span>
-                ) : null}
               </button>
               <button type="button" onClick={() => switchTab("pay")} className={`rounded-full py-1.5 ${tab === "pay" ? "bg-penguin-pink-dark text-white" : ""}`}>
                 匯款
@@ -1085,18 +1077,18 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                   onClick={openBudan}
                   className="flex w-full items-stretch gap-2.5 rounded-2xl border-2 border-[#ffe2d9] bg-[#fff5f8] px-3 py-2.5 text-left"
                 >
-                  <span className="flex aspect-square shrink-0 items-center justify-center self-stretch rounded-xl border-2 border-[#ff8fb3] bg-[#ffe9f1] text-[28px] font-normal leading-none text-[#ff8fb3]">
+                  <span className="flex h-[52px] w-[52px] shrink-0 items-center justify-center self-center rounded-xl border-2 border-[#ff8fb3] bg-[#ffe9f1] text-[28px] font-normal leading-none text-[#ff8fb3]">
                     +
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
                     <span className="flex items-center justify-between gap-2 leading-tight">
-                      <b className="block text-sm font-black text-penguin-gray">補單&amp;私人訂單</b>
+                      <b className="block text-xs font-bold text-penguin-gray">補單&amp;私人訂單</b>
                       <span className="shrink-0 whitespace-nowrap rounded-full bg-[#d9467e] px-2.5 py-0.5 text-xs font-black text-white shadow-[0_2px_6px_rgba(217,70,126,0.35)]">
                         補單去 →
                       </span>
                     </span>
-                    <span className="block whitespace-nowrap text-xs font-bold leading-snug text-gray-500">經闆娘同意才可以補單</span>
-                    <span className="block whitespace-nowrap text-xs font-bold leading-snug text-gray-500">補單圖片請用闆娘提供帶有金額的圖片</span>
+                    <span className="block whitespace-nowrap text-[10.5px] font-bold leading-snug text-penguin-gray/70">經闆娘同意才可以補單</span>
+                    <span className="block whitespace-nowrap text-[10.5px] font-bold leading-snug text-penguin-gray/70">補單圖片請用闆娘提供帶有金額的圖片</span>
                   </span>
                 </button>
 
