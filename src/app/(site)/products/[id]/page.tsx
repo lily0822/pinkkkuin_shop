@@ -37,6 +37,13 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
 
   const { product, galleryImages } = detail;
 
+  // 補單功能驗收時發現的既有缺口：這支查詢沒有過濾 status，hidden（DB
+  // 裡的 draft，補單私下建立、刻意不上架）的商品靠直接打開商品網址還是
+  // 看得到。sold_out 要能正常顯示（只是不能下單），只擋 hidden。
+  if (product.status === "hidden") {
+    notFound();
+  }
+
   const blockingFlag = await getBlockingFeatureFlag(product);
   if (blockingFlag) {
     return (
