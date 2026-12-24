@@ -1083,7 +1083,7 @@ export function LivePreorderView({ token, initialTab }: { token: string; initial
                 <button
                   type="button"
                   onClick={openBudan}
-                  className="flex w-full items-stretch gap-2.5 rounded-2xl border-2 border-dashed border-[#ff8fb3] bg-[#fff5f8] px-3 py-2.5 text-left"
+                  className="flex w-full items-stretch gap-2.5 rounded-2xl border-2 border-[#ffe2d9] bg-[#fff5f8] px-3 py-2.5 text-left"
                 >
                   <span className="flex aspect-square shrink-0 items-center justify-center self-stretch rounded-xl border-2 border-[#ff8fb3] bg-[#ffe9f1] text-[28px] font-normal leading-none text-[#ff8fb3]">
                     +
