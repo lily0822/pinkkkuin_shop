@@ -8,6 +8,7 @@ import {
 } from "@/lib/backend-auth";
 import { backendRateLimit } from "@/lib/backend-security";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { PreorderBudanLegacyIdError, resolvePreorderBudanLegacyIds } from "@/lib/backend/preorder-budan-legacy-ids";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -86,10 +87,21 @@ export async function POST(request: NextRequest) {
 
   try {
     const supabase = createSupabaseServiceClient();
+
+    let resolvedItems: typeof items;
+    try {
+      resolvedItems = await resolvePreorderBudanLegacyIds(supabase, items);
+    } catch (error) {
+      if (error instanceof PreorderBudanLegacyIdError) {
+        return NextResponse.json({ ok: false, error: error.message }, { status: 400 });
+      }
+      throw error;
+    }
+
     const { data, error } = await supabase.rpc("create_admin_preorder_budan", {
       p_customer_user_id: customerUserId,
       p_customer_name: customerName || null,
-      p_items: items,
+      p_items: resolvedItems,
     });
     if (error) {
       console.error("create_admin_preorder_budan RPC failed:", error.code, error.message);

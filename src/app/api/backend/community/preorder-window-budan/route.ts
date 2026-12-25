@@ -10,6 +10,7 @@ import { backendRateLimit } from "@/lib/backend-security";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { createSignedUrl } from "@/lib/supabase/storage";
 import { getLineUserBindingLabelsBatch } from "@/lib/line/live-bindings";
+import { PreorderBudanLegacyIdError, resolvePreorderBudanLegacyIds } from "@/lib/backend/preorder-budan-legacy-ids";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -209,7 +210,18 @@ export async function POST(request: NextRequest) {
 
   try {
     const supabase = createSupabaseServiceClient();
-    const { data, error } = await supabase.rpc("classify_preorder_budan_items", { p_items: items });
+
+    let resolvedItems: typeof items;
+    try {
+      resolvedItems = await resolvePreorderBudanLegacyIds(supabase, items);
+    } catch (error) {
+      if (error instanceof PreorderBudanLegacyIdError) {
+        return NextResponse.json({ ok: false, error: error.message }, { status: 400 });
+      }
+      throw error;
+    }
+
+    const { data, error } = await supabase.rpc("classify_preorder_budan_items", { p_items: resolvedItems });
     if (error) {
       console.error("classify_preorder_budan_items RPC failed:", error.code, error.message);
       return NextResponse.json({ ok: false, error: "歸類失敗，請重新整理頁面後再試。" }, { status: 400 });
