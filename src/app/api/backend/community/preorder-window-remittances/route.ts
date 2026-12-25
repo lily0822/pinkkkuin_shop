@@ -115,6 +115,7 @@ export async function GET(request: NextRequest) {
           "id,product_name,variant_spec,quantity,unit_price,orders!inner(order_no,user_id,unbound_customer_name),preorder_item_fulfillments(status,paid_amount,remittance_id,catalog_snapshot,is_budan),products(id,series_id,product_series(name,is_private_bucket))",
         )
         .eq("orders.order_type", "preorder")
+        .neq("orders.source", "legacy_import")
         .is("orders.preorder_deleted_at", null)
         .limit(5000),
       supabase.from("preorder_remittances").select("*").order("created_at", { ascending: false }).limit(1000),
@@ -406,6 +407,7 @@ async function handleManualRegister(body: Record<string, unknown>) {
         )
         .eq("orders.user_id", userId)
         .eq("orders.order_type", "preorder")
+        .neq("orders.source", "legacy_import")
         .is("orders.preorder_deleted_at", null),
       supabase.from("preorder_remittances").select("id,status,series_breakdown,deduction_amount").eq("user_id", userId).in("status", ["pending", "approved"]),
     ]);

@@ -90,6 +90,7 @@ export async function GET(request: NextRequest) {
         "id,order_no,customer_name,user_id,status,source,created_at,order_items(id,product_id,product_name,variant_id,variant_spec,quantity,unit_price,preorder_item_fulfillments(status,internal_note,paid_amount,remittance_id,catalog_snapshot),products(series_id,image_url,product_series(name)))",
       )
       .eq("order_type", "preorder")
+      .neq("source", "legacy_import")
       .is("preorder_deleted_at", null)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })

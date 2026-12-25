@@ -76,6 +76,10 @@ export type BackendSeries = {
   // 與商品管理」要把這筆從一般系列清單裡拿掉、改成固定放在頁面最下面
   // 的「私人訂購」區塊，不跟其他系列一起排序/顯示上下架開關。
   isPrivateBucket?: boolean;
+  // 舊單匯入的系列（202612260001，is_active 一律 false、不可在這裡管理）
+  // ——listBackendSeries() 預設就會把這些濾掉，正常呼叫端看不到這個欄位
+  // 是 true 的列，這裡保留只是讓型別完整、方便之後萬一要排查。
+  isLegacy?: boolean;
 };
 
 type RawSeriesRow = {
@@ -94,6 +98,7 @@ type RawSeriesRow = {
   shipping_status?: SeriesShippingStatus | null;
   is_active?: boolean | null;
   is_private_bucket?: boolean | null;
+  is_legacy?: boolean | null;
   products?: Array<{ count: number }> | null;
   series_categories?: Array<{ categories?: { id?: string | null; legacy_id?: string | null } | null }> | null;
 };
@@ -122,6 +127,7 @@ function mapSeriesRow(row: RawSeriesRow): BackendSeries {
     shippingStatus: row.shipping_status || "not_shipped",
     isActive: row.is_active !== false,
     isPrivateBucket: row.is_private_bucket === true,
+    isLegacy: row.is_legacy === true,
   };
 }
 
@@ -133,6 +139,11 @@ const SERIES_SELECT_WITH_ACTIVE = `${SERIES_SELECT_WITH_NEW_FIELDS},is_active`;
 // is_private_bucket（202612240001，補單私人訂購固定 bucket）比上面這批
 // 欄位更新，獨立再加一層——環境可能先套了 is_active 那輪卻還沒套這支。
 const SERIES_SELECT_WITH_PRIVATE_BUCKET = `${SERIES_SELECT_WITH_ACTIVE},is_private_bucket`;
+// is_legacy（202612260001，預購舊單匯入）比上面這批欄位更晚——環境可能
+// 先套了 is_private_bucket 那輪卻還沒套這支。舊系列只在後台「舊單」畫面
+// 顯示，「預購系列與商品管理」整頁都是透過 listBackendSeries() 讀系列
+// 清單，這裡濾掉就一次涵蓋，不用在呼叫端各自記得排除。
+const SERIES_SELECT_WITH_LEGACY = `${SERIES_SELECT_WITH_PRIVATE_BUCKET},is_legacy`;
 // 202612040002（收單時間/日本出貨/預購類型/折扣）還沒套用到這個環境時
 // 退回這一層——沒有這幾個新欄位，其他（含 IP 關聯）照常。
 const SERIES_SELECT = "id,name,cover_image_url,sort_order,created_at,products(count),series_categories(categories(id,legacy_id))";
@@ -153,7 +164,7 @@ function isMissingColumnError(error: { code?: string } | null): boolean {
 export async function listBackendSeries(seriesIds?: string[]): Promise<BackendSeries[]> {
   if (seriesIds?.length === 0) return [];
   const supabase = createSupabaseServiceClient();
-  for (const select of [SERIES_SELECT_WITH_PRIVATE_BUCKET, SERIES_SELECT_WITH_ACTIVE, SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
+  for (const select of [SERIES_SELECT_WITH_LEGACY, SERIES_SELECT_WITH_PRIVATE_BUCKET, SERIES_SELECT_WITH_ACTIVE, SERIES_SELECT_WITH_NEW_FIELDS, SERIES_SELECT, SERIES_SELECT_LEGACY]) {
     const query = supabase.from("product_series").select(select);
     if (seriesIds) query.in("id", seriesIds);
     const { data, error } = await query
@@ -161,7 +172,9 @@ export async function listBackendSeries(seriesIds?: string[]): Promise<BackendSe
       .order("name", { ascending: true })
       .order("id", { ascending: true })
       .returns<RawSeriesRow[]>();
-    if (!error) return (data || []).map(mapSeriesRow);
+    // is_legacy 還沒套用到這個環境（查不到欄位）時，row.is_legacy 全部是
+    // undefined，mapSeriesRow 算出 isLegacy=false，不會誤濾掉任何系列。
+    if (!error) return (data || []).map(mapSeriesRow).filter((row) => !row.isLegacy);
     if (!isMissingRelationError(error) && !isMissingColumnError(error)) throw error;
   }
   return [];
