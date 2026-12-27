@@ -35,26 +35,20 @@ export async function resolvePreorderBudanLegacyIds<T extends ResolvableItem>(
   supabase: SupabaseClient,
   items: T[],
 ): Promise<T[]> {
-  const legacyProductIds = [
-    ...new Set(
-      items
-        .map((item) => item.productId)
-        .filter((id): id is string => typeof id === "string" && id.length > 0)
-        .filter((id) => !isUuid(id)),
-    ),
+  // 不能只轉「不像 uuid」的 id：後台新增規格時 variants[].id 是
+  // crypto.randomUUID()，存成 product_variants.legacy_id，跟 Supabase 的
+  // id 是兩個不同的 uuid（商品也可能一樣）。所以一律先用 legacy_id 查，
+  // 查到就換成真正的 id；查不到、而且本身是 uuid，才當作已經是 Supabase id。
+  const productIds = [
+    ...new Set(items.map((item) => item.productId).filter((id): id is string => typeof id === "string" && id.length > 0)),
   ];
-  const legacyVariantIds = [
-    ...new Set(
-      items
-        .map((item) => item.variantId)
-        .filter((id): id is string => typeof id === "string" && id.length > 0)
-        .filter((id) => !isUuid(id)),
-    ),
+  const variantIds = [
+    ...new Set(items.map((item) => item.variantId).filter((id): id is string => typeof id === "string" && id.length > 0)),
   ];
 
   const productUuidByLegacyId = new Map<string, string>();
-  if (legacyProductIds.length) {
-    const { data, error } = await supabase.from("products").select("id,legacy_id").in("legacy_id", legacyProductIds);
+  if (productIds.length) {
+    const { data, error } = await supabase.from("products").select("id,legacy_id").in("legacy_id", productIds);
     if (error) throw error;
     (data || []).forEach((row: { id: string; legacy_id: string | null }) => {
       if (row.legacy_id) productUuidByLegacyId.set(row.legacy_id, row.id);
@@ -62,11 +56,11 @@ export async function resolvePreorderBudanLegacyIds<T extends ResolvableItem>(
   }
 
   const variantUuidByProductAndLegacyId = new Map<string, string>();
-  if (legacyVariantIds.length) {
+  if (variantIds.length) {
     const { data, error } = await supabase
       .from("product_variants")
       .select("id,legacy_id,product_id")
-      .in("legacy_id", legacyVariantIds);
+      .in("legacy_id", variantIds);
     if (error) throw error;
     (data || []).forEach((row: { id: string; legacy_id: string | null; product_id: string }) => {
       if (row.legacy_id) variantUuidByProductAndLegacyId.set(`${row.product_id}::${row.legacy_id}`, row.id);
@@ -77,14 +71,15 @@ export async function resolvePreorderBudanLegacyIds<T extends ResolvableItem>(
     let productId = item.productId ?? null;
     let variantId = item.variantId ?? null;
 
-    if (productId && !isUuid(productId)) {
-      const resolved = productUuidByLegacyId.get(productId);
+    if (productId) {
+      const resolved = productUuidByLegacyId.get(productId) ?? (isUuid(productId) ? productId : undefined);
       if (!resolved) throw new PreorderBudanLegacyIdError();
       productId = resolved;
     }
 
-    if (variantId && !isUuid(variantId)) {
-      const resolved = productId ? variantUuidByProductAndLegacyId.get(`${productId}::${variantId}`) : undefined;
+    if (variantId) {
+      const byLegacy = productId ? variantUuidByProductAndLegacyId.get(`${productId}::${variantId}`) : undefined;
+      const resolved = byLegacy ?? (isUuid(variantId) ? variantId : undefined);
       if (!resolved) throw new PreorderBudanLegacyIdError();
       variantId = resolved;
     }
