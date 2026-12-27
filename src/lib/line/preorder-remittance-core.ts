@@ -54,6 +54,14 @@ export type RemittanceRecordInput = {
   reviewNote: string | null;
   source: "customer" | "admin";
   adminNote: string | null;
+  // 後台「改申報金額」用——只有查申報來源（preorder-window-remittances
+  // GET）才會真的填這三個欄位；客人端（live/preorder/remittance 系列
+  // route）沒有改金額功能，建構 RemittanceRecordInput 時本來就不會填，
+  // optional 不會逼那邊的程式也要處理。originalReportedAmount 是
+  // 「被改之前」客人原本填的數字，null 代表沒被改過。
+  originalReportedAmount?: number | null;
+  amountEditNote?: string | null;
+  amountEditedAt?: string | null;
 };
 
 // 單一商品現在的付款狀態——跟 remittance_id 是否指到一筆 pending／

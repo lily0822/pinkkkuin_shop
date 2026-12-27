@@ -81,6 +81,9 @@ type RemittanceDbRow = {
   review_note: string | null;
   source: string | null;
   admin_note: string | null;
+  original_reported_amount: number | null;
+  amount_edit_note: string | null;
+  amount_edited_at: string | null;
 };
 
 function firstOf<T>(value: T | T[] | null): T | null {
@@ -194,6 +197,9 @@ export async function GET(request: NextRequest) {
         reviewNote: row.review_note,
         source: row.source === "admin" ? "admin" : "customer",
         adminNote: row.admin_note,
+        originalReportedAmount: row.original_reported_amount,
+        amountEditNote: row.amount_edit_note,
+        amountEditedAt: row.amount_edited_at,
       };
       if (!remittancesByCustomer.has(row.user_id)) remittancesByCustomer.set(row.user_id, []);
       remittancesByCustomer.get(row.user_id)!.push(record);
@@ -249,6 +255,9 @@ export async function GET(request: NextRequest) {
         reviewNote: string | null;
         source: string;
         adminNote: string | null;
+        originalReportedAmount: number | null;
+        amountEditNote: string | null;
+        amountEditedAt: string | null;
         seriesBreakdown: { id: string; name: string; subtotal: number; deduction: number; payable: number }[];
       }>;
     }> = [];
@@ -298,6 +307,9 @@ export async function GET(request: NextRequest) {
             reviewNote: r.reviewNote,
             source: r.source,
             adminNote: r.adminNote,
+            originalReportedAmount: r.originalReportedAmount ?? null,
+            amountEditNote: r.amountEditNote ?? null,
+            amountEditedAt: r.amountEditedAt ?? null,
             seriesBreakdown: r.seriesIds.map((id) => {
               // series_breakdown 原始 jsonb 裡每筆的 name/subtotal/payable
               // 要從資料庫原始列重新找回來（RemittanceRecordInput 精簡過，
@@ -337,6 +349,10 @@ export async function POST(request: NextRequest) {
     return handleManualRegister(body);
   }
 
+  if (body.action === "edit_amount") {
+    return handleEditAmount(body);
+  }
+
   const id = typeof body.id === "string" ? body.id : "";
   if (!id) {
     return NextResponse.json({ ok: false, error: "缺少匯款紀錄編號。" }, { status: 400 });
@@ -360,6 +376,51 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error("backend preorder-window-remittances POST failed", error);
+    return NextResponse.json({ ok: false, error: "操作失敗，請稍後再試。" }, { status: 500 });
+  }
+}
+
+// 後台「改申報金額」——客人申報匯款時「你匯的金額」自己填，偶爾會填
+// 錯，老闆娘核對時可以在這裡改掉。只改 preorder_remittances 這筆記錄的
+// reported_amount（顯示用），完全不碰 review_preorder_remittance 的核對
+// 邏輯（核對完成是照勾選商品補 paid_amount 到全額，不看 reported_amount）
+// ——改金額跟核對結果互不影響。只有 status='pending' 的申報能改，SQL
+// 層（update_preorder_remittance_amount）自己擋已核對/已退回的申報，
+// 不是只靠前端藏編輯按鈕。
+async function handleEditAmount(body: Record<string, unknown>) {
+  const id = typeof body.id === "string" ? body.id : "";
+  if (!id) {
+    return NextResponse.json({ ok: false, error: "缺少匯款紀錄編號。" }, { status: 400 });
+  }
+  const amount = Math.floor(Number(body.amount));
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000) {
+    return NextResponse.json({ ok: false, error: "請輸入正確的正整數金額。" }, { status: 400 });
+  }
+  const note = typeof body.note === "string" ? body.note.trim().slice(0, 300) : "";
+
+  try {
+    const supabase = createSupabaseServiceClient();
+    const { error } = await supabase.rpc("update_preorder_remittance_amount", {
+      p_remittance_id: id,
+      p_amount: amount,
+      p_note: note || null,
+    });
+    if (error) {
+      console.error("update_preorder_remittance_amount RPC failed:", error.code, error.message);
+      if (error.message?.includes("already_reviewed")) {
+        return NextResponse.json({ ok: false, error: "這筆已經處理過了，不能改金額。" }, { status: 409 });
+      }
+      if (error.message?.includes("invalid_amount")) {
+        return NextResponse.json({ ok: false, error: "請輸入正確的正整數金額。" }, { status: 400 });
+      }
+      if (error.message?.includes("remittance_not_found")) {
+        return NextResponse.json({ ok: false, error: "找不到這筆申報，請重新整理頁面後再試。" }, { status: 404 });
+      }
+      throw error;
+    }
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    console.error("backend preorder-window-remittances edit_amount failed", error);
     return NextResponse.json({ ok: false, error: "操作失敗，請稍後再試。" }, { status: 500 });
   }
 }
