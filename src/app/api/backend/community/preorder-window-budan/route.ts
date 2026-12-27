@@ -73,7 +73,7 @@ export async function GET(request: NextRequest) {
         .eq("preorder_item_fulfillments.classify_status", "pending")
         .order("created_at", { ascending: true })
         .limit(2000),
-      supabase.from("product_series").select("id,name").eq("is_private_bucket", false).order("sort_order", { ascending: true }).order("name", { ascending: true }),
+      supabase.from("product_series").select("id,name").eq("is_private_bucket", false).not("is_legacy", "is", true).order("sort_order", { ascending: true }).order("name", { ascending: true }),
     ]);
     if (itemError) throw itemError;
     if (seriesError) throw seriesError;

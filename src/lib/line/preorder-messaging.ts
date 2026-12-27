@@ -63,7 +63,7 @@ function parseBatchLinkMessage(text: string, prefix: string): { batchName: strin
 }
 
 async function findSeriesIdByName(service: SupabaseServiceClient, name: string): Promise<string | null> {
-  const { data } = await service.from("product_series").select("id").eq("name", name).maybeSingle();
+  const { data } = await service.from("product_series").select("id").eq("name", name).not("is_legacy", "is", true).maybeSingle();
   return data?.id || null;
 }
 
