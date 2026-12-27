@@ -106,7 +106,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const supabase = createSupabaseServiceClient();
-    const { deductionAmount, reminderTemplate, reminderDefaultDays } = await getPreorderRemittanceSettings();
+    const { deductionAmount, reminderTemplate, reminderDefaultDays, legacyReminderTemplate, legacyReminderDays } = await getPreorderRemittanceSettings();
 
     const [{ data: itemRows, error: itemError }, { data: remittanceRows }] = await Promise.all([
       supabase
@@ -310,7 +310,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    return NextResponse.json({ ok: true, deductionAmount, reminderTemplate, reminderDefaultDays, pendingRemittanceCount, cells });
+    return NextResponse.json({ ok: true, deductionAmount, reminderTemplate, reminderDefaultDays, legacyReminderTemplate, legacyReminderDays, pendingRemittanceCount, cells });
   } catch (error) {
     console.error("backend preorder-window-remittances GET failed", error);
     return NextResponse.json({ ok: false, error: "讀取失敗，請稍後再試。" }, { status: 500 });
