@@ -312,8 +312,9 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
 | `i-user` | 使用者/會員 |
 | `i-layers` | 批次/批量操作（跟單筆的 `i-plus` 區分，語意是「一次處理一疊」） |
 | `i-gear` | 設定（文案設定、進階設定這類非資料列表的頁面層級設定按鈕） |
+| `i-bank` | 銀行／收款帳號設定 |
 
-新增圖示前先確認這 37 個裡面沒有語意相符的，不要為了單一頁面另外加
+新增圖示前先確認這 38 個裡面沒有語意相符的，不要為了單一頁面另外加
 一顆長得差不多的圖示進 sprite。沒有語意相符、又不是高頻共用的情況
 （例如 loading 中的轉圈圈），可以借用既有圖形加一個 CSS 動畫達成，
 不用為了「轉圈圈」特地畫一顆新 symbol——見 `.isvg-spin`（`i-refresh`
@@ -618,3 +619,34 @@ overlay` 或螢幕可視範圍。檢查/修正方式分兩種，依元件使用�
 
 新增任何下拉/面板元件前，先想清楚它的套用範圍落在上面哪一種，再決定
 要整行內嵌展開還是做視窗內夾擠定位，不要兩種都不做。
+
+## 10. 新風格共用樣式（`lsv-` 前綴，社群連線訂單／匯款紀錄合併頁第一個採用）
+
+白底細框工具列／篩選白卡／表頭淡粉底／金額小晶片／卡片選中粉框這套
+視覺，是社群連線訂單／匯款紀錄合併頁（2026-12-28）第一次做出來的，
+寫在 `lily-backend.html` 共用 `<style>`（不是頁面專屬），之後其他頁
+要套用同一套風格就直接用這組 class，不要另外抄一份。顏色變數（
+`--lsv-bd`／`--lsv-bd-strong`／`--lsv-soft`／`--lsv-th`／`--lsv-shadow`）
+跟底下的 class 都定義在同一處。
+
+- `.lsv-toolbar`：頁首工具列容器，裡面的 `.btn.btn-secondary` 改成白底
+  細框、圖示主色、hover 淡粉底。
+- `.lsv-filterbar` + `.lsv-filter-row`：篩選列收進白卡（細框
+  `--lsv-bd`、圓角 14、淡陰影 `--lsv-shadow`），橫向排列用 flex；
+  `.lsv-spacer` 是中間的彈性空白，把搜尋框／按鈕推到最右邊。
+- `.lsv-tabs`：分頁用的灰底膠囊切換（跟 `.seg` 類似但是共用新風格的
+  膠囊配色），`.on` 是目前選中的分頁。
+- `.lsv-cards` + `.lsv-card`（`.on` 選中態）：統計卡片列，細框＋陰影，
+  選中時粉框＋淡粉底。
+- `.lsv-table-wrap` + `.lsv-table`：表格外框細框＋陰影，表頭淡粉底
+  `#fbeef3`、表頭字色 `var(--lsv-th)`。
+- `.lsv-chip`：金額/標籤用的小晶片（淡粉底、細框、圓角膠囊）。
+- `.lsv-customer-group`／`.lsv-customer-head`／`.lsv-customer-amounts`／
+  `.lsv-customer-actions`／`.lsv-customer-body`：「按客人」這種兩層
+  （客人→明細）展開卡片的共用結構，`.lsv-customer-group.open` 控制
+  內層展開/收合。
+- 圖示／按鈕／核取框／標籤本身一律還是用既有共用元件（`.ibtn`、
+  `.ibtn.expand`+`i-chev`、`.ibtn.edit`、`.ibtn.ok`/`.bad`（`.sel`）、
+  `.ibtn.search-go`、`.ibtn.clear`、`.ck`、`.pill`(`.ok`/`.warn`/`.bad`/
+  `.info`/`.rv`/`.gray`)、`.ctl`/`.btn`），`lsv-` 這組只負責外層容器的
+  新風格排版/配色，不重複定義這些元件本身。

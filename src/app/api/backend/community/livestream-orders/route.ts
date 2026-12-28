@@ -70,10 +70,18 @@ export async function GET(request: NextRequest) {
   try {
     const supabase = createSupabaseServiceClient();
 
+    // 社群連線訂單／匯款紀錄合併頁：篩選列的場次選單多了「全部場次」
+    // 這個明確選項（比照匯款紀錄頁 sessionId 空字串＝不篩選的既有慣例），
+    // 跟原本「沒帶參數＝當下連線／最近一場」是兩回事——這裡用字面值
+    // "all" 表示「使用者自己選了全部場次」，不落入下面的預設分支。
     let appliedSessionId: string | null = null;
     let appliedSessionName: string | null = null;
+    const isAllSessions = sessionIdParam === "all";
     if (sessionIdParam === "unassigned") {
       appliedSessionId = null;
+    } else if (isAllSessions) {
+      appliedSessionId = null;
+      appliedSessionName = "全部場次";
     } else if (sessionIdParam) {
       appliedSessionId = sessionIdParam;
     } else {
@@ -96,7 +104,7 @@ export async function GET(request: NextRequest) {
 
     if (sessionIdParam === "unassigned") {
       query = query.is("session_id", null);
-    } else if (appliedSessionId) {
+    } else if (!isAllSessions && appliedSessionId) {
       query = query.eq("session_id", appliedSessionId);
     }
 

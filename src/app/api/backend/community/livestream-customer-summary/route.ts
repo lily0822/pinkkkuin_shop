@@ -9,6 +9,7 @@ import {
 import { backendRateLimit } from "@/lib/backend-security";
 import { effectiveLivestreamUnitPrice, computeLivestreamSettlement } from "@/lib/line/livestream-pricing";
 import { getLineUserBindingLabelsBatch } from "@/lib/line/live-bindings";
+import { getCurrentOrMostRecentSession } from "@/lib/line/livestream-sessions";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -42,25 +43,54 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  // 社群連線訂單／匯款紀錄合併頁「按客人」分頁：標頭金額要跟著篩選列的
+  // 場次選單變化（跟 /livestream-orders 同一套三態語意——沒帶參數＝當下
+  // 連線／最近一場、"all"＝全部場次、"unassigned"＝沒有場次歸屬的舊
+  // 資料、其餘＝明確場次 id），訂單跟涵蓋的匯款都用同一個場次篩選，
+  // 這樣「按客人」標頭的數字才會跟「照時間」分頁顯示的同一批訂單對得
+  // 起來。這支 API 原本（依客人統計舊功能）沒有場次概念，這次補上。
+  const incoming = new URL(request.url);
+  const sessionIdParam = (incoming.searchParams.get("sessionId") || "").trim();
+
   try {
     const supabase = createSupabaseServiceClient();
 
+    let appliedSessionId: string | null = null;
+    const isUnassigned = sessionIdParam === "unassigned";
+    const isAllSessions = sessionIdParam === "all";
+    if (isUnassigned || isAllSessions) {
+      appliedSessionId = null;
+    } else if (sessionIdParam) {
+      appliedSessionId = sessionIdParam;
+    } else {
+      const defaultSession = await getCurrentOrMostRecentSession(supabase);
+      appliedSessionId = defaultSession?.id || null;
+    }
+
+    let orderQuery = supabase
+      .from("community_livestream_orders")
+      .select(
+        "line_user_id, line_display_name, unit_price, customer_unit_price, seller_unit_price, quantity, purchased_quantity, paid_amount, refunded_at, refunded_amount, created_at",
+      )
+      // 連線代購下單改版 第二階段：排除 staged（客人還沒送出的暫存
+      // 照片）跟 cancelled（客人自助取消的軟刪除訂單），這兩種都不該
+      // 算進「訂單總額」。
+      .eq("order_status", "submitted")
+      .order("created_at", { ascending: false })
+      .limit(FETCH_LIMIT);
+    if (isUnassigned) orderQuery = orderQuery.is("session_id", null);
+    else if (!isAllSessions && appliedSessionId) orderQuery = orderQuery.eq("session_id", appliedSessionId);
+
+    let remittanceQuery = supabase
+      .from("community_livestream_remittances")
+      .select("line_user_id, amount, reviewed_at")
+      .limit(FETCH_LIMIT);
+    if (isUnassigned) remittanceQuery = remittanceQuery.is("session_id", null);
+    else if (!isAllSessions && appliedSessionId) remittanceQuery = remittanceQuery.eq("session_id", appliedSessionId);
+
     const [{ data: orderRows, error: orderError }, { data: remittanceRows, error: remittanceError }] = await Promise.all([
-      supabase
-        .from("community_livestream_orders")
-        .select(
-          "line_user_id, line_display_name, unit_price, customer_unit_price, seller_unit_price, quantity, purchased_quantity, paid_amount, refunded_at, refunded_amount, created_at",
-        )
-        // 連線代購下單改版 第二階段：排除 staged（客人還沒送出的暫存
-        // 照片）跟 cancelled（客人自助取消的軟刪除訂單），這兩種都不該
-        // 算進「訂單總額」。
-        .eq("order_status", "submitted")
-        .order("created_at", { ascending: false })
-        .limit(FETCH_LIMIT),
-      supabase
-        .from("community_livestream_remittances")
-        .select("line_user_id, amount, reviewed_at")
-        .limit(FETCH_LIMIT),
+      orderQuery,
+      remittanceQuery,
     ]);
     if (orderError) throw orderError;
     if (remittanceError) throw remittanceError;
