@@ -635,7 +635,8 @@ overlay` 或螢幕可視範圍。檢查/修正方式分兩種，依元件使用�
   `--lsv-bd`、圓角 14、淡陰影 `--lsv-shadow`），橫向排列用 flex；
   `.lsv-spacer` 是中間的彈性空白，把搜尋框／按鈕推到最右邊。
 - `.lsv-tabs`：分頁用的灰底膠囊切換（跟 `.seg` 類似但是共用新風格的
-  膠囊配色），`.on` 是目前選中的分頁。
+  膠囊配色），`.on` 是目前選中的分頁；按鈕尺寸固定 `height:28px`、
+  `padding:0 14px`（照模板 `.seg button`，不要改大）。
 - `.lsv-cards` + `.lsv-card`（`.on` 選中態）：統計卡片列，細框＋陰影，
   選中時粉框＋淡粉底。
 - `.lsv-table-wrap` + `.lsv-table`：表格外框細框＋陰影，表頭淡粉底
@@ -649,11 +650,22 @@ overlay` 或螢幕可視範圍。檢查/修正方式分兩種，依元件使用�
   的 `tbody` 裡插入一列 `tr.gh`（`colspan` 等於總欄數），點整列
   展開/收合該客人的訂單列（直接不渲染那些列，不是用 max-height 做
   開合動畫）；預設展開，使用者點掉才收合。
+  - `.lsv-table tr.gh td`：白底＋下方 1px 虛線（`border-bottom:1px
+    dashed var(--lsv-bd)`），hover 才變淡粉 `var(--lsv-soft)`——模板
+    檔案前半段看起來像粉底，但檔案後段「新風格」override 區塊
+    （`.ot tr.gh td{background:#fff;border-bottom:1px dashed...}`）
+    蓋掉一次，瀏覽器實際渲染／`getComputedStyle` 核對過是這版，不要
+    照前半段看起來的樣子做（階段二第一輪就做錯過一次）。
   - `.lsv-gh-row` / `.lsv-gh-name` / `.lsv-gh-meta` / `.lsv-gh-amts`：
     分組列內的排版（名稱＋件數＋一排金額）。
   - `.lsv-amt`（+ `.pri`/`.ok`/`.rv`/`.warn`/`.owed`）：分組列裡的
-    金額文字（粗體數字、依語意上色，不是晶片/膠囊外觀——這跟一般
-    `.pill` 狀態標籤是兩回事，不要混用）。
+    金額，是淺粉圓角晶片（`border-radius:999px`、細框 `--lsv-bd`、
+    底色 `--lsv-soft`、`padding:2px 10px`），文字依語意上色——同樣是
+    模板「新風格」override（`.ot tr.gh td .meta[style]>span{...}`）
+    把原本看起來像純文字的 `amt()` 輸出轉成晶片外觀，不是純文字，
+    不要只看模板前半段 CSS 就以為是純文字（階段二第一輪也做錯過，
+    跟上面白底虛線是同一次 override 區塊一起蓋的）。跟一般 `.pill`
+    狀態標籤是兩回事，不要混用／共用 class。
 - 圖示／按鈕／核取框／標籤本身一律還是用既有共用元件（`.ibtn`、
   `.ibtn.expand`+`i-chev`、`.ibtn.edit`、`.ibtn.ok`/`.bad`（`.sel`）、
   `.ibtn.search-go`、`.ibtn.clear`、`.ck`、`.pill`(`.ok`/`.warn`/`.bad`/
