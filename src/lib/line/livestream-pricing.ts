@@ -158,18 +158,22 @@ export function computeLivestreamSettlement(params: {
   return { shouldPay, owed, refundDue, group: "paid", paymentChip: { label: "已匯款", tone: "paid" } };
 }
 
-// 2026-12-03 新增：「已匯款」這個標籤目前完全只看金額（owed===0 就算
-// 已匯款），跟後台有沒有真的核對過這筆匯款完全無關——community_
-// livestream_remittances.reviewed_at（202610040001 migration，null=
-// 尚未核對、有值=管理員已核對過）純粹是那張表自己的處理進度，之前
-// 沒有反映到客人端看到的付款狀態上。這支函式是額外的「後處理」：
-// settlement 本身（owed/refundDue/group 的計算）完全不改，只在
-// paymentChip 已經判定是「已匯款」、但這個訂單還被某一筆「尚未核對」
-// 的匯款涵蓋時，把標籤換成「已申報（核對中）」。呼叫端自己決定
-// hasUnreviewedRemittance 怎麼算（通常是：這個訂單 id 有沒有出現在
-// 任何一筆 reviewed_at 為 null 的匯款紀錄的 order_ids 裡），這裡只負責
-// 换標籤，不管資料怎麼查出來的。
+// 2026-12-03 新增，2026-12-28 擴大適用範圍（核對狀態機
+// 202612280002 migration）：這個訂單只要還被某一筆「核對中」
+// （status='pending'，等同 reviewed_at 為 null）的匯款申報涵蓋，付款
+// 標籤就該顯示「已申報（核對中）」，取代底下照金額算出來的標籤——
+// 2026-12-28 之前，送出申報當下 paid_amount 就會立刻套用，所以這裡只
+// 需要在 owed 已經是 0（「已匯款」）時換個字；改成 pending 不套用
+// paid_amount 之後，owed 在核對完成前都還是正的，原本「已匯款」才會
+// 觸發的判斷永遠不會命中，客人會一直看到「未匯款／需補款」，明明已經
+// 申報過了——所以這次放寬成：只要 hasUnreviewedRemittance 為真就一律
+// 蓋成「核對中」，不管原本金額算出來的標籤是什麼；只有「已退款」維持
+// 原樣不蓋（已經走完退款流程，不該被還沒核對完成的新申報蓋掉）。
+// settlement 本身（owed/refundDue/group 的計算）完全不改，純粹是
+// paymentChip 的顯示文字。呼叫端自己決定 hasUnreviewedRemittance 怎麼
+// 算（通常是：這個訂單 id 有沒有出現在任何一筆 status='pending' 的匯款
+// 紀錄的 order_ids 裡，見 getUnreviewedRemittanceOrderIds）。
 export function applyRemittanceReviewStatus(settlement: LivestreamSettlement, hasUnreviewedRemittance: boolean): LivestreamSettlement {
-  if (settlement.paymentChip.label !== "已匯款" || !hasUnreviewedRemittance) return settlement;
+  if (!hasUnreviewedRemittance || settlement.paymentChip.label.startsWith("已退款")) return settlement;
   return { ...settlement, paymentChip: { label: "已申報（核對中）", tone: "confirming" } };
 }

@@ -1849,6 +1849,10 @@ async function handleRemitLast5Submission(
     await setBotState(supabase, userId, clearRemitState());
     if (rpcError?.message?.includes("already_remitted")) {
       await reply(replyToken, "這批商品已經申報過匯款了，請按「查詢訂單」查看。");
+    } else if (rpcError?.message?.includes("pending_review")) {
+      // 核對中工作流程（202612280002 migration）：這批商品已經有一筆還
+      // 沒核對完成的申報，不能重複申報，等賣家核對完成或退回後才能再送。
+      await reply(replyToken, "這批商品已經申報過匯款、正在核對中，請耐心等候賣家核對，不用重新申報。");
     } else {
       await reply(replyToken, "匯款申報失敗，請稍後再試一次。");
     }

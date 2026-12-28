@@ -672,32 +672,71 @@ overlay` 或螢幕可視範圍。檢查/修正方式分兩種，依元件使用�
   `.info`/`.rv`/`.gray`)、`.ctl`/`.btn`），`lsv-` 這組只負責外層容器的
   新風格排版/配色，不重複定義這些元件本身。
 
-### 10.1 匯款分頁（階段三）：不是照模板重寫，是整頁搬過去
+### 10.1 匯款分頁（階段三，2026-12-28 退回重做）：照模板真實結構，status 狀態機
 
-合併頁的「匯款」分頁刻意沒有照模板 `remit-overview.html` 的per-session
-樹狀結構／「✕ 退回（填原因）」流程重寫，因為那是簡化過的假資料
-mockup，跟已經上線、牽涉實際金流的真實資料模型不一樣：
+第一版曾經把獨立版「匯款紀錄」頁既有的「每人一張卡＋`reviewed_at`
+布林已核對/未核對」渲染函式整組搬進新分頁殼，理由是「模板的 per-
+session 樹狀結構／退回流程是簡化過的假資料 mockup」。這個版本被
+老闆娘退回重做：不接受沿用舊頁簡化版，要求照模板 `remit-overview.html`
+的真實結構（客人／場次／明細三層樹狀、「第N次匯款」合併儲存格、
+`status` 狀態機、退回填原因、鉛筆改金額、5 張可點擊統計卡）實作，
+schema／RPC 比照同一天做的「預購匯款」核對狀態機。下面是退回重做
+之後的實際結構：
 
-- 真實 GET `/api/backend/community/livestream-remittances` 是「每人
-  一張卡」（`customers[].remittances[]`），不是模板想像的「客人 ×
-  場次」一格一格；`sessionId` 查詢參數慣例也跟 `CLM` 共用下拉不同
-  （空字串＝不篩選／全部場次，不是「目前連線／最近一場」）。
-- 真實 schema 只有 `reviewed_at`（null/已核對二選一），沒有「退回」
-  這個狀態，PATCH 只接受 `bankName`/`accountLast5`/`amount`/
-  `reviewed`，所以模板的「✕ 退回（填原因）」沒有照做。
-- 這個分頁因此是把獨立版「匯款紀錄」頁既有、已經成熟、上一輪已經
-  對過模板（CSS 註解寫「這輪對齊 remit-overview.html 模板」）的真實
-  渲染函式整組搬進新分頁殼（`communityLivestreamRemittanceCustomers`／
-  `loadCommunityLivestreamRemittances`／`renderCommunityLivestreamRemittances`
-  ／`renderCommunityRemittancesOverview`／`communityRemittance*` 系列），
-  容器換成 `lsv-` 新風格，場次篩選改用 `CLM` 共用下拉（`clmSyncRemitSession()`
-  負責把 `CLM.sessionId` 翻譯成這支 API 自己的場次慣例），銀行/搜尋/
-  登記匯款/匯出 Excel 都沿用原本真實的 id 跟函式，不重寫結算邏輯。
-- 新增的是「匯款核對」小視窗（`communityRemitReviewModal`）：跨客人
-  攤平列出目前還沒核對的匯款（`clmRemitPendingList()`），核對／改
-  金額／展開看商品明細都是呼叫上面同一批真實函式，按鈕上的待核對
-  筆數（`clmUpdateRemitReviewBadge()`）會在每次
-  `renderCommunityLivestreamRemittances()` 重畫後自動同步。
+- Schema（`supabase/migrations/202612280002_community_livestream_remittances_review_workflow.sql`）：
+  `community_livestream_remittances` 新增 `status`
+  （`pending`/`approved`/`rejected`，取代純 `reviewed_at` 布林）、
+  `rejected_reason`、`original_amount`、`amount_edit_note`、
+  `amount_edited_at`；新 RPC `review_livestream_remittance(id, action,
+  reason?)`（approve 時才把 `paid_amount` 加回訂單，reject 時解除
+  `remittance_id` 讓客人可以重新申報）、`update_livestream_remittance_amount
+  (id, amount, note?)`（只能改 `pending` 的申報金額）；
+  `submit_livestream_remittance` 改成只在送出當下設定
+  `remittance_id`，不再立刻套用 `paid_amount`（搬到核對通過時才算），
+  同一批訂單已經有一筆 `pending` 的申報時會擋下來
+  （`pending_review` 例外）。
+- GET `/api/backend/community/livestream-remittances` 回傳形狀改成
+  `customers[].sessions[]`（每個 session 就是模板 `cs(c,s)` 的真實
+  版：`subtotal`/`dedAmount`/`payable`/`paidAmount`/`pendingAmount`/
+  `owedAmount`/`refundAmount`/`state`/`remittances[]`/
+  `unassignedOrders[]`），外加一個 `totals` 物件給 5 張統計卡／最下面
+  合計列用。`$20` 賣貨便預留目前是顯示用的固定估算（`RESERVE_DEDUCTION`），
+  精確扣款正確性留到階段五的扣款 RPC 一起做，但狀態機／樹狀結構／
+  退回流程現在就是真的，不是等階段五才補。
+- 前端（`lily-backend.html`）：
+  - 統計卡／核對卡片／改金額表單直接沿用同一天「預購匯款」核對
+    狀態機已經建好的共用元件 `.rmt-cards`/`.stat`、`.field`/
+    `.field-err-text`/`.field-shake`（必填驗證：按鈕不鎖，按儲存才
+    檢查，不合法就晃動＋紅框＋小紅字）——這些 class 是全站共用、不是
+    預購頁專屬，不要另外刻一份。
+  - 客人／場次／明細樹狀表沿用階段一二已經建立的 `.lsv-table`/
+    `tr.gh` 分組列（見上面 10.「按客人分組」那一段），明細表（第N次
+    匯款 rowspan 合併儲存格）也是同一張 `.lsv-table`，不是另一套
+    表格樣式。
+  - 兩層／三層只看 `communityRemittancesFilters.sessionId` 是否為
+    特定場次，不是看這位客人實際有幾場：選到特定場次時客人直接展開
+    成那一格的明細（兩層），選「全部場次」時客人展開成每場次一列、
+    各自再展開明細（三層）。
+  - 核心函式：`clmLoadRemitData`／`clmRenderRemitBody`／
+    `clmRemitDetailTableHtml`（主樹）、`clmRenderRemitReviewModalBody`
+    （「匯款核對」小視窗，跨客人攤平列出所有 `pending` 申報＋銀行
+    分頁篩選）、`clmRemitStartEdit`/`clmRemitSaveEdit`/
+    `clmRemitStartReject`/`clmRemitConfirmReject`/`clmRemitApprove`
+    （改金額／退回／核對完成，主樹跟核對視窗共用同一份狀態，存在
+    `CLM.remitEditing`/`CLM.remitRejectingId`/`CLM.remitRejectReason`）。
+  - `communityLivestreamRemittanceCustomers`（舊的扁平「每人一張卡」
+    全域變數）只保留給还没重寫的「登記匯款」`communityRemittanceManualAddModal`
+    跟「匯出 Excel」`exportCommunityLivestreamRemittances` 這兩支既有
+    函式用，靠 `clmBuildLegacyRemitCustomers()` 把新版樹狀資料轉成
+    它們看得懂的扁平形狀，不是還在用扁平卡片渲染主畫面。
+  - 舊版「每人一張卡」整套渲染函式（`communityRemittanceRowHtml`／
+    `-CustomerBlockHtml`／`renderCommunityRemittancesOverview`／
+    `renderCommunityLivestreamRemittances` 等）已經整段移除，不是
+    留著備用的死碼；`communityRemittanceOrderItemHtml`／
+    `communityRemittanceOrdersDetailHtml`／`communityRemittanceBankSelectHtml`／
+    `patchCommunityLivestreamRemittance`／
+    `deleteCommunityLivestreamRemittance` 這幾支真的被新版繼續呼叫
+    的才留著。
 - 獨立版「匯款紀錄」頁（`#section-community-livestream-remittances`、
   左側選單「匯款紀錄」項目、`openTab` 的
   `community-livestream-remittances` 分支）已經整個移除，深連結
