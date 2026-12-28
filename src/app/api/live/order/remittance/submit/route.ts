@@ -116,6 +116,23 @@ export async function POST(request: NextRequest) {
       if (rpcError?.message?.includes("already_remitted")) {
         return NextResponse.json({ ok: false, error: "這批商品已經申報過匯款了，請重新整理看看最新狀態。" }, { status: 409 });
       }
+      if (rpcError?.message?.includes("pending_review")) {
+        return NextResponse.json({ ok: false, error: "這批商品已經申報過匯款、正在核對中，請耐心等候賣家核對。" }, { status: 409 });
+      }
+      // 階段五（supabase/migrations/202612290001）新增的兩個錯誤：
+      // multiple_sessions 理論上不會發生（這裡查詢本來就是
+      // getCurrentOrMostRecentSession 單一場次範圍），non_positive_payable
+      // 則是扣完 $20 賣貨便預留後金額不足，兩者都回明確訊息而不是
+      // 「匯款申報失敗」這種看不出原因的提示。
+      if (rpcError?.message?.includes("multiple_sessions")) {
+        return NextResponse.json({ ok: false, error: "這批訂單橫跨不同場次，請重新整理頁面後再試一次。" }, { status: 409 });
+      }
+      if (rpcError?.message?.includes("non_positive_payable")) {
+        return NextResponse.json(
+          { ok: false, error: "目前應匯金額還不足以扣除賣貨便預留款，請等之後有更多商品一起匯款，或直接聯繫賣家協助處理。" },
+          { status: 409 },
+        );
+      }
       return NextResponse.json({ ok: false, error: "匯款申報失敗，請稍後再試一次。" }, { status: 500 });
     }
 

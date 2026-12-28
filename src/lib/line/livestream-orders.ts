@@ -39,6 +39,7 @@ import {
   applyRemittanceReviewStatus,
 } from "./livestream-pricing";
 import { getUnreviewedRemittanceOrderIds } from "./livestream-remittance-review";
+import { resolveLivestreamPayable } from "./livestream-remittance-deduction";
 import { buildLiveLiffUrl } from "./liff-url";
 import { getLineUserBindingLabel } from "./live-bindings";
 import { buildCuteButtonFooter, type CuteButtonSpec } from "./flex-buttons";
@@ -1577,12 +1578,36 @@ async function handleRemitStartLive(
     return;
   }
 
-  let expectedAmount = 0;
+  let rawExpectedAmount = 0;
   const listEntries: RemitListEntry[] = eligible.map((e) => {
-    expectedAmount += e.settlement.owed;
+    rawExpectedAmount += e.settlement.owed;
     return { row: e.row, effectiveUnitPrice: e.effectiveUnitPrice, owed: e.settlement.owed };
   });
-  expectedAmount = Math.round(expectedAmount);
+  rawExpectedAmount = Math.round(rawExpectedAmount);
+
+  // 階段五：跟 submit_livestream_remittance（supabase/migrations/
+  // 202612290001）同一套「一場只扣一次 $20 賣貨便預留」規則先算一次，
+  // 讓客人在這裡看到的應匯金額已經是扣完的——不然客人照這裡顯示的數字
+  // 匯款，送出時 RPC 算出的 expected_amount_at_submit 會跟客人實際匯的
+  // 金額對不起來，後台核對會看到一筆莫名其妙的落差。
+  const { deductionAmount, payable } = await resolveLivestreamPayable(
+    supabase,
+    userId,
+    session?.id ?? null,
+    rawExpectedAmount,
+  );
+  if (payable <= 0) {
+    // 全部加起來連 $20 賣貨便預留都不夠扣，這筆還不能匯款（RPC 那邊也
+    // 會用同一個理由擋下來：non_positive_payable）。這裡先擋，客人才不
+    // 會走到選銀行、填末五碼之後才被拒絕，不設定 remit_step，之後重新
+    // 輸入「我要匯款」可以直接重來。
+    await reply(
+      replyToken,
+      "目前應匯金額還不足以扣除賣貨便預留款，請等之後有更多商品一起匯款，或直接聯繫賣家協助處理，謝謝。",
+    );
+    return;
+  }
+  const expectedAmount = Math.round(payable);
 
   const bankButtons: CuteButtonSpec[] = availableBankKeys.map((key) => ({
     key: "select_bank",
@@ -1597,6 +1622,7 @@ async function handleRemitStartLive(
 
   const introText =
     renderLivestreamReplyTemplate(templates.remittance_items_intro, { 金額: String(expectedAmount) }) +
+    (deductionAmount > 0 ? `（已扣除賣貨便預留款 $${deductionAmount}）` : "") +
     (shortageCount ? renderLivestreamReplyTemplate(templates.remittance_shortage_note, { 數量: String(shortageCount) }) : "");
 
   // 選銀行這輪改成跟其他卡片一樣的一般 Flex 按鈕（原本是 Quick Reply），
@@ -1853,6 +1879,16 @@ async function handleRemitLast5Submission(
       // 核對中工作流程（202612280002 migration）：這批商品已經有一筆還
       // 沒核對完成的申報，不能重複申報，等賣家核對完成或退回後才能再送。
       await reply(replyToken, "這批商品已經申報過匯款、正在核對中，請耐心等候賣家核對，不用重新申報。");
+    } else if (rpcError?.message?.includes("multiple_sessions")) {
+      // 階段五（202612290001 migration）：防呆層，正常聊天室流程不會踩
+      // 到（remit_order_ids 本來就只會是同一場的訂單），只有在兩個步驟
+      // 之間訂單被改了場次之類的罕見情況才可能發生。
+      await reply(replyToken, "這批訂單橫跨不同場次，請重新輸入「我要匯款」再試一次。");
+    } else if (rpcError?.message?.includes("non_positive_payable")) {
+      // 階段五：跟上面 handleRemitStartLive 的預先擋重複，這裡是在兩個
+      // 步驟之間（例如客人同時在別的地方又送出一筆同場次的申報）才可能
+      // 補到的情況。
+      await reply(replyToken, "目前應匯金額還不足以扣除賣貨便預留款，請直接聯繫賣家協助處理，謝謝。");
     } else {
       await reply(replyToken, "匯款申報失敗，請稍後再試一次。");
     }

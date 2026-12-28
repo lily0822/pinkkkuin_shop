@@ -10,6 +10,7 @@ import {
   applyRemittanceReviewStatus,
 } from "@/lib/line/livestream-pricing";
 import { getUnreviewedRemittanceOrderIds } from "@/lib/line/livestream-remittance-review";
+import { resolveLivestreamPayable } from "@/lib/line/livestream-remittance-deduction";
 import { getLivestreamKeywordSettings } from "@/lib/line/livestream-keywords";
 import { getLiveCustomerIdentity } from "@/lib/line/live-customer-identity";
 import { shouldShowGachaResultButton } from "@/lib/line/livestream-photos";
@@ -129,8 +130,18 @@ export default async function LiveOrdersPage({
 
   const unpaidItems = items.filter((item) => item.group === "unpaid");
   const paidItems = items.filter((item) => item.group === "paid");
-  const unpaidTotal = unpaidItems.reduce((sum, item) => sum + item.owed, 0);
+  const rawUnpaidTotal = unpaidItems.reduce((sum, item) => sum + item.owed, 0);
   const paidTotal = paidItems.reduce((sum, item) => sum + item.paidAmount, 0);
+  // 階段五：跟連線下單視窗「匯款」分頁、聊天室舊流程同一套「一場只扣
+  // 一次 $20 賣貨便預留」規則，不然這個純資訊性的「尚未匯款金額」會跟
+  // 其他地方顯示的應匯金額對不起來。
+  const { payable: rawPayable } = await resolveLivestreamPayable(
+    supabase,
+    payload.lineUserId,
+    session?.id ?? null,
+    rawUnpaidTotal,
+  );
+  const unpaidTotal = Math.max(0, rawPayable);
   const refundDueTotal = paidItems.reduce((sum, item) => sum + item.refundDue, 0);
 
   const { keywords } = await getLivestreamKeywordSettings();

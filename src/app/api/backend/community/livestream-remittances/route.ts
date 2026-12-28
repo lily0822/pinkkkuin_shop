@@ -21,8 +21,12 @@ const PHOTO_BUCKET = "community-livestream-photos";
 const SIGNED_URL_TTL_SECONDS = 60 * 10; // admin-view thumbnail only, short-lived
 // 跟 customer-summary 那支一樣，沒有真正分頁，直接抓一個夠大的上限。
 const FETCH_LIMIT = 5000;
-// 賣貨便預留——跟預購共用的同一個固定金額（階段五要把這個改成真正會
-// 入帳的扣款 RPC；這裡純粹是顯示用的估算，不影響 paid_amount 的計算）。
+// 賣貨便預留——跟預購共用的同一個固定金額。階段五
+// （supabase/migrations/202612290001）起，有真實送出過申報的格子一律
+// 改用 remittances.deduction_amount 真實值（submit_livestream_remittance
+// 自己算好存進去的），這個常數只在「這格還沒有任何一筆沒被退回的匯款
+// 申報」時當顯示用估算（預告：送出之後大概會扣多少），不影響任何一筆
+// 已經送出之申報的實際金額計算。
 const RESERVE_DEDUCTION = 20;
 
 async function guardBackendRequest(request: NextRequest, mutation = false) {
@@ -65,6 +69,7 @@ type RemittanceRow = {
   amount_edit_note: string | null;
   amount_edited_at: string | null;
   expected_amount_at_submit: number | null;
+  deduction_amount: number | null;
   order_ids: string[] | null;
   session_id: string | null;
   submitted_at: string | null;
@@ -173,7 +178,7 @@ export async function GET(request: NextRequest) {
       supabase
         .from("community_livestream_remittances")
         .select(
-          "id, line_user_id, nickname, bank_name, account_last5, amount, original_amount, amount_edit_note, amount_edited_at, expected_amount_at_submit, order_ids, session_id, submitted_at, reviewed_at, status, rejected_reason",
+          "id, line_user_id, nickname, bank_name, account_last5, amount, original_amount, amount_edit_note, amount_edited_at, expected_amount_at_submit, deduction_amount, order_ids, session_id, submitted_at, reviewed_at, status, rejected_reason",
         )
         .order("submitted_at", { ascending: true })
         .limit(FETCH_LIMIT),
@@ -286,7 +291,6 @@ export async function GET(request: NextRequest) {
         }, 0);
 
         const liveRems = sRemsRaw.filter((r) => r.status !== "rejected");
-        const firstLiveId = liveRems.length ? String(liveRems[0].id) : null;
 
         const paidAmount = sRemsRaw
           .filter((r) => r.status === "approved")
@@ -295,7 +299,12 @@ export async function GET(request: NextRequest) {
           .filter((r) => r.status === "pending")
           .reduce((sum, r) => sum + (r.amount === null || r.amount === undefined ? 0 : Number(r.amount)), 0);
 
-        const dedAmount = subtotal > 0 || paidAmount > 0 || pendingAmount > 0 ? RESERVE_DEDUCTION : 0;
+        // 有真的送出過（沒被退回的）申報就用那幾筆的 deduction_amount
+        // 真實值加總（RPC 保證同一場同時只會有一筆非 0，加總等於實際扣
+        // 掉的總額）；完全沒有的話（這格只有還沒申報過的訂單）沒有真實
+        // 值可用，退回舊版的顯示用估算。
+        const realDedAmount = liveRems.reduce((sum, r) => sum + (r.deduction_amount === null || r.deduction_amount === undefined ? 0 : Number(r.deduction_amount)), 0);
+        const dedAmount = liveRems.length > 0 ? realDedAmount : subtotal > 0 ? RESERVE_DEDUCTION : 0;
         const payable = Math.max(0, subtotal - dedAmount);
         const owedAmount = Math.max(0, payable - paidAmount - pendingAmount);
         const refundAmount = Math.max(0, paidAmount - payable);
@@ -330,7 +339,7 @@ export async function GET(request: NextRequest) {
             systemCalculatedTotal,
             mismatch: amount !== null && expectedAmountAtSubmit !== null && amount !== expectedAmountAtSubmit,
             rejectedReason: r.rejected_reason ? String(r.rejected_reason) : null,
-            dedApplied: String(r.id) === firstLiveId,
+            dedApplied: Number(r.deduction_amount) > 0,
             submittedAt: String(r.submitted_at || ""),
             reviewedAt: r.reviewed_at ? String(r.reviewed_at) : null,
             orders: relatedOrders.map(buildOrderSummary),
@@ -588,6 +597,21 @@ export async function POST(request: NextRequest) {
       if (rpcError?.message?.includes("pending_review")) {
         return NextResponse.json(
           { ok: false, error: "選取的訂單已經有一筆核對中的匯款申報，請先處理那一筆。" },
+          { status: 409 },
+        );
+      }
+      // 階段五（supabase/migrations/202612290001）新增：選取的訂單橫跨
+      // 不同場次（一次只能匯一場，這支 RPC 現在會真的擋下來，不是只靠
+      // 畫面上分場次勾選的慣例），或扣掉賣貨便預留 $20 之後金額不足。
+      if (rpcError?.message?.includes("multiple_sessions")) {
+        return NextResponse.json(
+          { ok: false, error: "選取的訂單橫跨不同場次，一次只能登記同一場的匯款，請分開登記。" },
+          { status: 409 },
+        );
+      }
+      if (rpcError?.message?.includes("non_positive_payable")) {
+        return NextResponse.json(
+          { ok: false, error: "這批訂單金額扣掉賣貨便預留 $20 之後不足，請等金額足夠或合併其他訂單一起登記。" },
           { status: 409 },
         );
       }

@@ -352,6 +352,7 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
   const [unpaidItems, setUnpaidItems] = useState<PayItem[]>([]);
   const [paidItems, setPaidItems] = useState<PayItem[]>([]);
   const [unpaidTotal, setUnpaidTotal] = useState(0);
+  const [deductionAmount, setDeductionAmount] = useState(0);
   const [paidTotal, setPaidTotal] = useState(0);
   const [banks, setBanks] = useState<Bank[]>([]);
   const [selectedBankKey, setSelectedBankKey] = useState("");
@@ -417,12 +418,22 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
     try {
       const response = await fetch(`/api/live/order/remittance?token=${encodeURIComponent(token)}`, { cache: "no-store" });
       const result = (await response.json().catch(() => null)) as
-        | { ok?: boolean; error?: string; unpaidItems?: PayItem[]; paidItems?: PayItem[]; unpaidTotal?: number; paidTotal?: number; banks?: Bank[] }
+        | {
+            ok?: boolean;
+            error?: string;
+            unpaidItems?: PayItem[];
+            paidItems?: PayItem[];
+            unpaidTotal?: number;
+            deductionAmount?: number;
+            paidTotal?: number;
+            banks?: Bank[];
+          }
         | null;
       if (!response.ok || !result?.ok) throw new Error(result?.error || "匯款資料讀取失敗，請稍後再試。");
       setUnpaidItems(result.unpaidItems || []);
       setPaidItems(result.paidItems || []);
       setUnpaidTotal(result.unpaidTotal || 0);
+      setDeductionAmount(result.deductionAmount || 0);
       setPaidTotal(result.paidTotal || 0);
       setBanks(result.banks || []);
       setPayLoaded(true);
@@ -996,6 +1007,9 @@ export function LiveOrderView({ token, initialTab }: { token: string; initialTab
                       <div className="min-w-0 rounded-2xl border border-penguin-peach bg-white p-3">
                         <p className="truncate text-xs font-bold text-gray-400">尚未匯款</p>
                         <p className="truncate text-lg font-black text-amber-600">{money(unpaidTotal)}</p>
+                        {deductionAmount > 0 ? (
+                          <p className="truncate text-[11px] font-bold text-gray-400">已扣除賣貨便預留款 {money(deductionAmount)}</p>
+                        ) : null}
                         <button type="button" onClick={() => setPeekList("unpaid")} className="mt-1 truncate text-xs font-bold text-penguin-pink-dark underline">
                           查看未匯款商品 ›
                         </button>
