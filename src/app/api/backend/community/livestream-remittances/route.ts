@@ -386,56 +386,27 @@ export async function GET(request: NextRequest) {
       return { lineUserId: userId, lineDisplayName, binding, sessions, latestRemittance };
     });
 
-    if (q) {
-      customers = customers.filter((customer) => {
-        const haystack = `${customer.lineDisplayName} ${customer.binding?.value || ""}`.toLocaleLowerCase();
-        return haystack.includes(q);
-      });
-    }
-
-    if (bankFilter) {
-      customers = customers.filter((customer) =>
-        customer.sessions.some((session) =>
-          session.remittances.some((remittance) =>
-            bankFilter === "anomaly" ? remittance.isBankAnomaly : Boolean(bankLabelFilter) && remittance.bankName === bankLabelFilter,
-          ),
-        ),
-      );
-    }
-
-    if (sessionIdFilter) {
-      // 選了場次後，sessions 本來就已經依場次篩過；這裡只是把完全沒有
-      // 任何格子符合的客人整個移掉（選了場次、這個人在這場完全沒有訂單
-      // 也沒有匯款）。
-      customers = customers.filter((customer) => customer.sessions.length > 0);
-    } else {
-      // 沒篩場次時，完全沒有任何訂單/匯款的人理論上不會出現在
-      // allUserIds 裡，這裡只是防呆：sessions 空陣列（不該發生）就不顯示。
-      customers = customers.filter((customer) => customer.sessions.length > 0);
-    }
+    // sessionIdFilter 已經在 buildSessionCells 裡套用過（sessions 本來
+    // 就已經依場次篩過）；這裡只是把完全沒有任何格子符合的客人整個移掉
+    // （不分有沒有篩場次，sessions 空陣列理論上都不該顯示——沒篩場次時
+    // 完全沒有任何訂單/匯款的人理論上也不會出現在 allUserIds 裡，這行只
+    // 是防呆）。這個 filter 刻意放在 q/bank 篩選「之前」，讓下面的 5 張
+    // 統計卡／合計列只受場次篩選影響（照模板、也是老闆娘 2026-12-29 的
+    // 明確指示：卡片永遠顯示「這個場次」全部客人的總數，不受搜尋框/
+    // 銀行篩選影響——卡片數字跟畫面上實際顯示哪些客人是兩回事）。
+    customers = customers.filter((customer) => customer.sessions.length > 0);
 
     function bankRank(bankName: string | null): number {
       const index = LIVESTREAM_BANK_ACCOUNT_KEYS.findIndex((key) => LIVESTREAM_BANK_ACCOUNT_LABELS[key] === bankName);
       return index === -1 ? LIVESTREAM_BANK_ACCOUNT_KEYS.length : index;
     }
 
-    // 排序：先依「這個人最新一筆匯款」對應的標準銀行名稱排序，同銀行內
-    // 再依匯款時間排序（新到舊）；完全沒有任何匯款紀錄的人排在整個
-    // 列表最後，這些人之間依名字排序。
-    customers.sort((a, b) => {
-      const aHas = Boolean(a.latestRemittance);
-      const bHas = Boolean(b.latestRemittance);
-      if (aHas !== bHas) return aHas ? -1 : 1;
-      if (!aHas) return a.lineDisplayName.localeCompare(b.lineDisplayName, "zh-Hant");
-
-      const rankDiff = bankRank(a.latestRemittance!.bank_name) - bankRank(b.latestRemittance!.bank_name);
-      if (rankDiff !== 0) return rankDiff;
-      return new Date(b.latestRemittance!.submitted_at || 0).getTime() - new Date(a.latestRemittance!.submitted_at || 0).getTime();
-    });
-
-    // 5 張統計卡＋最下面合計列：照模板，對目前（q/bank/場次篩選後）的
-    // 全部客人×場次格子加總，不受 pf（核對狀態）篩選影響——點卡片切換
-    // 的是畫面上顯示哪些格子，不是改變卡片自己的數字。
+    // 5 張統計卡＋最下面合計列：2026-12-29 老闆娘指示改回照模板——只跟著
+    // 場次篩選變，不受搜尋框/銀行篩選影響（不管有沒有打字搜尋、選哪個
+    // 銀行，卡片永遠顯示「這個場次」全部客人的總數）。所以這裡要用
+    // 「只套用過 sessionId 篩選」的 customers 算，q/bank 篩選要放在這組
+    // 加總「之後」才做，只影響下面樹狀表實際顯示哪些客人，不影響卡片
+    // 數字本身。
     let payableTotal = 0;
     let paidTotal = 0;
     let pendingTotal = 0;
@@ -448,7 +419,7 @@ export async function GET(request: NextRequest) {
     const sessionIdsSeen = new Set<string>();
     let pendingRemittanceCount = 0;
 
-    const customersOut = customers.map(({ latestRemittance: _latestRemittance, ...customer }) => {
+    customers.forEach((customer) => {
       customer.sessions.forEach((cell) => {
         cellCount += 1;
         payableTotal += cell.payable;
@@ -464,7 +435,6 @@ export async function GET(request: NextRequest) {
           if (r.status === "pending") pendingRemittanceCount += 1;
         });
       });
-      return customer;
     });
 
     const totals = {
@@ -478,9 +448,44 @@ export async function GET(request: NextRequest) {
       refundCellCount,
       stateCounts,
       pendingRemittanceCount,
-      customerCount: customersOut.length,
+      customerCount: customers.length,
       sessionCount: sessionIdsSeen.size,
     };
+
+    // q/bank 篩選放在卡片加總「之後」——只影響下面樹狀表實際顯示哪些
+    // 客人，不改變上面 5 張卡片/合計列的數字（見上面說明）。
+    let detailCustomers = customers;
+    if (q) {
+      detailCustomers = detailCustomers.filter((customer) => {
+        const haystack = `${customer.lineDisplayName} ${customer.binding?.value || ""}`.toLocaleLowerCase();
+        return haystack.includes(q);
+      });
+    }
+    if (bankFilter) {
+      detailCustomers = detailCustomers.filter((customer) =>
+        customer.sessions.some((session) =>
+          session.remittances.some((remittance) =>
+            bankFilter === "anomaly" ? remittance.isBankAnomaly : Boolean(bankLabelFilter) && remittance.bankName === bankLabelFilter,
+          ),
+        ),
+      );
+    }
+
+    // 排序：先依「這個人最新一筆匯款」對應的標準銀行名稱排序，同銀行內
+    // 再依匯款時間排序（新到舊）；完全沒有任何匯款紀錄的人排在整個
+    // 列表最後，這些人之間依名字排序。
+    detailCustomers = detailCustomers.slice().sort((a, b) => {
+      const aHas = Boolean(a.latestRemittance);
+      const bHas = Boolean(b.latestRemittance);
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      if (!aHas) return a.lineDisplayName.localeCompare(b.lineDisplayName, "zh-Hant");
+
+      const rankDiff = bankRank(a.latestRemittance!.bank_name) - bankRank(b.latestRemittance!.bank_name);
+      if (rankDiff !== 0) return rankDiff;
+      return new Date(b.latestRemittance!.submitted_at || 0).getTime() - new Date(a.latestRemittance!.submitted_at || 0).getTime();
+    });
+
+    const customersOut = detailCustomers.map(({ latestRemittance: _latestRemittance, ...customer }) => customer);
 
     return NextResponse.json({ ok: true, customers: customersOut, totals });
   } catch {
