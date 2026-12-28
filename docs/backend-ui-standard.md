@@ -671,3 +671,35 @@ overlay` 或螢幕可視範圍。檢查/修正方式分兩種，依元件使用�
   `.ibtn.search-go`、`.ibtn.clear`、`.ck`、`.pill`(`.ok`/`.warn`/`.bad`/
   `.info`/`.rv`/`.gray`)、`.ctl`/`.btn`），`lsv-` 這組只負責外層容器的
   新風格排版/配色，不重複定義這些元件本身。
+
+### 10.1 匯款分頁（階段三）：不是照模板重寫，是整頁搬過去
+
+合併頁的「匯款」分頁刻意沒有照模板 `remit-overview.html` 的per-session
+樹狀結構／「✕ 退回（填原因）」流程重寫，因為那是簡化過的假資料
+mockup，跟已經上線、牽涉實際金流的真實資料模型不一樣：
+
+- 真實 GET `/api/backend/community/livestream-remittances` 是「每人
+  一張卡」（`customers[].remittances[]`），不是模板想像的「客人 ×
+  場次」一格一格；`sessionId` 查詢參數慣例也跟 `CLM` 共用下拉不同
+  （空字串＝不篩選／全部場次，不是「目前連線／最近一場」）。
+- 真實 schema 只有 `reviewed_at`（null/已核對二選一），沒有「退回」
+  這個狀態，PATCH 只接受 `bankName`/`accountLast5`/`amount`/
+  `reviewed`，所以模板的「✕ 退回（填原因）」沒有照做。
+- 這個分頁因此是把獨立版「匯款紀錄」頁既有、已經成熟、上一輪已經
+  對過模板（CSS 註解寫「這輪對齊 remit-overview.html 模板」）的真實
+  渲染函式整組搬進新分頁殼（`communityLivestreamRemittanceCustomers`／
+  `loadCommunityLivestreamRemittances`／`renderCommunityLivestreamRemittances`
+  ／`renderCommunityRemittancesOverview`／`communityRemittance*` 系列），
+  容器換成 `lsv-` 新風格，場次篩選改用 `CLM` 共用下拉（`clmSyncRemitSession()`
+  負責把 `CLM.sessionId` 翻譯成這支 API 自己的場次慣例），銀行/搜尋/
+  登記匯款/匯出 Excel 都沿用原本真實的 id 跟函式，不重寫結算邏輯。
+- 新增的是「匯款核對」小視窗（`communityRemitReviewModal`）：跨客人
+  攤平列出目前還沒核對的匯款（`clmRemitPendingList()`），核對／改
+  金額／展開看商品明細都是呼叫上面同一批真實函式，按鈕上的待核對
+  筆數（`clmUpdateRemitReviewBadge()`）會在每次
+  `renderCommunityLivestreamRemittances()` 重畫後自動同步。
+- 獨立版「匯款紀錄」頁（`#section-community-livestream-remittances`、
+  左側選單「匯款紀錄」項目、`openTab` 的
+  `community-livestream-remittances` 分支）已經整個移除，深連結
+  `?communityTab=remittances` 改成設定 `CLM.view='remit'` 再
+  `openTab('community-livestream-orders', ...)`。
