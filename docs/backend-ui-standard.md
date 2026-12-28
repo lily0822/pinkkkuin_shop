@@ -639,12 +639,21 @@ overlay` 或螢幕可視範圍。檢查/修正方式分兩種，依元件使用�
 - `.lsv-cards` + `.lsv-card`（`.on` 選中態）：統計卡片列，細框＋陰影，
   選中時粉框＋淡粉底。
 - `.lsv-table-wrap` + `.lsv-table`：表格外框細框＋陰影，表頭淡粉底
-  `#fbeef3`、表頭字色 `var(--lsv-th)`。
-- `.lsv-chip`：金額/標籤用的小晶片（淡粉底、細框、圓角膠囊）。
-- `.lsv-customer-group`／`.lsv-customer-head`／`.lsv-customer-amounts`／
-  `.lsv-customer-actions`／`.lsv-customer-body`：「按客人」這種兩層
-  （客人→明細）展開卡片的共用結構，`.lsv-customer-group.open` 控制
-  內層展開/收合。
+  `#fbeef3`、表頭字色 `var(--lsv-th)`。商品／客人這兩欄標題維持置中
+  （跟其他欄一樣），資料格用 `.l` 左靠；不要在 `<th>` 上加 `.l`。
+- `.lsv-bulkbar`：表格上方的整批操作列（勾選的改已購買／缺貨＋已選
+  N 件），沒有勾選東西時兩顆按鈕要 `disabled` 並降透明度，不是一直
+  可以按。
+- 按客人分組（照模板 custHead／orderRow 的結構，兩分頁共用同一張表、
+  同一份表頭，不是另外各自包卡片/各自開一張小表）：在 `.lsv-table`
+  的 `tbody` 裡插入一列 `tr.gh`（`colspan` 等於總欄數），點整列
+  展開/收合該客人的訂單列（直接不渲染那些列，不是用 max-height 做
+  開合動畫）；預設展開，使用者點掉才收合。
+  - `.lsv-gh-row` / `.lsv-gh-name` / `.lsv-gh-meta` / `.lsv-gh-amts`：
+    分組列內的排版（名稱＋件數＋一排金額）。
+  - `.lsv-amt`（+ `.pri`/`.ok`/`.rv`/`.warn`/`.owed`）：分組列裡的
+    金額文字（粗體數字、依語意上色，不是晶片/膠囊外觀——這跟一般
+    `.pill` 狀態標籤是兩回事，不要混用）。
 - 圖示／按鈕／核取框／標籤本身一律還是用既有共用元件（`.ibtn`、
   `.ibtn.expand`+`i-chev`、`.ibtn.edit`、`.ibtn.ok`/`.bad`（`.sel`）、
   `.ibtn.search-go`、`.ibtn.clear`、`.ck`、`.pill`(`.ok`/`.warn`/`.bad`/
