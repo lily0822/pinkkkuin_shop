@@ -742,3 +742,56 @@ schema／RPC 比照同一天做的「預購匯款」核對狀態機。下面是�
   `community-livestream-remittances` 分支）已經整個移除，深連結
   `?communityTab=remittances` 改成設定 `CLM.view='remit'` 再
   `openTab('community-livestream-orders', ...)`。
+
+### 10.2 手機版四分頁＋匯款核對/登記匯款視窗（階段四，2026-12-29）
+
+照 `.tmp-livestream-merge-templates/mobile.html`，範圍是「照時間／按
+客人／匯款／開賣場」四分頁的卡片版型＋「匯款核對」視窗的手機卡片
+（「登記匯款」視窗本身是單欄 `.form-group` 表單，套用全站既有的
+「彈窗手機版變底部視窗」規則就已經正常，沒有另外改）。判斷斷點一律
+用 `clmIsMobile()`（內部是 `window.matchMedia('(max-width:720px)')`，
+跟全站既有慣例一致），每個桌面版 render 函式在回傳桌面表格/HTML 之前
+先判斷 `if (clmIsMobile()) return xxxMobile(...)`，資料載入／篩選／
+API 呼叫（`clmFilteredOrders`、`clmSetPurchased`、`clmRemitStartEdit`/
+`clmRemitSaveEdit`/`clmRemitStartReject`/`clmRemitConfirmReject`/
+`clmRemitApprove` 等）桌機/手機完全共用同一份，不是另外接一套資料。
+
+- 照時間／按客人：`clmOrderCardHtml(o, showCust)` 商品卡（`.clmm-ic`），
+  `clmRenderTimeViewMobile`/`clmRenderCustomerViewMobile` 輸出卡片列表，
+  按客人的客人卡（`.clmm-c1`）展開後裡面是同一份商品卡（`showCust=
+  false`）；全選/批次改購買狀態的工具列抽成 `clmBulkBarMobileHtml`
+  兩個分頁共用（照模板 `orderViewM` 的 `bar`，兩分頁都有）。
+- 匯款：5 張統計卡沿用桌面版 `.rmt-cards`/`.stat`（`#section-
+  community-livestream-orders .rmt-cards` 手機 media query 改 3 欄，
+  跟「預購匯款」同一個既有前例），客人／場次／「第N次匯款」改用
+  `clmRenderRemitBodyMobile`/`clmRemitBlocksMobile` 輸出
+  `.clmm-c1`/`.clmm-c2`/`.clmm-c3`/`.clmm-rb` 卡片，兩層/三層判斷邏輯
+  跟桌面版一樣看 `communityRemittancesFilters.sessionId`。改金額／
+  退回的欄位 HTML 從原本桌面版專用的 `clmRemitEditRowHtml`/
+  `clmRemitRejectRowHtml`（`<tr><td>` 包裝）拆出
+  `clmRemitEditFieldsHtml`/`clmRemitRejectFieldsHtml`（純欄位，不含
+  表格標籤），桌面版表格列、手機卡片、「匯款核對」視窗手機卡片三個
+  地方共用同一份欄位 HTML＋同一組 `CLM.remitEditing`/
+  `CLM.remitRejectingId` 狀態與動作函式，不是另外刻三份表單邏輯。
+- 匯款核對視窗：桌面版 8 欄表格在手機寬度放不下，
+  `clmRenderRemitReviewModalBodyMobile` 改用卡片（`.clmm-kc`，照模板
+  `allSheet()` 的 `kc`），資料來源、銀行分頁篩選、展開看商品明細
+  （沿用 `communityRemittanceOrdersDetailHtml`）都跟桌面版同一份。
+- 開賣場分頁沿用 `clmRenderPlaceholder` 既有置中版面，手機寬度下不用
+  額外處理。
+- 新 CSS 一律加 `clmm-` 前綴，範圍限定在
+  `#section-community-livestream-orders`（body 卡片）／
+  `#communityRemitReviewModal`（核對視窗卡片）底下的
+  `@media(max-width:720px)`，不會影響其他頁面或桌面版；桌面版渲染
+  路徑完全不變。
+- 手機版篩選列「購買狀態/類型/付款狀態」三個下拉包了一層
+  `.clmm-filter3`：桌面版是 `display:contents`（不影響原本 flex 排版，
+  三顆照舊跟場次/搜尋框同一行自然換行），只有手機 media query 裡才變
+  成 3 欄 grid（照模板 `.r3`）——新增這種「桌機不變、手機另外成組」的
+  包裝 div 都要記得補 `display:contents` 預設值，不然會在桌面版也多
+  擠出一行。
+- 驗證方式：假資料 Playwright harness
+  （`.tmp-livestream-merge-templates/new-page-fake-data-harness.cjs`）
+  在既有 1440×900 桌機視窗之外加一組 390×844 手機視窗，跑過四分頁
+  切換／展開收合／篩選／改金額（含驗證失敗晃動）／退回／核對完成／
+  開關兩個視窗，兩個視窗尺寸都是 0 個 console error 才算過。
