@@ -184,6 +184,42 @@ const vendor: Parser = {
   },
 };
 
+// ---------- Nagano（ナガノマーケット）訂單狀態頁（Shopify，繁中）：一張訂單 = 一個包裹 ----------
+// 規則依截圖結構推定，尚待真實 Nagano 樣本確認。
+export const NAGANO_LABEL = "Nagano 訂單頁";
+const NAGANO_ROW = /^(\S+)[ \t]+[¥￥]\s*([\d,]+)[ \t]+(\d+)[ \t]+[¥￥]\s*[\d,]+$/;
+const NAGANO_HEADING = /^(產品|存貨單位)/;
+
+const nagano: Parser = {
+  id: "nagano",
+  label: NAGANO_LABEL,
+  detect: (text) => /訂單\s*NAGANO-\d+/i.test(text) && text.split(/\r?\n/).some((line) => NAGANO_ROW.test(line.trim())),
+  parse: (text) => {
+    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const orderNo = text.match(/NAGANO-\d+/i)?.[0].toUpperCase() ?? "";
+    let company = "", tracking = "";
+    const items: ParcelItem[] = [];
+    lines.forEach((line, index) => {
+      const row = line.match(NAGANO_ROW);
+      if (row) {
+        // 商品名稱在這一行的上一行（跳過「產品」「存貨單位 (SKU)」標題）
+        let name = "";
+        for (let back = index - 1; back >= 0; back -= 1) {
+          if (NAGANO_HEADING.test(lines[back])) continue;
+          name = lines[back];
+          break;
+        }
+        items.push(item({ name, qty: row[3], price: cleanNum(row[2]) }));
+        return;
+      }
+      // 「Yamato (JA) #531709692135」：快遞公司 + # + 追蹤號
+      const track = line.match(/^(.+?)\s*#\s*([A-Za-z0-9-]{6,40})$/);
+      if (track && !tracking && !/^訂單/.test(line)) { company = track[1].trim(); tracking = track[2]; }
+    });
+    return [{ company, tracking, note: orderNo, orderNo, items, warns: [] }];
+  },
+};
+
 // ---------- 範本表格（快遞公司／單號／備註 + 商品名稱／商品網址／數量／單價） ----------
 const HEADERS: Record<string, keyof Pick<ParcelItem, "name" | "url" | "qty" | "price">> = {
   商品名稱: "name", 名稱: "name", 品名: "name", 商品網址: "url", 網址: "url", 連結: "url",
@@ -193,7 +229,12 @@ const HEADERS: Record<string, keyof Pick<ParcelItem, "name" | "url" | "qty" | "p
 const template: Parser = {
   id: "template",
   label: "範本表格",
-  detect: (text) => text.split(/\r?\n/).some((line) => line.includes("\t")),
+  // 要有範本標題（「快遞公司」那列，或商品名稱／網址…等標題列）才算；只有 Tab 不算（網頁複製的文字常帶 Tab）
+  detect: (text) => text.split(/\r?\n/).some((line) => {
+    if (!line.includes("\t")) return false;
+    const row = cells(line);
+    return row[0] === "快遞公司" || row.some((cell) => cell in HEADERS);
+  }),
   parse: (text) => {
     const rows = text.split(/\r?\n/).map((line) => line.replace(/\s+$/, "")).filter((line) => line.trim()).map(cells);
     const parcels: Omit<Parcel, "id" | "include" | "source">[] = [];
@@ -229,8 +270,8 @@ const template: Parser = {
   },
 };
 
-// 順序重要：比較明確的放前面，範本表格（只要有 Tab）放最後
-export const PARSERS: Parser[] = [rakuten, chiikawa, vendor, template];
+// 順序重要：比較明確的放前面，範本表格（要有範本標題）放最後
+export const PARSERS: Parser[] = [rakuten, chiikawa, nagano, vendor, template];
 
 export function detectSource(text: string) {
   return PARSERS.find((parser) => parser.detect(text)) ?? null;
