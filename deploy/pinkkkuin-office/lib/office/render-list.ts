@@ -10,7 +10,14 @@ import { saveDebugShot } from "@/app/api/ai-office/matcha/debug-shot";
 
 export const LIST_RENDER_FAILED = "這個列表頁打不開或沒有商品，可以改貼商品頁網址";
 
-export type RenderedList = { urls: string[]; nextUrl?: string };
+// nextUrl：還沒抓的地方。整頁沒抓的是下一頁網址；停在某頁中途時是同一頁加 _skip=N（跳過前 N 個連結），
+// 下一批從那裡接著抓，不漏不重複。leftover：停在中途時該頁剩下沒抓的件數。
+export type RenderedList = { urls: string[]; nextUrl?: string; leftover?: number };
+
+const PAGE_LIMIT = 80;
+const MAX_PAGES = 10;
+const TOTAL_MS = 200_000;
+const SKIP_PARAM = "_skip";
 
 const GOTO_MS = 20_000;
 const WAIT_MS = 30_000;
@@ -36,11 +43,52 @@ async function pageSnapshot(page: Page) {
   } catch { return { url: "", title: "", text: "" }; }
 }
 
-export async function renderProductList(url: string): Promise<RenderedList> {
+type Found = { href: string; text: string; rel: string; label: string };
+
+const PRODUCT_SELECTOR = 'a[href*="/products/"]:not([href*="/products/?"]):not([href$="/products/"]):not([href$="/products"])';
+
+function productLinks(found: Found[], here: URL) {
+  const urls: string[] = [];
+  for (const item of found) {
+    let link: URL;
+    try { link = new URL(item.href, here); } catch { continue; }
+    if (link.hostname !== here.hostname) continue;
+    const match = link.pathname.match(/^\/products\/([^/]+)\/?$/);
+    if (!match) continue;
+    const clean = `${link.origin}/products/${match[1]}`;
+    if (!urls.includes(clean)) urls.push(clean);
+  }
+  return urls;
+}
+
+function findNext(found: Found[], here: URL) {
+  const cursorLinks: string[] = [];
+  let nextUrl: string | undefined;
+  for (const item of found) {
+    let link: URL;
+    try { link = new URL(item.href, here); } catch { continue; }
+    if (link.hostname !== here.hostname || !/^\/products\/?$/.test(link.pathname) || link.href === here.href) continue;
+    const cursor = link.searchParams.get("before") || link.searchParams.get("after");
+    if (!cursor) continue;
+    cursorLinks.push(`${(item.text || item.label || "").slice(0, 30)}|rel=${item.rel}|${link.search.slice(0, 80)}`);
+    if (cursor === here.searchParams.get("before") || cursor === here.searchParams.get("after")) continue;
+    if (!nextUrl && (/next/i.test(item.rel) || /次|next|›|»|>/i.test(`${item.text} ${item.label}`))) nextUrl = link.href;
+  }
+  return { nextUrl, cursorLinks };
+}
+
+export async function renderProductList(input: string, limit = PAGE_LIMIT): Promise<RenderedList> {
+  const startedAt = Date.now();
+  const start = new URL(input);
+  const skip = Math.max(0, Number(start.searchParams.get(SKIP_PARAM)) || 0);
+  start.searchParams.delete(SKIP_PARAM);
   let browser: Browser | undefined;
   let page: Page | undefined;
   let step = "啟動瀏覽器";
   let status: number | string = "?";
+  let pageNo = 0;
+  let current = start.href;
+  const all: string[] = [];
   try {
     browser = await launch();
     step = "開新頁面";
@@ -48,62 +96,67 @@ export async function renderProductList(url: string): Promise<RenderedList> {
       userAgent: USER_AGENT, viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo",
       extraHTTPHeaders: { "Accept-Language": "ja,en;q=0.8" },
     });
-    step = "goto";
-    try {
-      const response: Response | null = await page.goto(url, { waitUntil: "networkidle", timeout: GOTO_MS });
-      status = response?.status() ?? "?";
-    } catch (error) {
-      // networkidle 逾時不算失敗，繼續等商品
-      console.error(TAG, "goto 未達 networkidle，繼續等商品", error instanceof Error ? error.message : String(error));
-    }
-    step = "檢查是否驗證頁";
-    const head = await pageSnapshot(page);
-    if (BLOCK_PATTERN.test(`${head.title} ${head.text}`)) throw new Error("網站擋掉雲端瀏覽器");
-    step = "等商品";
-    await page.waitForSelector('a[href*="/products/"]:not([href*="/products/?"]):not([href$="/products/"]):not([href$="/products"])', { timeout: WAIT_MS });
-    // 商品卡片陸續畫出來：等連結數量穩定
-    let last = -1;
-    for (let i = 0; i < 6; i += 1) {
-      const count = await page.evaluate(() => document.querySelectorAll('a[href*="/products/"]').length);
-      if (count === last) break;
-      last = count;
-      await page.waitForTimeout(500);
-    }
-    const found = await page.evaluate(() => {
-      const hrefs = Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]")).map((a) => ({
+    const visited = new Set<string>();
+    while (true) {
+      pageNo += 1;
+      visited.add(current);
+      step = `第 ${pageNo} 頁 goto`;
+      try {
+        const response: Response | null = await page.goto(current, { waitUntil: "networkidle", timeout: GOTO_MS });
+        status = response?.status() ?? "?";
+      } catch (error) {
+        // networkidle 逾時不算失敗，繼續等商品
+        console.error(TAG, "goto 未達 networkidle，繼續等商品", error instanceof Error ? error.message : String(error));
+      }
+      step = `第 ${pageNo} 頁檢查是否驗證頁`;
+      const head = await pageSnapshot(page);
+      if (BLOCK_PATTERN.test(`${head.title} ${head.text}`)) throw new Error("網站擋掉雲端瀏覽器");
+      step = `第 ${pageNo} 頁等商品`;
+      await page.waitForSelector(PRODUCT_SELECTOR, { timeout: WAIT_MS });
+      // 商品卡片陸續畫出來：等連結數量穩定
+      let last = -1;
+      for (let i = 0; i < 6; i += 1) {
+        const count = await page.evaluate(() => document.querySelectorAll('a[href*="/products/"]').length);
+        if (count === last) break;
+        last = count;
+        await page.waitForTimeout(500);
+      }
+      const found: Found[] = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]")).map((a) => ({
         href: a.href, text: (a.textContent || "").trim(), rel: a.rel || "", label: a.getAttribute("aria-label") || "",
-      }));
-      return hrefs;
-    });
-    const here = new URL(url);
-    const urls: string[] = [];
-    for (const item of found) {
-      let link: URL;
-      try { link = new URL(item.href, here); } catch { continue; }
-      if (link.hostname !== here.hostname) continue;
-      const match = link.pathname.match(/^\/products\/([^/]+)\/?$/);
-      if (!match) continue;
-      const clean = `${link.origin}/products/${match[1]}`;
-      if (!urls.includes(clean)) urls.push(clean);
+      })));
+      const here = new URL(current);
+      const raw = productLinks(found, here);
+      const { nextUrl, cursorLinks } = findNext(found, here);
+      if (!nextUrl) console.error(TAG, "找不到下一頁（可能是最後一頁）", JSON.stringify({ page: pageNo, url: current, productLinks: raw.length, cursorLinks }));
+      // 第一頁用 _skip 跳過上一批已抓的連結
+      let i = pageNo === 1 ? skip : 0;
+      for (; i < raw.length && all.length < limit; i += 1) if (!all.includes(raw[i])) all.push(raw[i]);
+      if (all.length >= limit && i < raw.length) {
+        // 抓滿但這頁還有沒抓的：下一批從同一頁第 i 個接著
+        const resume = new URL(current);
+        resume.searchParams.set(SKIP_PARAM, String(i));
+        return { urls: all, nextUrl: resume.href, leftover: raw.length - i };
+      }
+      if (!nextUrl) break;
+      if (visited.has(nextUrl) || pageNo >= MAX_PAGES || Date.now() - startedAt > TOTAL_MS || all.length >= limit) {
+        console.error(TAG, "停止翻頁，交給下一批", JSON.stringify({ page: pageNo, found: all.length, nextUrl, elapsedMs: Date.now() - startedAt }));
+        return visited.has(nextUrl) ? { urls: all } : { urls: all, nextUrl };
+      }
+      current = nextUrl;
+      step = `翻到第 ${pageNo + 1} 頁前等待`;
+      await page.waitForTimeout(1000 + Math.floor(Math.random() * 1000));
     }
-    let nextUrl: string | undefined;
-    for (const item of found) {
-      let link: URL;
-      try { link = new URL(item.href, here); } catch { continue; }
-      if (link.hostname !== here.hostname || !/^\/products\/?$/.test(link.pathname) || link.href === here.href) continue;
-      const cursor = link.searchParams.get("before") || link.searchParams.get("after");
-      if (!cursor || cursor === here.searchParams.get("before") || cursor === here.searchParams.get("after")) continue;
-      if (/next/i.test(item.rel) || /次|next|›|»|>/i.test(`${item.text} ${item.label}`)) { nextUrl = link.href; break; }
-    }
-    if (!urls.length) throw new Error(LIST_RENDER_FAILED);
-    return { urls, ...(nextUrl ? { nextUrl } : {}) };
+    if (!all.length) throw new Error(LIST_RENDER_FAILED);
+    return { urls: all };
   } catch (error) {
     const snap = page ? await pageSnapshot(page) : { url: "", title: "", text: "" };
     const shot = page ? await page.screenshot({ type: "jpeg", quality: 60 }).then((buf) => saveDebugShot(buf)).catch(() => "") : "";
     console.error(TAG, JSON.stringify({
-      error: error instanceof Error ? error.message : String(error), step, requestedUrl: url, finalUrl: snap.url,
-      title: snap.title, httpStatus: status, text: snap.text, screenshot: shot,
+      error: error instanceof Error ? error.message : String(error), step, requestedUrl: input, finalUrl: snap.url,
+      title: snap.title, httpStatus: status, text: snap.text, screenshot: shot, collected: all.length,
     }));
+    // 翻到後面的頁失敗：已抓到的先交出去，下一批從失敗的那頁接著
+    if (all.length && pageNo > 1) return { urls: all, nextUrl: current };
     throw new Error(LIST_RENDER_FAILED);
   } finally {
     await browser?.close().catch(() => undefined);

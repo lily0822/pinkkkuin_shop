@@ -555,14 +555,14 @@ export async function extractOfficeSource(input: string, html?: string): Promise
   // 吉伊卡哇 pocket 的列表頁（網址沒有 /products/{handle}）：商品是瀏覽器端才畫出來的，要用無頭瀏覽器渲染
   if (!html && url.hostname === "chiikawa-pocket-goods-store.com" && !/^\/products\/[^/]+/.test(url.pathname)) {
     let rendered;
-    try { rendered = await renderProductList(url.href); } catch (error) {
+    try { rendered = await renderProductList(url.href, OFFICE_BATCH_PRODUCT_LIMIT); } catch (error) {
       console.error("[office-list-render] extract failed", url.href, error instanceof Error ? error.message : String(error));
       throw new Error(LIST_RENDER_FAILED);
     }
     if (!rendered.urls.length) throw new Error(LIST_RENDER_FAILED);
     return {
       kind: "links", urls: rendered.urls, note: `列表頁找到 ${rendered.urls.length} 個商品`,
-      ...(rendered.nextUrl ? { more: { count: rendered.urls.length, nextUrl: rendered.nextUrl, atLeast: true } } : {}),
+      ...(rendered.nextUrl ? { more: { count: rendered.leftover ?? rendered.urls.length, nextUrl: rendered.nextUrl, atLeast: true } } : {}),
     };
   }
   const page = html ? { html, url } : await readHtml(url.href);

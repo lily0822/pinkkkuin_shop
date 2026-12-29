@@ -5,8 +5,8 @@
 
 export const LIST_RENDER_FAILED = "這個列表頁打不開或沒有商品，可以改貼商品頁網址";
 
-export type RenderedList = { urls: string[]; nextUrl?: string };
+export type RenderedList = { urls: string[]; nextUrl?: string; leftover?: number };
 
-export async function renderProductList(_url: string): Promise<RenderedList> {
+export async function renderProductList(_url: string, _limit?: number): Promise<RenderedList> {
   throw new Error(LIST_RENDER_FAILED);
 }
