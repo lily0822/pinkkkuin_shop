@@ -13,6 +13,10 @@ export type ParcelItem = {
   jan?: string;
   // 吉伊卡哇注文頁才有：商品編號，整理時就用它組商品網址
   sku?: string;
+  // 吉伊卡哇 pocket 訂單頁才有：頁面沒有商品網址，用這個名稱到 pocket 網站搜尋
+  lookupName?: string;
+  // 查不到的原因（給使用者看）
+  lookupNote?: string;
   // 商品連結查詢狀態：pending 查詢中、missing 查不到（要使用者自己貼）
   lookup?: "pending" | "missing";
   // 條碼查到的其他候選（可以在確認表切換）
@@ -270,8 +274,99 @@ const template: Parser = {
   },
 };
 
+// ---------- 吉伊卡哇 pocket 訂單頁（兩種）：一張訂單 = 一個包裹（分批出貨的狀態頁依追蹤號分包裹） ----------
+// 1. 「注文内容の詳細」：沒有追蹤號。2. Shopify 訂單狀態頁「注文 (82839)」：有「快遞公司 · 追蹤號」。
+export const POCKET_LABEL = "吉伊卡哇 pocket 訂單頁";
+const POCKET_DETAIL = /注文内容の詳細|注文番号/;
+const POCKET_STATUS = /注文\s*[（(]\s*\d+\s*[）)]/;
+const POCKET_NOISE = /^(数量|[¥￥]|\(税込\)|（税込）|獲得ちいぽけポイント[：:]?|[\d,]+|商品画像説明価格|注文アイテム)$/;
+const KNOWN_CARRIER = /^(佐川急便|ヤマト運輸|日本郵便|ゆうパック|西濃運輸|福山通運)$/;
+type PocketParcel = Omit<Parcel, "id" | "include" | "source">;
+
+function pocketItem(name: string, qty: string, price: string) {
+  return item({ name, qty, price, lookupName: name, lookup: "pending" });
+}
+
+function pocketPrice(lines: string[], from: number, to: number) {
+  for (let at = from; at < to; at += 1) {
+    const same = lines[at].match(/^[¥￥]\s*([\d,]+)$/);
+    if (same) return same[1].replace(/,/g, "");
+    if (/^[¥￥]$/.test(lines[at]) && /^[\d,]+$/.test(lines[at + 1] ?? "")) return lines[at + 1].replace(/,/g, "");
+  }
+  return "";
+}
+
+function parsePocketDetail(lines: string[]): PocketParcel[] {
+  const start = lines.findIndex((line) => line === "注文商品");
+  let end = lines.findIndex((line, at) => at > start && /^商品合計/.test(line));
+  if (end < 0) end = lines.length;
+  const orderNo = lines.find((_, at) => lines[at - 1] === "注文番号" && /^\d+$/.test(lines[at])) ?? "";
+  const items: ParcelItem[] = [];
+  let candidate = "";
+  for (let at = start + 1; at < end && start >= 0; at += 1) {
+    const line = lines[at];
+    if (line === "数量") {
+      const qty = (lines[at + 1] ?? "").match(/^\d+$/)?.[0] ?? "";
+      items.push(pocketItem(candidate, qty, pocketPrice(lines, at + 2, Math.min(end, at + 6))));
+      candidate = "";
+    } else if (!POCKET_NOISE.test(line)) candidate = line;
+  }
+  return [{ company: "", tracking: "", note: orderNo ? `pocket${orderNo}` : "", orderNo, items, warns: items.length ? [] : ["沒有讀到商品，請確認是 pocket 的訂單頁。"] }];
+}
+
+function parsePocketStatus(lines: string[], raw: string): PocketParcel[] {
+  const orderNo = raw.match(/注文\s*[（(]\s*(\d+)\s*[）)]/)?.[1] ?? "";
+  const start = lines.findIndex((line) => line === "注文アイテム");
+  let end = lines.findIndex((line, at) => at > start && /^注文合計/.test(line));
+  if (end < 0) end = lines.length;
+  const ships: { at: number; company: string; tracking: string }[] = [];
+  lines.forEach((line, at) => {
+    if (line === "·" || line === "・" || line === "•") {
+      const tracking = lines[at + 1] ?? "";
+      if (at > 0 && /^[A-Za-z0-9-]{6,40}$/.test(tracking)) ships.push({ at, company: lines[at - 1], tracking });
+    }
+  });
+  const found: { at: number; item: ParcelItem }[] = [];
+  let candidate = "";
+  for (let at = start + 1; at < end && start >= 0; at += 1) {
+    const line = lines[at];
+    const qty = line.match(/^数量\s*(\d+)$/);
+    if (qty) {
+      found.push({ at, item: pocketItem(candidate, qty[1], pocketPrice(lines, at + 1, Math.min(end, at + 5))) });
+      candidate = "";
+    } else if (!POCKET_NOISE.test(line) && !/^[¥￥]/.test(line)) candidate = line;
+  }
+  const note = orderNo ? `pocket${orderNo}` : "";
+  const carrierWarn = (company: string) => company && !KNOWN_CARRIER.test(company) ? [`快遞公司「${company}」不確定對得上好購運的選項，請確認。`] : [];
+  if (ships.length <= 1) {
+    const ship = ships[0];
+    return [{ company: ship?.company ?? "", tracking: ship?.tracking ?? "", note, orderNo, items: found.map((row) => row.item), warns: [...carrierWarn(ship?.company ?? ""), ...(found.length ? [] : ["沒有讀到商品，請確認是 pocket 的訂單頁。"])] }];
+  }
+  // 分批出貨：商品前面最近的「快遞公司 · 追蹤號」就是它的包裹；每件前面都有才分，否則全放第一包
+  const owner = (at: number) => [...ships].reverse().find((ship) => ship.at < at);
+  const splittable = found.every((row) => owner(row.at));
+  const parcels = ships.map((ship) => ({
+    company: ship.company, tracking: ship.tracking, note, orderNo,
+    items: found.filter((row) => (splittable ? owner(row.at) === ship : ship === ships[0])).map((row) => row.item),
+    warns: [...carrierWarn(ship.company), ...(splittable ? [] : ["這頁有多個包裹，分不出商品在哪一包，全部放在第一包，請自己確認。"])],
+  }));
+  return parcels.filter((parcel, index) => parcel.items.length || index === 0);
+}
+
+const pocket: Parser = {
+  id: "pocket",
+  label: POCKET_LABEL,
+  detect: (text) => /ちいぽけポイント|ちいかわぽけっと/.test(text) && (
+    (POCKET_DETAIL.test(text) && /数量/.test(text)) || (POCKET_STATUS.test(text) && !/注文\s*[（(]\s*#/.test(text) && /数量\s*\d+/.test(text))
+  ),
+  parse: (raw) => {
+    const lines = raw.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+    return POCKET_STATUS.test(raw) && lines.some((line) => line === "注文アイテム") ? parsePocketStatus(lines, raw) : parsePocketDetail(lines);
+  },
+};
+
 // 順序重要：比較明確的放前面，範本表格（要有範本標題）放最後
-export const PARSERS: Parser[] = [rakuten, chiikawa, nagano, vendor, template];
+export const PARSERS: Parser[] = [rakuten, chiikawa, nagano, vendor, pocket, template];
 
 export function detectSource(text: string) {
   return PARSERS.find((parser) => parser.detect(text)) ?? null;
@@ -288,13 +383,14 @@ export function checkParcel(parcel: Parcel): Parcel {
   if (parcel.source === CHIIKAWA_LABEL && !parcel.note.trim()) warns.push("沒讀到訂單編號，請在備註填上訂單編號（例如 CHIIKAWA-5004439）。");
   const items = parcel.items.map((row) => {
     let warn = row.jan && !row.url.trim() ? "條碼找不到商品，請補商品網址和單價。"
-      : row.sku && !row.url.trim() && row.lookup === "missing" ? "找不到商品連結，請自己貼上商品網址。" : "";
+      : row.sku && !row.url.trim() && row.lookup === "missing" ? "找不到商品連結，請自己貼上商品網址。"
+      : row.lookupName && !row.url.trim() && row.lookup === "missing" ? `網址找不到，請手動補${row.lookupNote ? `（${row.lookupNote}）` : ""}` : "";
     if (!warn) {
       const missing = [!row.name.trim() && "名稱", !cleanNum(row.price) && "單價", !cleanNum(row.qty) && "數量"].filter(Boolean);
       if (missing.length) warn = `缺少${missing.join("、")}。`;
       else if (row.url.trim() && !/^https?:\/\//i.test(row.url.trim())) warn = "網址要以 http 開頭。";
     }
-    const hint = warn || row.url.trim() ? "" : row.lookup === "pending" ? "正在查商品連結…" : "沒有商品網址（可以留空，或自己補上）。";
+    const hint = warn || row.url.trim() ? "" : row.lookup === "pending" ? (row.lookupName ? "正在找商品網址…" : "正在查商品連結…") : "沒有商品網址（可以留空，或自己補上）。";
     return { ...row, warn, hint };
   });
   return { ...parcel, items, warns };

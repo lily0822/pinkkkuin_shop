@@ -6,6 +6,7 @@ import { saveDebugShot } from "../debug-shot";
 import type { FillPageData } from "../fill-page-scripts";
 import { credentials, redactSecrets, WarehouseError, WarehouseStepError, type StorageState } from "../howgowin";
 import { lookupChiikawaSku, lookupConfigured, lookupJan, type Candidate } from "../lookup";
+import { findPocketProductUrls } from "@/lib/office/render-list";
 import { markExpired, now, refreshStatus } from "../session-actions";
 import { assertEncryptionKey, openState, readSession, sealState, SessionConfigError, writeSession } from "../session-store";
 
@@ -18,7 +19,7 @@ import { assertEncryptionKey, openState, readSession, sealState, SessionConfigEr
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 function fail(error: string, status = 400) {
   return NextResponse.json({ ok: false, error }, { status });
@@ -63,6 +64,17 @@ async function lookup(body: Record<string, unknown>) {
   return NextResponse.json({ ok: true, configured, jans: janResults, skus: skuResults });
 }
 
+/** pocket 訂單頁：用商品名稱找商品網址（雲端瀏覽器，一次最多 5 個名稱）。 */
+async function lookupPocket(body: Record<string, unknown>) {
+  const names = [...new Set((Array.isArray(body.names) ? body.names : []).map((name) => text(name, 200)).filter(Boolean))].slice(0, 5);
+  if (!names.length) return NextResponse.json({ ok: true, names: {} });
+  const found = await findPocketProductUrls(names, 90_000).catch((error) => {
+    console.error("[office-list-render] pocket name lookup failed", error instanceof Error ? error.message : "unknown");
+    return {} as Awaited<ReturnType<typeof findPocketProductUrls>>;
+  });
+  return NextResponse.json({ ok: true, names: found });
+}
+
 async function notify(body: Record<string, unknown>) {
   const count = (key: string) => Math.max(0, Math.min(999, Math.floor(Number(body[key]) || 0)));
   const tried = count("tried");
@@ -82,6 +94,7 @@ export async function POST(request: NextRequest) {
   const action = typeof body?.action === "string" ? body.action : "";
   if (!body) return fail("資料格式不對。");
   if (action === "lookup") return lookup(body);
+  if (action === "lookup-pocket") return lookupPocket(body);
   if (action === "notify") return notify(body);
   if (action !== "fill") return fail("不支援的操作。");
 

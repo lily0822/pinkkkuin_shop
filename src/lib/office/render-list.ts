@@ -10,3 +10,10 @@ export type RenderedList = { urls: string[]; nextUrl?: string; leftover?: number
 export async function renderProductList(_url: string, _limit?: number): Promise<RenderedList> {
   throw new Error(LIST_RENDER_FAILED);
 }
+
+export const POCKET_NAME_LIMIT = 30;
+export type PocketLookup = { url: string; reason: string };
+
+export async function findPocketProductUrls(names: string[], _budgetMs?: number): Promise<Record<string, PocketLookup>> {
+  return Object.fromEntries(names.map((name) => [name, { url: "", reason: "這個環境沒有瀏覽器" }]));
+}

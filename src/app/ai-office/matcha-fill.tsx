@@ -25,6 +25,9 @@ export type MatchaFillHandle = {
 // 同一個商品編號只查一次（這個分頁內）：查到的網址，查不到是空字串
 const skuCache = new Map<string, string>();
 
+// pocket 商品名稱 → 查到的網址（空字串 = 查不到，附原因）
+const nameCache = new Map<string, { url: string; reason: string }>();
+
 const STORE_KEY = "pinkkkuin_office_matcha_parcels_v1";
 const TRY_KEY = "pinkkkuin_office_matcha_try_only_v1";
 const API = "/api/ai-office/matcha/fill";
@@ -34,6 +37,7 @@ type LookupReply = {
   configured?: { rakuten: boolean; yahoo: boolean };
   jans?: Record<string, NonNullable<ParcelItem["candidates"]>>;
   skus?: Record<string, string>;
+  names?: Record<string, { url: string; reason: string }>;
 };
 
 function emptyItem(): ParcelItem {
@@ -192,6 +196,40 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
     }
   }, []);
 
+  // pocket 訂單頁：用商品名稱到 pocket 網站找網址（每次 5 個名稱，伺服器端依序查）
+  const lookupPocket = useCallback(async (list: Parcel[]) => {
+    const wanted = [...new Set(list.flatMap((parcel) => parcel.items.filter((row) => row.lookupName && !row.url.trim() && row.lookup === "pending").map((row) => row.lookupName!)))].slice(0, 30);
+    if (!wanted.length) return;
+    const apply = () => setParcels((current) => current.map((parcel) => checkParcel({
+      ...parcel,
+      items: parcel.items.map((row) => {
+        if (!row.lookupName || row.url.trim() || row.lookup !== "pending") return row;
+        const hit = nameCache.get(row.lookupName);
+        if (!hit) return row;
+        return hit.url ? { ...row, url: hit.url, lookup: undefined, lookupNote: undefined } : { ...row, lookup: "missing" as const, lookupNote: hit.reason };
+      }),
+    })));
+    apply();
+    const todo = wanted.filter((name) => !nameCache.has(name));
+    setLooking(true);
+    try {
+      for (let start = 0; start < todo.length; start += 5) {
+        const chunk = todo.slice(start, start + 5);
+        try {
+          const response = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "lookup-pocket", names: chunk }) });
+          const reply = await response.json().catch(() => null) as LookupReply | null;
+          if (!response.ok || !reply?.ok) throw new Error("lookup");
+          for (const name of chunk) nameCache.set(name, reply.names?.[name] ?? { url: "", reason: "沒有查到" });
+        } catch {
+          for (const name of chunk) nameCache.set(name, { url: "", reason: "連不上伺服器" });
+        }
+        apply();
+      }
+    } finally {
+      setLooking(false);
+    }
+  }, []);
+
   useEffect(() => {
     try {
       const saved = localStorage.getItem(STORE_KEY);
@@ -201,11 +239,12 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
         setParcels(list);
         // 上次還沒查完的商品連結：重新查
         void lookup(list);
+        void lookupPocket(list);
       }
       setTryOnly(localStorage.getItem(TRY_KEY) !== "off");
     } catch {}
     setLoaded(true);
-  }, [lookup]);
+  }, [lookup, lookupPocket]);
 
   const addParsed = useCallback((text: string) => {
     const parsed = parseOrderText(text);
@@ -216,11 +255,12 @@ const MatchaFill = forwardRef<MatchaFillHandle, { onTask: (task?: OfficeTask) =>
       return [...current.filter((parcel) => !parcel.tracking || !incoming.has(parcel.tracking)), ...parsed.parcels];
     });
     void lookup(parsed.parcels);
+    void lookupPocket(parsed.parcels);
     setOpen(true);
     const yellow = parsed.parcels.filter((parcel) => !readyToSend(parcel)).length;
     const items = parsed.parcels.reduce((total, parcel) => total + parcel.items.length, 0);
     return `${parsed.label}：整理好 ${parsed.parcels.length} 個包裹，共 ${items} 件商品${yellow ? `，${yellow} 個要補資料` : ""}。`;
-  }, [lookup]);
+  }, [lookup, lookupPocket]);
 
   useImperativeHandle(ref, () => ({ load: addParsed, open: () => setOpen(true) }), [addParsed]);
 

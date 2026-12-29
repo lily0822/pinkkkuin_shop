@@ -162,3 +162,95 @@ export async function renderProductList(input: string, limit = PAGE_LIMIT): Prom
     await browser?.close().catch(() => undefined);
   }
 }
+
+// ---------- 箱箱：訂單商品名稱 → pocket 商品網址 ----------
+// pocket 的搜尋頁是 /search/?q=<名稱>（/products/?q= 不會過濾）。同一個瀏覽器依序查，
+// 每件間隔 1 秒；搜尋結果只當候選，進商品頁讀 JSON-LD 名稱，完全一致且只有一個才算找到。
+export const POCKET_ORIGIN = "https://chiikawa-pocket-goods-store.com";
+export const POCKET_NAME_LIMIT = 30;
+export type PocketLookup = { url: string; reason: string };
+
+const norm = (value: string) => value.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+
+async function lookupOne(page: Page, name: string): Promise<PocketLookup> {
+  const wanted = norm(name);
+  const queries = [...new Set([name.replace(/^ちいかわぽけっと\s*/, ""), name].filter(Boolean))];
+  const candidates: string[] = [];
+  for (const query of queries) {
+    await page.goto(`${POCKET_ORIGIN}/search/?q=${encodeURIComponent(query)}`, { waitUntil: "networkidle", timeout: GOTO_MS })
+      .catch((error) => console.error(TAG, "搜尋 goto 未達 networkidle", error instanceof Error ? error.message : String(error)));
+    const head = await pageSnapshot(page);
+    if (BLOCK_PATTERN.test(`${head.title} ${head.text}`)) throw new Error("網站擋掉雲端瀏覽器");
+    await page.waitForSelector(PRODUCT_SELECTOR, { timeout: 15_000 }).catch(() => undefined);
+    await page.waitForTimeout(800);
+    const found: Found[] = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]")).map((a) => ({
+      href: a.href, text: (a.textContent || "").trim(), rel: "", label: "",
+    })));
+    const here = new URL(page.url());
+    for (const item of found) {
+      if (!norm(item.text).startsWith(wanted)) continue;
+      for (const url of productLinks([item], here)) if (!candidates.includes(url)) candidates.push(url);
+    }
+    if (candidates.length) break;
+  }
+  if (!candidates.length) return { url: "", reason: "搜尋結果裡沒有同名商品" };
+  const matched: string[] = [];
+  for (const url of candidates.slice(0, 6)) {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: GOTO_MS }).catch(() => undefined);
+    const names: string[] = await page.evaluate(() => {
+      const out: string[] = [];
+      const visit = (value: unknown, depth = 0) => {
+        if (depth > 4 || !value) return;
+        if (Array.isArray(value)) { value.forEach((entry) => visit(entry, depth + 1)); return; }
+        if (typeof value !== "object") return;
+        const node = value as Record<string, unknown>;
+        if (typeof node.name === "string" && /Product/.test(String(node["@type"]))) out.push(node.name);
+        visit(node["@graph"], depth + 1);
+      };
+      document.querySelectorAll('script[type="application/ld+json"]').forEach((script) => { try { visit(JSON.parse(script.textContent || "")); } catch {} });
+      return out;
+    }).catch(() => []);
+    if (names.some((value) => norm(value) === wanted) && !matched.includes(url)) matched.push(url);
+    await page.waitForTimeout(300);
+  }
+  if (matched.length === 1) return { url: matched[0], reason: "" };
+  return { url: "", reason: matched.length ? "有好幾個一樣名稱的商品" : "商品頁名稱對不上" };
+}
+
+/** 一次最多 POCKET_NAME_LIMIT 個名稱；超過 budgetMs 就停，剩下的標「時間不夠」。 */
+export async function findPocketProductUrls(names: string[], budgetMs = 80_000): Promise<Record<string, PocketLookup>> {
+  const startedAt = Date.now();
+  const list = [...new Set(names.map((name) => name.trim()).filter(Boolean))].slice(0, POCKET_NAME_LIMIT);
+  const out: Record<string, PocketLookup> = {};
+  if (!list.length) return out;
+  let browser: Browser | undefined;
+  let page: Page | undefined;
+  let step = "啟動瀏覽器";
+  try {
+    browser = await launch();
+    step = "開新頁面";
+    page = await browser.newPage({
+      userAgent: USER_AGENT, viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo",
+      extraHTTPHeaders: { "Accept-Language": "ja,en;q=0.8" },
+    });
+    for (const [index, name] of list.entries()) {
+      if (Date.now() - startedAt > budgetMs) { out[name] = { url: "", reason: "查詢時間不夠" }; continue; }
+      if (index) await page.waitForTimeout(1000);
+      step = `查名稱 ${index + 1}/${list.length}`;
+      out[name] = await lookupOne(page, name);
+    }
+    return out;
+  } catch (error) {
+    const snap = page ? await pageSnapshot(page) : { url: "", title: "", text: "" };
+    const shot = page ? await page.screenshot({ type: "jpeg", quality: 60 }).then((buf) => saveDebugShot(buf)).catch(() => "") : "";
+    console.error(TAG, JSON.stringify({
+      error: error instanceof Error ? error.message : String(error), step, kind: "name-lookup", finalUrl: snap.url,
+      title: snap.title, text: snap.text, screenshot: shot,
+    }));
+    const reason = error instanceof Error && error.message === "網站擋掉雲端瀏覽器" ? error.message : "網站打不開";
+    for (const name of list) if (!out[name]) out[name] = { url: "", reason };
+    return out;
+  } finally {
+    await browser?.close().catch(() => undefined);
+  }
+}

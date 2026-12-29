@@ -736,7 +736,7 @@ export default function SkillChat({ id, name, profile, onSave, onTaskChange, tas
     }
     // 箱箱：貼了一大段（帶 Tab 或很多行）卻認不出來源：只提示，不送 AI、不新增包裹
     if (id === "matcha" && !source && (text.includes("\t") || text.split(/\r?\n/).length >= 8)) {
-      append([{ role: "user", text: `（貼上文字，${text.split(/\r?\n/).length} 行）` }, reply("箱箱認不出這是哪裡的訂單（目前認得：樂天、吉伊卡哇、Nagano、廠商條碼表、範本表格）")]);
+      append([{ role: "user", text: `（貼上文字，${text.split(/\r?\n/).length} 行）` }, reply("箱箱認不出這是哪裡的訂單（目前認得：樂天、吉伊卡哇、吉伊卡哇 pocket、Nagano、廠商條碼表、範本表格）")]);
       return;
     }
     // 箱箱：「統整訂單」「幫我統整 OO 系列的訂單」用固定關鍵字直接打開訂單統整，不送 AI（客人資料不經過 AI）
