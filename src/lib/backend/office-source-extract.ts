@@ -21,6 +21,7 @@ import { load, type CheerioAPI } from "cheerio";
 import { publicImportUrl, readPublicImportFile } from "./import-public-file";
 import { canonicalProductUrl, parseSourceProduct } from "./product-url-extract";
 import { OFFICE_BATCH_PRODUCT_LIMIT } from "@/app/ai-office/office-batch-types";
+import { LIST_RENDER_FAILED, renderProductList } from "@/lib/office/render-list";
 
 export type ExtractedProduct = {
   sourceKey: string;
@@ -550,6 +551,16 @@ export async function extractOfficeSource(input: string, html?: string): Promise
   if (SHOPIFY_HOSTS.has(url.hostname)) {
     if (html) return shopifyFromHtml(html, url);
     return extractShopify(url);
+  }
+  // 吉伊卡哇 pocket 的列表頁（網址沒有 /products/{handle}）：商品是瀏覽器端才畫出來的，要用無頭瀏覽器渲染
+  if (!html && url.hostname === "chiikawa-pocket-goods-store.com" && !/^\/products\/[^/]+/.test(url.pathname)) {
+    let rendered;
+    try { rendered = await renderProductList(url.href); } catch { throw new Error(LIST_RENDER_FAILED); }
+    if (!rendered.urls.length) throw new Error(LIST_RENDER_FAILED);
+    return {
+      kind: "links", urls: rendered.urls, note: `列表頁找到 ${rendered.urls.length} 個商品`,
+      ...(rendered.nextUrl ? { more: { count: rendered.urls.length, nextUrl: rendered.nextUrl, atLeast: true } } : {}),
+    };
   }
   const page = html ? { html, url } : await readHtml(url.href);
   return genericProducts(page.html, page.url, url.hostname === "chiikawa-pocket-goods-store.com");

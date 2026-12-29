@@ -128,7 +128,7 @@ export default function StrawberryCollect({ onTask, taskRequest }: { onTask: (ta
   useEffect(() => {
     if (collecting) {
       onTask({
-        id: collecting.id, state: "working", kind: "import", title: `${batchLabel(collecting)} 採集中`, detail: "正在讀取商品網址",
+        id: collecting.id, state: "working", kind: "import", title: `${batchLabel(collecting)} 採集中`, detail: collecting.sources.some((source) => source.status === "pending" && !source.from && /^https:\/\/chiikawa-pocket-goods-store\.com\/products\/?(\?|$)/.test(source.url)) ? "打開列表頁中…（比較慢是正常的）" : "正在讀取商品網址",
         sources: collecting.sourceUrls, done: doneOf(collecting), total: collecting.sources.length,
       });
     } else if (paused) {

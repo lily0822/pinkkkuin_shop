@@ -39,6 +39,8 @@ foreach ($file in @(
     New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repo "src/$file") -Destination $destination
 }
+# 辦公室專用檔案：蓋掉 src 裡購物網站用的空殼（列表頁無頭瀏覽器渲染）
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'lib/office/render-list.ts') -Destination (Join-Path $bundle 'lib/office/render-list.ts') -Force
 $assets = Join-Path $bundle 'public/ai-office'
 New-Item -ItemType Directory -Path $assets -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $repo 'public/ai-office/office-seated-preview.png') -Destination $assets

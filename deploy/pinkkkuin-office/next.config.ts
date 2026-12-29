@@ -8,6 +8,7 @@ const config: NextConfig = {
   // （少了它，雲端一啟動就 Cannot find module .../browsers.json）。
   serverExternalPackages: ["@sparticuz/chromium", "playwright-core"],
   outputFileTracingIncludes: {
+    "/api/ai-office/batches": ["./node_modules/@sparticuz/chromium/bin/**", "./node_modules/playwright-core/**"],
     "/api/ai-office/matcha": ["./node_modules/@sparticuz/chromium/bin/**", "./node_modules/playwright-core/**"],
   },
   async redirects() {
