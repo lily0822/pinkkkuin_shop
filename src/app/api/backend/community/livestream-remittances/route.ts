@@ -119,7 +119,16 @@ type SessionCell = {
   pendingAmount: number;
   owedAmount: number;
   refundAmount: number;
-  state: "none" | "review" | "unpaid" | "paid";
+  // "exempt" 2026-12-29 新增（文案小修，不是新的算錢邏輯）：這個客人
+  // 這一場「完全沒申報過匯款」而且商品小計 <= 賣貨便預留（RESERVE_
+  // DEDUCTION），扣完應匯 <= 0——在這之前這種格子會因為 owedAmount 剛好
+  // 算出 0 而被歸類成跟「真的已經核對/付清」一樣的 "paid"，老闆娘要求
+  // 分開標成「不用匯款」（中性灰），不要讓人誤以為客人真的匯過款。跟
+  // 既有的 "none"（商品小計本身就是 0，例如全部免費商品）語意不同，
+  // 故意不合併成同一個狀態，文字也刻意不同（"不用付款" vs "不用匯款"）。
+  // payable/owedAmount/dedAmount 這些實際金額欄位完全不受這個新狀態
+  // 影響，純粹是這張表怎麼分類顯示。
+  state: "none" | "exempt" | "review" | "unpaid" | "paid";
   remittances: RemittanceSummary[];
   unassignedOrders: OrderSummary[];
 };
@@ -308,8 +317,21 @@ export async function GET(request: NextRequest) {
         const payable = Math.max(0, subtotal - dedAmount);
         const owedAmount = Math.max(0, payable - paidAmount - pendingAmount);
         const refundAmount = Math.max(0, paidAmount - payable);
+        // 完全沒申報過（sRemsRaw 一筆都沒有，連被退回的都沒有）且扣完
+        // 賣貨便預留後 payable<=0——這種格子不算「已匯款」，見上面
+        // SessionCell["state"] 的註解。
+        const neverDeclared = sRemsRaw.length === 0;
+        const isLowSubtotalExempt = neverDeclared && subtotal > 0 && payable === 0 && paidAmount === 0 && pendingAmount === 0;
         const state: SessionCell["state"] =
-          subtotal === 0 && paidAmount === 0 && pendingAmount === 0 ? "none" : pendingAmount > 0 ? "review" : owedAmount > 0 ? "unpaid" : "paid";
+          subtotal === 0 && paidAmount === 0 && pendingAmount === 0
+            ? "none"
+            : isLowSubtotalExempt
+              ? "exempt"
+              : pendingAmount > 0
+                ? "review"
+                : owedAmount > 0
+                  ? "unpaid"
+                  : "paid";
 
         const allocatedOrderIds = new Set<string>();
         liveRems.forEach((r) => (r.order_ids || []).forEach((id) => allocatedOrderIds.add(String(id))));
@@ -422,7 +444,10 @@ export async function GET(request: NextRequest) {
     let owedTotal = 0;
     let refundTotal = 0;
     let dedTotal = 0;
-    const stateCounts: Record<SessionCell["state"], number> = { none: 0, review: 0, unpaid: 0, paid: 0 };
+    // exempt 刻意不配任何一張統計卡（老闆娘指示：不要把「不用匯款」算進
+    // 「已匯款」卡，如果以後要另外給它一張卡要先問過她），這裡只是讓
+    // Record 型別完整、累加時不會漏算這個 key。
+    const stateCounts: Record<SessionCell["state"], number> = { none: 0, exempt: 0, review: 0, unpaid: 0, paid: 0 };
     let cellCount = 0;
     let refundCellCount = 0;
     const sessionIdsSeen = new Set<string>();

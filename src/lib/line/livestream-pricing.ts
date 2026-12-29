@@ -91,6 +91,12 @@ export function effectiveLivestreamRefundDue(shouldPay: number | null, paidAmoun
 // 「不需匯款」、「價格未定且還沒付款」都在 unpaid 組（見下面各自的
 // group 賦值），其餘（含「預計退款」「已退款」「已匯款」）都在 paid 組，
 // 這點跟修正前沒有變化，只是計算順序改了。
+// 刻意不在這個共用型別加新的 tone 值：這支型別被 LIFF 客人端
+// （src/components/live-orders-view.tsx 的 LiveOrderPaymentChipTone）
+// 結構相容地引用，這裡加寬會連帶讓客人端的型別也變寬，等於間接動到
+// LIFF；2026-12-29 後台「不用匯款」灰色標籤改成只在後台 admin route
+// （livestream-orders/route.ts、livestream-remittances/route.ts）自己
+// 組字面值物件，不借用這個型別，詳見那兩支檔案的註解。
 export type LivestreamPaymentChipTone = "pending" | "paid" | "attention" | "confirming";
 export type LivestreamPaymentChip = { label: string; tone: LivestreamPaymentChipTone };
 export type LivestreamSettlement = {

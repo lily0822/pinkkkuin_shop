@@ -93,7 +93,7 @@ export async function GET(request: NextRequest) {
     let query = supabase
       .from("community_livestream_orders")
       .select(
-        "id, line_user_id, line_display_name, nickname, product_name, unit_price, customer_unit_price, seller_unit_price, purchased_quantity, remittance_id, total_price, quantity, recognized_confidence, purchase_status, payment_status, notes, photo_storage_path, price_disputed_at, price_dispute_suggested_price, paid_amount, refunded_at, refunded_amount, product_category, gacha_result_image_url, gacha_result_image_public_id, created_at, updated_at",
+        "id, line_user_id, line_display_name, nickname, product_name, unit_price, customer_unit_price, seller_unit_price, purchased_quantity, remittance_id, total_price, quantity, recognized_confidence, purchase_status, payment_status, notes, photo_storage_path, price_disputed_at, price_dispute_suggested_price, paid_amount, refunded_at, refunded_amount, product_category, gacha_result_image_url, gacha_result_image_public_id, created_at, updated_at, session_id",
       )
       // staged（客人還沒送出的暫存照片）跟 cancelled 永遠不出現在任何
       // 後台列表——這次改版新增的中間狀態，既有的訂單管理畫面本來就不
@@ -128,6 +128,47 @@ export async function GET(request: NextRequest) {
     // filtering an already status-filtered, capped (500-row) result set
     // in memory is simple and has no injection surface at all.
     const allRows = Array.isArray(data) ? data : [];
+
+    // 2026-12-29 文案小修：「不用匯款」付款欄文字——跟 /api/backend/
+    // community/livestream-remittances（匯款分頁）判斷 exempt 格子的
+    // 規則一致：這個客人這一場完全沒申報過匯款（連被退回的都沒有），
+    // 而且這一場的商品小計 <= 賣貨便預留（EXEMPT_RESERVE_AMOUNT），
+    // 就不該顯示「未匯款」讓人誤以為還欠錢。這裡故意另外下兩個不受
+    // 搜尋框/購買狀態/付款狀態/商品分類篩選影響的查詢，而不是直接重算
+    // allRows——因為 allRows 已經被上面那些使用者篩選縮減，拿來判斷
+    // 「這個客人這一場的真實小計／是否申報過」會因為篩選條件不同而
+    // 算出不一樣的答案，跟匯款分頁可能對不起來。這段只決定顯示哪個
+    // label，不改 owed/shouldPay/group 等任何一個算錢欄位。
+    const EXEMPT_RESERVE_AMOUNT = 20;
+    const EXEMPT_LOOKUP_LIMIT = 5000;
+    const exemptUserIds = [...new Set(allRows.map((row) => String(row.line_user_id || "")).filter(Boolean))];
+    const exemptKeySet = new Set<string>();
+    if (exemptUserIds.length) {
+      const [{ data: exemptOrderRows }, { data: exemptRemittanceRows }] = await Promise.all([
+        supabase
+          .from("community_livestream_orders")
+          .select("line_user_id, session_id, unit_price, customer_unit_price, seller_unit_price, quantity, purchased_quantity")
+          .eq("order_status", "submitted")
+          .in("line_user_id", exemptUserIds)
+          .limit(EXEMPT_LOOKUP_LIMIT),
+        supabase
+          .from("community_livestream_remittances")
+          .select("line_user_id, session_id")
+          .in("line_user_id", exemptUserIds)
+          .limit(EXEMPT_LOOKUP_LIMIT),
+      ]);
+      const subtotalByKey = new Map<string, number>();
+      (exemptOrderRows || []).forEach((row) => {
+        const key = `${row.line_user_id || ""}::${row.session_id || ""}`;
+        const unitPrice = effectiveLivestreamUnitPrice(row.seller_unit_price, row.customer_unit_price, row.unit_price) ?? 0;
+        const quantity = effectiveLivestreamQuantity(row.purchased_quantity, row.quantity);
+        subtotalByKey.set(key, (subtotalByKey.get(key) || 0) + unitPrice * quantity);
+      });
+      const declaredKeySet = new Set((exemptRemittanceRows || []).map((row) => `${row.line_user_id || ""}::${row.session_id || ""}`));
+      subtotalByKey.forEach((subtotal, key) => {
+        if (subtotal > 0 && subtotal <= EXEMPT_RESERVE_AMOUNT && !declaredKeySet.has(key)) exemptKeySet.add(key);
+      });
+    }
 
     // 社群綁定功能：批次查一次這批訂單涵蓋的全部客人的綁定標籤，不要
     // 每筆訂單各查一次。同時讓搜尋框可以搜到暱稱/IG（不只是 LINE 名稱/
@@ -215,6 +256,15 @@ export async function GET(request: NextRequest) {
         const quantity = Number(row.quantity || 1);
         const effectiveQuantity = effectiveLivestreamQuantity(purchasedQuantity, quantity);
         const settlement = settlementById.get(String(row.id)) as ReturnType<typeof computeLivestreamSettlement>;
+        // 只在原本會顯示「未匯款」（owed>0 且 paid=0，還沒有任何申報
+        // 把 owed 蓋成「已申報（核對中）」）的那一種情況才蓋成「不用
+        // 匯款」——owed/refundDue/settlement 其餘欄位完全不變，純粹換
+        // 這個顯示用的 paymentChip。
+        const exemptKey = `${row.line_user_id || ""}::${row.session_id || ""}`;
+        const paymentChip =
+          settlement.paymentChip.label === "未匯款" && exemptKeySet.has(exemptKey)
+            ? { label: "不用匯款", tone: "none" as const }
+            : settlement.paymentChip;
         return {
           id: String(row.id || ""),
           lineUserId: String(row.line_user_id || ""),
@@ -249,7 +299,7 @@ export async function GET(request: NextRequest) {
           paidAmount: Number(row.paid_amount || 0),
           owed: settlement.owed,
           refundDue: settlement.refundDue,
-          paymentChip: settlement.paymentChip,
+          paymentChip,
           refundedAt: row.refunded_at ? String(row.refunded_at) : null,
           refundedAmount: row.refunded_amount === null || row.refunded_amount === undefined ? null : Number(row.refunded_amount),
           createdAt: String(row.created_at || ""),
