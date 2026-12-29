@@ -1,6 +1,7 @@
 import "server-only";
 
-import type { Browser } from "playwright-core";
+import type { Browser, Page, Response } from "playwright-core";
+import { saveDebugShot } from "@/app/api/ai-office/matcha/debug-shot";
 
 // 列表頁渲染（辦公室專用，蓋掉 src/lib/office/render-list.ts 的空殼）。
 // 吉伊卡哇 pocket 的列表頁是 Next.js，商品由瀏覽器端程式向 Shopify 要來再畫上去，
@@ -11,7 +12,11 @@ export const LIST_RENDER_FAILED = "這個列表頁打不開或沒有商品，可
 
 export type RenderedList = { urls: string[]; nextUrl?: string };
 
-const WAIT_MS = 20_000;
+const GOTO_MS = 20_000;
+const WAIT_MS = 30_000;
+const TAG = "[office-list-render]";
+const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BLOCK_PATTERN = /just a moment|access denied|captcha|attention required|verify you are human|are you a robot/i;
 
 async function launch(): Promise<Browser> {
   const { chromium } = await import("playwright-core");
@@ -22,12 +27,39 @@ async function launch(): Promise<Browser> {
   return chromium.launch({ executablePath: await serverless.executablePath(), args: serverless.args, headless: true });
 }
 
+async function pageSnapshot(page: Page) {
+  try {
+    return {
+      url: page.url(), title: await page.title().catch(() => ""),
+      text: (await page.evaluate(() => (document.body?.innerText || "").replace(/\s+/g, " ").trim()).catch(() => "")).slice(0, 300),
+    };
+  } catch { return { url: "", title: "", text: "" }; }
+}
+
 export async function renderProductList(url: string): Promise<RenderedList> {
   let browser: Browser | undefined;
+  let page: Page | undefined;
+  let step = "啟動瀏覽器";
+  let status: number | string = "?";
   try {
     browser = await launch();
-    const page = await browser.newPage({ locale: "ja-JP" });
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: WAIT_MS });
+    step = "開新頁面";
+    page = await browser.newPage({
+      userAgent: USER_AGENT, viewport: { width: 1366, height: 900 }, locale: "ja-JP", timezoneId: "Asia/Tokyo",
+      extraHTTPHeaders: { "Accept-Language": "ja,en;q=0.8" },
+    });
+    step = "goto";
+    try {
+      const response: Response | null = await page.goto(url, { waitUntil: "networkidle", timeout: GOTO_MS });
+      status = response?.status() ?? "?";
+    } catch (error) {
+      // networkidle 逾時不算失敗，繼續等商品
+      console.error(TAG, "goto 未達 networkidle，繼續等商品", error instanceof Error ? error.message : String(error));
+    }
+    step = "檢查是否驗證頁";
+    const head = await pageSnapshot(page);
+    if (BLOCK_PATTERN.test(`${head.title} ${head.text}`)) throw new Error("網站擋掉雲端瀏覽器");
+    step = "等商品";
     await page.waitForSelector('a[href*="/products/"]:not([href*="/products/?"]):not([href$="/products/"]):not([href$="/products"])', { timeout: WAIT_MS });
     // 商品卡片陸續畫出來：等連結數量穩定
     let last = -1;
@@ -65,7 +97,13 @@ export async function renderProductList(url: string): Promise<RenderedList> {
     }
     if (!urls.length) throw new Error(LIST_RENDER_FAILED);
     return { urls, ...(nextUrl ? { nextUrl } : {}) };
-  } catch {
+  } catch (error) {
+    const snap = page ? await pageSnapshot(page) : { url: "", title: "", text: "" };
+    const shot = page ? await page.screenshot({ type: "jpeg", quality: 60 }).then((buf) => saveDebugShot(buf)).catch(() => "") : "";
+    console.error(TAG, JSON.stringify({
+      error: error instanceof Error ? error.message : String(error), step, requestedUrl: url, finalUrl: snap.url,
+      title: snap.title, httpStatus: status, text: snap.text, screenshot: shot,
+    }));
     throw new Error(LIST_RENDER_FAILED);
   } finally {
     await browser?.close().catch(() => undefined);
