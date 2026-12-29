@@ -313,8 +313,31 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
 | `i-layers` | 批次/批量操作（跟單筆的 `i-plus` 區分，語意是「一次處理一疊」） |
 | `i-gear` | 設定（文案設定、進階設定這類非資料列表的頁面層級設定按鈕） |
 | `i-bank` | 銀行／收款帳號設定 |
+| `i-crown` | 後台外框品牌列皇冠圖示／歡迎畫面大圖示（後台新外框，第 11 節） |
+| `i-chart` | 數據總覽（側邊選單固定項目＋手機底部導覽「首頁」＋手機全部功能面板） |
+| `i-receipt` | 叫貨管理（大模塊圖示） |
+| `i-box` | 商品管理（大模塊圖示）／手機底部導覽「商品」 |
+| `i-users` | 顧客管理（大模塊圖示） |
+| `i-cart` | 訂單管理（大模塊圖示）／手機底部導覽「訂單」 |
+| `i-list` | 手機底部導覽「更多」（開啟全部功能面板） |
+| `i-live` | 社群連線訂單／連線場次／擺攤連線管理（大模塊圖示）／手機底部導覽「連線」 |
+| `i-hand` | 面交管理 |
+| `i-tag` | 商品標籤管理 |
+| `i-star` | 許願清單 |
+| `i-store` | 擺攤時程 |
+| `i-plane` | 叫貨處管理／採購相關頁 |
+| `i-book` | 帳表管理（大模塊圖示） |
+| `i-ship` | 集運帳表 |
+| `i-palette` | 網站設定／品牌管理（大模塊圖示） |
+| `i-toggle` | 網站功能開關 |
+| `i-home` | 手機底部導覽「首頁」備用圖示（與 `i-chart` 語意相近時依實際頁面擇一，不重複加） |
 
-新增圖示前先確認這 38 個裡面沒有語意相符的，不要為了單一頁面另外加
+以上 18 顆是後台新外框（第 11 節，照模板
+`8VwJc75b3EeRzDHAvWe7ym`／`G9x6pNKRpUie1U9kHmkBGi`）新增，僅用於側邊
+選單大模塊圖示、手機底部導覽、手機全部功能面板、歡迎畫面；「回到
+主選單」按鈕直接沿用既有的 `i-back`，沒有另外新增一顆。
+
+新增圖示前先確認這 56 個裡面沒有語意相符的，不要為了單一頁面另外加
 一顆長得差不多的圖示進 sprite。沒有語意相符、又不是高頻共用的情況
 （例如 loading 中的轉圈圈），可以借用既有圖形加一個 CSS 動畫達成，
 不用為了「轉圈圈」特地畫一顆新 symbol——見 `.isvg-spin`（`i-refresh`
@@ -795,3 +818,121 @@ API 呼叫（`clmFilteredOrders`、`clmSetPurchased`、`clmRemitStartEdit`/
   在既有 1440×900 桌機視窗之外加一組 390×844 手機視窗，跑過四分頁
   切換／展開收合／篩選／改金額（含驗證失敗晃動）／退回／核對完成／
   開關兩個視窗，兩個視窗尺寸都是 0 個 console error 才算過。
+
+## 11. 後台外框（第 11 輪新增，照模板 `8VwJc75b3EeRzDHAvWe7ym`／
+`G9x6pNKRpUie1U9kHmkBGi`）
+
+這節只規範「外框」——左側選單、頂部列、分頁列、手機頂部列/底部導覽/
+全部功能面板、調整模塊順序視窗、無分頁時的歡迎畫面。頁面內容
+（`#section-*` 裡面的東西）不受這節規範約束，維持各自既有規則，會
+在之後各頁改版輪次逐頁套用新外框時再一併處理。
+
+### 11.1 尺寸
+
+| 項目 | 數值 |
+| --- | --- |
+| 側邊選單展開寬度 | `--bk-side-w: 236px` |
+| 側邊選單收合寬度（圖示軌） | `--bk-side-c: 68px` |
+| 頂部列高度 | 60px（沿用既有 `.topbar`） |
+| 頂部列圖示按鈕（收合/返回/調整順序/通知/頭像） | 36×36px，圓角 10px |
+| 分頁（tab）高度 | 34px，圓角 10px，寬度跟隨名稱長度，**不截斷、不固定寬** |
+| 手機斷點 | `max-width: 720px`（沿用全站既有斷點，不是 760px） |
+| 手機頂部列高度 | 52px |
+| 手機底部導覽/控制項高度 | 38px |
+| 手機全部功能面板圖示方塊 | 30×30px，圓角 9px |
+
+### 11.2 顏色
+
+外框顏色全部沿用既有 `:root` 變數，**沒有另外建一套平行色票**：
+
+- 選中頁面背景／選單文字：`--sidebar-active`／`--primary-color`
+- 選單 hover：`--primary-hover` 系列既有 hover 邏輯
+- 邊框：`--border-color`
+- 模板裡數值相同的 `--pri`/`--act`/`--bd`/`--pri-h` 一律對應成既有的
+  `--primary-color`/`--sidebar-active`/`--border-color`/`--primary-hover`，
+  不要照模板原樣另外宣告一組同名變數。
+
+### 11.3 分頁（tab）規則
+
+- 每個分頁寬度跟隨名稱長度，名稱一律完整顯示，不截斷、不省略號。
+- 分頁放不下時，分頁列本身橫向捲動，右側出現「全部分頁 N」按鈕；點開
+  是彈出清單：目前分頁用淺粉底標示，點清單項目可跳轉，項目右側 ×
+  可個別關閉，清單底部有「關閉其他分頁」「全部關閉」兩顆按鈕。清單
+  跟其他彈出面板一樣，不可超出視窗（沿用第 9 節規則）。
+- 滑鼠中鍵點分頁本身、或點清單裡的項目，等同按 ×關閉該分頁，且要
+  `preventDefault` 擋掉瀏覽器中鍵點擊的原生自動捲動（見
+  `midClickCloseTab`，用 `onmousedown`/`onauxclick` 實作，不是
+  `onclick`）。
+- 所有分頁都可以關閉，包含「數據總覽」本身。
+- 沒有任何分頁開啟時：分頁列顯示淺灰色提示文字「從左邊選單打開頁面」；
+  主畫面顯示歡迎畫面（皇冠圖示＋「嗨，{使用者名稱} 👋」＋說明文字＋
+  6 張常用頁面卡片：數據總覽／社群連線訂單／購物網站訂單／預購訂單／
+  現貨商品管理／會員管理，卡片上會標示所屬模塊，點了直接開啟）。
+  使用者名稱目前沒有真的登入系統可以讀，先寫死「Lily」——這是已知
+  缺口，不是本輪要解的範圍（本專案目前找不到任何登入/session/登出
+  機制，`lily-backend.html` 裡提到的「`src/app/backend/route.ts` 動態
+  插入登出按鈕」這個檔案在目前倉庫裡不存在，`backendLogout()` 先做成
+  安全的 placeholder：清 `BACKEND_CACHE_KEY` 後重新整理頁面）。
+
+### 11.4 側邊選單收合/展開＋手機導覽
+
+- 收合後只剩圖示軌（68px），hover 顯示項目名稱 tooltip，點大模塊圖示
+  會彈出該模塊的頁面清單（flyout），flyout 一律做視窗邊界夾擠，不會
+  超出畫面；目前作用中的模塊圖示有淺粉底標示。
+- 手機底部導覽固定 5 顆：首頁（數據總覽）／訂單（購物網站訂單）／
+  連線（社群連線訂單，取代舊版「社群」）／商品（現貨商品管理）／
+  更多（開啟全部功能面板）。判斷目前分頁該亮哪一顆用**完全比對**
+  （`MOBILE_NAV_EXACT_KEY`，只有這 4 個 `openTab` 名稱對應到前 4 顆，
+  其餘一律落到「更多」），不是用字首/陣列模糊比對，避免之後新增頁面
+  意外被歸類到某顆底部導覽。
+- 手機「全部功能面板」：標題「所有後台功能」/「選擇要管理的項目」，
+  數據總覽固定在最上面，其餘照新選單分組順序排列，每個頁面是白底卡片
+  ＋左側淺粉底圖示，兩欄排版。
+
+### 11.5 左側選單分組（新分組，取代舊「社群管理」等舊分組）
+
+| 大模塊 key | 名稱 | 包含頁面（`data-module-item-key`，`openTab` key 不變） |
+| --- | --- | --- |
+| （固定釘選，不屬於任何模塊，不可拖曳） | 數據總覽 | `data-overview` |
+| `orders` | 訂單管理 | `storefront-orders`（改名「購物網站訂單」，原「訂單管理」）／`community-preorder-window`／`community-livestream-sessions`／`community-livestream-orders`／`community-fulfillment` |
+| `products` | 商品管理 | `stock-products`／`preorder-products`／`product-tags` |
+| `customers`（新） | 顧客管理 | `backend-members`／`community-line-identities`／`community-wishes`／`blacklist` |
+| `purchasing` | 叫貨管理 | `vendors`／`vendors-orders`／`website-orders` |
+| `schedules` | 擺攤連線管理 | `stall-schedules`／`connection-schedules` |
+| `accounting` | 帳表管理 | `general-ledger`／`freight-accounting` |
+| `operations` | 網站設定（原「運營管理」改名） | `brand-management`／`site-feature-flags`／`shipping-settings` |
+
+已移除：「社群管理」模塊本身（頁面已重新分配到上面幾組）；
+「客戶訂單明細」（`customer-orders`）選單與頁面整個拿掉，Google Sheet
+底層資料不動；「匯率報表」（`exchange-rates`）選單原本就按不到，這輪
+把 `#section-exchange-rates` 和它專用的 `initExchangeRates()`/
+`fetchExchangeRates()` 一併刪除乾淨。
+
+### 11.6 調整模塊順序＋舊資料遷移
+
+存檔位置不變：`schedule_settings` 的 `'backend-module-order'` 列，
+`image` 欄放 `{groups:[{key, items:[...]}]}` JSON。重新分組後讀取舊
+存檔要套用下面兩條規則（**只在讀取時換算，不會反過來改寫 Staging/
+Production 既有存檔**，使用者按「儲存」才會真的存成新格式）：
+
+- **大模塊（groups）順序**：`reconcileModuleGroupOrder(savedKeys,
+  defaultKeys)`——舊存檔裡還存在的大模塊，彼此之間維持舊存檔的
+  相對順序；新的/改名的大模塊照新版預設順序「卡」在它自己的預設
+  位置（不是整批排到最後）；舊存檔裡已經拿掉的大模塊直接忽略。
+- **小模塊（items）順序**：`reconcileModuleItemOrder(savedItems,
+  defaultItems)`——舊存檔裡還留著的小模塊照舊順序排在前面，因為重新
+  分組而「搬進來」這個大模塊的新項目一律排在最後面。
+- 「數據總覽」永遠固定在最上面，不參與排序、不可拖曳。
+- 拖曳規則照模板：整個大模塊一起拖；小模塊只能在同一個大模塊內部
+  拖曳，拖去別的大模塊會跳 toast 警告（「小模塊只能在同一個大模塊裡
+  拖曳」）並擋下移動，不是真的允許跨組再復原。
+- 排序元件沿用全站既有的 SortableJS，不是另外接模板原生的 HTML5
+  drag-and-drop，跟既有其他排序頁面（例如商品標籤排序）維持同一套
+  實作方式。
+
+### 11.7 Staging/Production 差異
+
+- `#sidebarStagingBadge`（新，桌面收合/展開都在品牌列）跟既有
+  `#mobileStagingBadge`（手機頂部列）用同一份環境判斷邏輯切換
+  `hidden`，Production 設定下兩者都不可見，Staging 設定下兩者都要
+  顯示 STAGING 字樣。
