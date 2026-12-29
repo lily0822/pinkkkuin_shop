@@ -331,11 +331,18 @@ class、SVG 圖示庫、日期時間元件規格。後台新增頁面或功能�
 | `i-palette` | 網站設定／品牌管理（大模塊圖示） |
 | `i-toggle` | 網站功能開關 |
 | `i-home` | 手機底部導覽「首頁」備用圖示（與 `i-chart` 語意相近時依實際頁面擇一，不重複加） |
+| `i-menu` | 外框左上收合側欄按鈕（☰，第 11 輪修正新增） |
+| `i-key` | 修改密碼（電腦版上方列按鈕／手機版圖示鈕，第 11 輪修正新增） |
+| `i-logout` | 登出（電腦版上方列按鈕／手機版圖示鈕，第 11 輪修正新增） |
 
-以上 18 顆是後台新外框（第 11 節，照模板
+以上 18 顆（加上第 11 輪修正另外新增的 `i-menu`／`i-key`／`i-logout`
+共 21 顆）是後台新外框（第 11 節，照模板
 `8VwJc75b3EeRzDHAvWe7ym`／`G9x6pNKRpUie1U9kHmkBGi`）新增，僅用於側邊
-選單大模塊圖示、手機底部導覽、手機全部功能面板、歡迎畫面；「回到
-主選單」按鈕直接沿用既有的 `i-back`，沒有另外新增一顆。
+選單大模塊圖示、手機底部導覽、手機全部功能面板、歡迎畫面、上方列
+收合／修改密碼／登出按鈕；「回到主選單」按鈕直接沿用既有的
+`i-back`（修正輪改成模板的彎箭頭 ↶ undo 樣式），沒有另外新增一顆；
+`i-sort` 也在修正輪把圖形換成模板的排序圖示（直線＋上下箭頭＋三條
+橫槓），語意不變，沿用既有 symbol id。
 
 新增圖示前先確認這 56 個裡面沒有語意相符的，不要為了單一頁面另外加
 一顆長得差不多的圖示進 sprite。沒有語意相符、又不是高頻共用的情況
@@ -834,14 +841,18 @@ API 呼叫（`clmFilteredOrders`、`clmSetPurchased`、`clmRemitStartEdit`/
 | 側邊選單展開寬度 | `--bk-side-w: 236px` |
 | 側邊選單收合寬度（圖示軌） | `--bk-side-c: 68px` |
 | 頂部列高度 | 60px（沿用既有 `.topbar`） |
-| 頂部列圖示按鈕（收合/返回/調整順序/通知/頭像） | 36×36px，圓角 10px |
+| 頂部列圖示按鈕（收合/返回/通知） | `.topbar-icon-btn`，36×36px，圓角 10px，白底 1px 邊框 |
+| 頂部列文字按鈕（調整模塊順序/修改密碼/登出） | `.topbar-action-btn`（專屬 class，不沿用全站 `.btn`/`.btn-secondary`），高 36px，白底 1px 邊框，圓角 10px，字 13px/700 |
+| 側邊選單大模塊名稱／固定釘選「數據總覽」字級 | 14px/700（`.menu-item`／`.menu-item.single`） |
+| 側邊選單子項目字級 | 13.5px（`.submenu-item`，不受大模塊字級調整影響） |
 | 分頁（tab）高度 | 34px，圓角 10px，寬度跟隨名稱長度，**不截斷、不固定寬** |
 | 手機斷點 | `max-width: 720px`（沿用全站既有斷點，不是 760px） |
 | 手機頂部列高度 | 52px |
-| 手機底部導覽/控制項高度 | 38px |
+| 手機頂部列控制項（選單鍵/調整順序/修改密碼/登出） | 38×38px |
+| 手機底部導覽列高度 | 64px（`--mobile-nav-height`，第 11 輪修正從 60px 改成模板數值） |
 | 手機全部功能面板圖示方塊 | 30×30px，圓角 9px |
 
-### 11.2 顏色
+### 11.2 顏色／字體
 
 外框顏色全部沿用既有 `:root` 變數，**沒有另外建一套平行色票**：
 
@@ -851,6 +862,19 @@ API 呼叫（`clmFilteredOrders`、`clmSetPurchased`、`clmRemitStartEdit`/
 - 模板裡數值相同的 `--pri`/`--act`/`--bd`/`--pri-h` 一律對應成既有的
   `--primary-color`/`--sidebar-active`/`--border-color`/`--primary-hover`，
   不要照模板原樣另外宣告一組同名變數。
+- 例外（第 11 輪修正新增）：側邊選單文字（`.menu-item`/`.submenu-item`
+  未選中狀態）跟右上角使用者名稱（`.user-profile span`）直接寫死
+  `#3f3a45`，**不要**用 `var(--text-muted)`（那是 `rgb(123,111,130)`，
+  跟模板數值不同，`--text-muted` 本身全站還有近 200 處引用，不能直接
+  改變數值）；分頁未選中底色直接寫死 `rgb(246,240,243)`，不要用
+  `var(--gray-bg)`（那個變數值是 `rgb(240,234,241)`，全站其他按鈕/
+  灰底元件也在用，同理不能改變數本身）。
+- 字體（第 11 輪修正新增）：外框容器（`.sidebar`/`.topbar`/
+  `.mobile-bottom-nav`/`.sidebar-flyout`/`.topbar-popover`/
+  `#mobileModuleSheet`/`#moduleOrderModal`/`#backendPasswordModal`/
+  `.bk-empty`）統一覆蓋成 `font-family: 'Inter', 'Noto Sans TC',
+  sans-serif`（模板順序），**只在這些外框容器內覆蓋**，不改 `body`
+  本身的全站字體，避免影響還沒換版的各頁內容排版。
 
 ### 11.3 分頁（tab）規則
 
@@ -869,13 +893,31 @@ API 呼叫（`clmFilteredOrders`、`clmSetPurchased`、`clmRemitStartEdit`/
   6 張常用頁面卡片：數據總覽／社群連線訂單／購物網站訂單／預購訂單／
   現貨商品管理／會員管理，卡片上會標示所屬模塊，點了直接開啟）。
   使用者名稱目前沒有真的登入系統可以讀，先寫死「Lily」——這是已知
-  缺口，不是本輪要解的範圍（本專案目前找不到任何登入/session/登出
-  機制，`lily-backend.html` 裡提到的「`src/app/backend/route.ts` 動態
-  插入登出按鈕」這個檔案在目前倉庫裡不存在，`backendLogout()` 先做成
-  安全的 placeholder：清 `BACKEND_CACHE_KEY` 後重新整理頁面）。
+  缺口，不是本輪要解的範圍。
+
+### 11.3b 修改密碼／登出／通知鈴（第 11 輪修正新增）
+
+- 按鈕直接做在外框 `.topbar-right`／手機 `.topbar-right`
+  （`.topbar-pwd-btn`／`.topbar-logout-btn`）裡，不再由
+  `src/app/backend/route.ts` 的 `renderAuthToolsScript()` 動態插入
+  （那段已拿掉，避免同一個位置出現兩組按鈕）。
+- `backendLogout()` 呼叫既有的 `POST /api/backend/auth/logout`；修改
+  密碼視窗 `#backendPasswordModal` 呼叫既有的 `POST
+  /api/backend/auth/change-password`（欄位名稱維持
+  `currentPassword`/`newPassword`/`confirmPassword`），必填驗證照
+  統一規則（`.field-shake`/`.field-err-text`），密碼只送到這支 API，
+  不 log、不存 localStorage。
+- 通知鈴（`.topbar-bell-btn`）這輪只保留按鈕本體（跟返回鈕同款
+  36×36 圖示鈕），拿掉原本接的匯款待核對提示邏輯，不放數字/紅點，
+  點了沒有反應，等「通知中心」模板確定後再接新訂單／連線下單／
+  匯款申報／預購補單的通知；手機版這輪不放鈴。
 
 ### 11.4 側邊選單收合/展開＋手機導覽
 
+- 初次載入所有大模塊預設收合（第 11 輪修正：拿掉原本寫死在「訂單
+  管理」HTML 上的 `expanded`/`open`）；切換到某個模塊底下的頁面
+  （`activateTab()`）時，該模塊自動展開，不會自動收合其他本來已展開
+  的模塊。
 - 收合後只剩圖示軌（68px），hover 顯示項目名稱 tooltip，點大模塊圖示
   會彈出該模塊的頁面清單（flyout），flyout 一律做視窗邊界夾擠，不會
   超出畫面；目前作用中的模塊圖示有淺粉底標示。

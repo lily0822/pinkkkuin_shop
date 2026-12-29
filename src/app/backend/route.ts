@@ -109,101 +109,6 @@ function injectBackendRuntimeConfig(html: string, config: string) {
   return html.includes("</head>") ? html.replace("</head>", `${config}\n</head>`) : `${config}\n${html}`;
 }
 
-function renderAuthToolsScript() {
-  return `
-document.addEventListener('DOMContentLoaded', function(){
-  function makeButton(text, iconClass){
-    var button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'btn btn-secondary btn-sm topbar-account-btn';
-    button.innerHTML = '<i class="' + iconClass + '"></i><span class="btn-label"> ' + text + '</span>';
-    return button;
-  }
-
-  function insertAccountControls(){
-    var topbarRight = document.querySelector('.topbar-right');
-    if (!topbarRight) return false;
-    var bellIcon = topbarRight.querySelector('.topbar-icon');
-    var changeButton = makeButton('修改密碼', 'fa-solid fa-key');
-    var logoutButton = makeButton('登出', 'fa-solid fa-right-from-bracket');
-    logoutButton.addEventListener('click', async function(){
-      await fetch('/api/backend/auth/logout', { method: 'POST' });
-      location.reload();
-    });
-    changeButton.addEventListener('click', openBackendPasswordModal);
-    if (bellIcon) {
-      topbarRight.insertBefore(changeButton, bellIcon);
-      topbarRight.insertBefore(logoutButton, bellIcon);
-    } else {
-      topbarRight.appendChild(changeButton);
-      topbarRight.appendChild(logoutButton);
-    }
-    return true;
-  }
-
-  // lily-backend.html 載入時 .topbar-right 本來就已經是靜態 HTML，正常情況
-  // DOMContentLoaded 時就查得到；這裡還是包一層重試，避免萬一這段注入腳本
-  // 跑得比 body 解析完還早時整個插入失敗又默默不出現。
-  function insertAccountControlsWithRetry(attemptsLeft){
-    if (insertAccountControls()) return;
-    if (attemptsLeft <= 0) {
-      console.error('Pinkkkuin backend: .topbar-right not found, could not insert 修改密碼/登出 buttons.');
-      return;
-    }
-    setTimeout(function(){ insertAccountControlsWithRetry(attemptsLeft - 1); }, 200);
-  }
-
-  insertAccountControlsWithRetry(10);
-
-  function openBackendPasswordModal(){
-    var overlay = document.createElement('div');
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(15,23,42,.38);display:grid;place-items:center;padding:16px;';
-    overlay.innerHTML =
-      '<form id="backend-password-form" style="width:min(420px,100%);background:#fff;border:1px solid #fbcfe8;border-radius:24px;box-shadow:0 24px 60px rgba(236,72,153,.22);padding:24px;font-family:&quot;Noto Sans TC&quot;,system-ui,sans-serif;color:#1f2937">' +
-      '<h2 style="margin:0 0 8px;font-size:22px;color:#be185d">修改後台密碼</h2>' +
-      '<p style="margin:0 0 18px;color:#6b7280;font-size:14px">密碼更新後會自動登出，請使用新密碼重新登入。</p>' +
-      '<label style="display:block;margin:12px 0 6px;font-weight:800">目前密碼</label>' +
-      '<input name="currentPassword" type="password" autocomplete="current-password" required style="width:100%;height:42px;border:1px solid #f9a8d4;border-radius:12px;padding:0 12px;box-sizing:border-box">' +
-      '<label style="display:block;margin:12px 0 6px;font-weight:800">新密碼</label>' +
-      '<input name="newPassword" type="password" autocomplete="new-password" required style="width:100%;height:42px;border:1px solid #f9a8d4;border-radius:12px;padding:0 12px;box-sizing:border-box">' +
-      '<label style="display:block;margin:12px 0 6px;font-weight:800">再次輸入新密碼</label>' +
-      '<input name="confirmPassword" type="password" autocomplete="new-password" required style="width:100%;height:42px;border:1px solid #f9a8d4;border-radius:12px;padding:0 12px;box-sizing:border-box">' +
-      '<div id="backend-password-error" style="min-height:22px;margin-top:12px;color:#be123c;font-size:14px"></div>' +
-      '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px">' +
-      '<button type="button" data-cancel style="border:1px solid #f9a8d4;border-radius:999px;background:#fff;color:#be185d;padding:10px 16px;font-weight:800;cursor:pointer">取消</button>' +
-      '<button type="submit" style="border:0;border-radius:999px;background:#ec4899;color:#fff;padding:10px 16px;font-weight:800;cursor:pointer">儲存密碼</button>' +
-      '</div></form>';
-    document.body.appendChild(overlay);
-    overlay.querySelector('[data-cancel]').addEventListener('click', function(){ overlay.remove(); });
-    overlay.addEventListener('click', function(event){ if(event.target === overlay) overlay.remove(); });
-    overlay.querySelector('form').addEventListener('submit', async function(event){
-      event.preventDefault();
-      var form = event.currentTarget;
-      var submit = form.querySelector('button[type=submit]');
-      var error = form.querySelector('#backend-password-error');
-      submit.disabled = true;
-      error.textContent = '';
-      try {
-        var response = await fetch('/api/backend/auth/change-password', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(Object.fromEntries(new FormData(form).entries()))
-        });
-        var result = await response.json().catch(function(){ return null; });
-        if(!response.ok || !result || !result.ok) throw new Error((result && result.error) || '變更密碼失敗。');
-        error.style.color = '#047857';
-        error.textContent = '密碼已更新，請重新登入。';
-        setTimeout(function(){ location.reload(); }, 900);
-      } catch(err) {
-        error.textContent = err && err.message ? err.message : '變更密碼失敗。';
-      } finally {
-        submit.disabled = false;
-      }
-    });
-  }
-});`;
-}
-
 export async function GET(request: NextRequest) {
   const backendRuntime = getBackendRuntime();
   if (backendRuntime === "unknown") {
@@ -251,10 +156,7 @@ export async function GET(request: NextRequest) {
     ...(backendApiUrl ? [`window.PINKKKUIN_BACKEND_API_URL = ${JSON.stringify(backendApiUrl)};`] : []),
     `window.PINKKKUIN_UPLOAD_API_URL = ${JSON.stringify(uploadApiUrl)};`,
     ...(shouldRequireBackendAuth()
-      ? [
-          "window.PINKKKUIN_BACKEND_AUTHENTICATED = true;",
-          renderAuthToolsScript(),
-        ]
+      ? ["window.PINKKKUIN_BACKEND_AUTHENTICATED = true;"]
       : []),
     "</script>",
   ].join("\n");
