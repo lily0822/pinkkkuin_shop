@@ -150,6 +150,10 @@ export async function GET(request: NextRequest) {
       id: row.id, name: row.name, coverImageUrl: row.coverImageUrl, preorderType: row.preorderType,
       deadline: row.deadline, japanShipDisplay: row.japanShipDisplay, orderStatus: row.orderStatus,
       shippingStatus: row.shippingStatus, productCount: row.productCount, sortOrder: row.sortOrder,
+      // 退回重做第三輪第9點：私人訂購固定 bucket 沒有真的排序／收單時間
+      // （DB 欄位是 null，但 listBackendSeries() 會 fallback 成 0／格式化
+      // 字串），轉給前台多帶這個旗標，讓訂單頁改顯示「—」，不是新建 API。
+      isPrivateBucket: row.isPrivateBucket === true,
     }));
     return NextResponse.json({ ok: true, items, series, hasMore: (data?.length || 0) > PAGE_SIZE, nextOffset: offset + orders.length });
   } catch (error) {
