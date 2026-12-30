@@ -72,9 +72,24 @@ function cells(line: string) {
 export const CHIIKAWA_LABEL = "吉伊卡哇注文頁";
 const SKU_LINE = /^\S+\t¥?\s*[\d,]+\t\d+\t¥?\s*[\d,]+$/;
 
+// Shopify 中文訂單頁：SKU／¥單價／數量／¥小計拆成四行 → 接回同一行（Tab 隔開），之後照原本的一行寫法處理
+const PRICE_ONLY = /^[¥￥]\s*[\d,]+$/;
+export function joinSplitRows(text: string) {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  for (let at = 0; at < lines.length; at += 1) {
+    const [sku, price, qty, sub] = [0, 1, 2, 3].map((n) => (lines[at + n] ?? "").trim());
+    if (/^[A-Za-z0-9][A-Za-z0-9-]{3,39}$/.test(sku) && PRICE_ONLY.test(price) && /^\d+$/.test(qty) && PRICE_ONLY.test(sub)) {
+      out.push(`${sku}\t${price.replace("￥", "¥")}\t${qty}\t${sub.replace("￥", "¥")}`);
+      at += 3;
+    } else out.push(lines[at]);
+  }
+  return out.join("\n");
+}
+
 function unglueChiikawa(text: string) {
   // 網頁讀出來的文字，儲存格之間可能是 Tab 而不是換行：把「單號 Tab SKU…」拆開
-  return text.replace(/(#[A-Za-z0-9-]+)[ \t]*\t[ \t]*(?=\S+\t¥?\s*[\d,]+\t\d+\t)/g, "$1\n");
+  return joinSplitRows(text).replace(/(#[A-Za-z0-9-]+)[ \t]*\t[ \t]*(?=\S+\t¥?\s*[\d,]+\t\d+\t)/g, "$1\n");
 }
 
 export function chiikawaOrderNo(raw: string) {
@@ -86,7 +101,7 @@ const chiikawa: Parser = {
   label: CHIIKAWA_LABEL,
   detect: (raw) => {
     const text = unglueChiikawa(raw);
-    return /荷物を追跡する|発送日|注文\s*\(#/.test(text) && text.split(/\r?\n/).some((line) => SKU_LINE.test(line.trim()));
+    return /荷物を追跡する|発送日|注文\s*\(#|訂單\s*CHIIKAWA-\d+/i.test(text) && text.split(/\r?\n/).some((line) => SKU_LINE.test(line.trim()));
   },
   parse: (raw) => {
     const lines = unglueChiikawa(raw).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -95,7 +110,7 @@ const chiikawa: Parser = {
     const orderNo = chiikawaOrderNo(raw);
     const groups = new Map<string, Omit<Parcel, "id" | "include" | "source">>();
     // 商品名稱前後會夾雜「商品に関する注意事項への同意」「同意します」之類的行，不能當成名稱
-    const NOT_NAME = /^(商品に関する|同意|発送日|荷物を追跡|注文|小計|配送|税|合計|商品\t|ご注文|お支払い|送料)/;
+    const NOT_NAME = /^(已於|追蹤貨件|訂單|商品に関する|同意|発送日|荷物を追跡|注文|小計|配送|税|合計|商品\t|ご注文|お支払い|送料)/;
     let prev = "", name = "", candidate = "", carrier = "", tracking = "";
     for (const line of lines) {
       if (!SKU_LINE.test(line) && !NOT_NAME.test(line) && !/^(.+?)\s*#\s*[A-Za-z0-9-]+$/.test(line)) candidate = line;
@@ -192,13 +207,14 @@ const vendor: Parser = {
 // 規則依截圖結構推定，尚待真實 Nagano 樣本確認。
 export const NAGANO_LABEL = "Nagano 訂單頁";
 const NAGANO_ROW = /^(\S+)[ \t]+[¥￥]\s*([\d,]+)[ \t]+(\d+)[ \t]+[¥￥]\s*[\d,]+$/;
-const NAGANO_HEADING = /^(產品|存貨單位)/;
+const NAGANO_HEADING = /^(產品|存貨單位|已於|追蹤貨件|商品に関する|同意|.+?\s*#\s*[A-Za-z0-9-]{6,40}$)/;
 
 const nagano: Parser = {
   id: "nagano",
   label: NAGANO_LABEL,
-  detect: (text) => /訂單\s*NAGANO-\d+/i.test(text) && text.split(/\r?\n/).some((line) => NAGANO_ROW.test(line.trim())),
-  parse: (text) => {
+  detect: (raw) => /訂單\s*NAGANO-\d+/i.test(raw) && joinSplitRows(raw).split(/\r?\n/).some((line) => NAGANO_ROW.test(line.trim())),
+  parse: (raw) => {
+    const text = joinSplitRows(raw);
     const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const orderNo = text.match(/NAGANO-\d+/i)?.[0].toUpperCase() ?? "";
     let company = "", tracking = "";
