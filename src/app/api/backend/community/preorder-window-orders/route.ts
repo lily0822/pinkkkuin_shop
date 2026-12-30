@@ -121,6 +121,12 @@ export async function GET(request: NextRequest) {
         canDeleteOrder: canEditNotes && order.source === "line_preorder_registration",
         customerKey: order.user_id || order.order_no,
         customerName: binding?.value || order.customer_name || "（尚未綁定）",
+        // 按客人分頁客人列要顯示「LINE：名稱」或「沒連LINE」（只讀顯示用，
+        // 不寫回任何資料）；判斷邏輯跟 preorder-window-remittances 的
+        // bindingLabels 查法完全一樣（member_line_accounts → LINE 綁定），
+        // 只是這裡額外把布林值／名稱回傳給前端。
+        lineBound: Boolean(lineUserId),
+        lineName: binding?.value || "",
         productId: row.product_id,
         productName: row.product_name,
         variantId: row.variant_id,
