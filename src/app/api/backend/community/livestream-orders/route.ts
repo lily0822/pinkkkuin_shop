@@ -267,6 +267,11 @@ export async function GET(request: NextRequest) {
             : settlement.paymentChip;
         return {
           id: String(row.id || ""),
+          // 2026-12-30 社群連線訂單合併頁重做：桌面／手機版畫面要能在同一次
+          // 載入裡把訂單依場次分組（例如「全部場次」時的按客人／匯款分頁），
+          // 這個欄位本來就有從資料庫 select 出來（見上面 session_id），只是
+          // 沒有放進回傳物件——這裡純粹補上，不影響既有任何欄位/行為。
+          sessionId: row.session_id ? String(row.session_id) : null,
           lineUserId: String(row.line_user_id || ""),
           lineDisplayName: String(row.line_display_name || ""),
           binding: bindingsByUser.get(String(row.line_user_id || "")) || null,
